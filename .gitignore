@@ -8,3 +8,4 @@ coverage/
 !.env.example
 .local-d1-dev.json
 .local-d1-dev.json.tmp
+bun.lock
