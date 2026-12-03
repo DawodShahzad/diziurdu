@@ -235,15 +235,13 @@ export const BrowseByGenreRow: React.FC<BrowseByGenreRowProps> = ({
     if (!el) return () => cancelAnimationFrame(rafId);
 
     const handleWheel = (e: WheelEvent) => {
+      if (Math.abs(e.deltaX) <= Math.abs(e.deltaY)) return;
       const firstCard = el.querySelector('[data-genre-idx]') as HTMLElement | null;
       if (!firstCard) return;
       const cardRect = firstCard.getBoundingClientRect();
       const y = e.clientY;
       if (y < cardRect.top || y > cardRect.bottom) {
         e.preventDefault();
-        if (Math.abs(e.deltaY) > 0) {
-          window.scrollBy({ top: e.deltaY, left: 0, behavior: 'auto' });
-        }
       }
     };
 
@@ -295,11 +293,15 @@ export const BrowseByGenreRow: React.FC<BrowseByGenreRowProps> = ({
       </div>
 
       {!isRowInView ? (
-        <div className="flex items-center gap-2 sm:gap-3.5 md:gap-4 overflow-hidden px-3 sm:px-4 md:px-8 xl:px-12 py-1">
+        <div className={`flex items-center ${isMobileLandscapeLayout ? 'gap-2 pl-2.5 pr-3.5' : 'gap-2 sm:gap-3.5 md:gap-4 px-3 sm:px-4 md:px-8 xl:px-12'} overflow-hidden py-1`}>
           {Array.from({ length: 6 }).map((_, i) => (
             <div
               key={`genre-skel-${i}`}
-              className="aspect-square w-[calc((100vw-2rem)/3.22)] sm:w-[calc((100vw-4rem)/3.8)] md:w-[calc((100vw-6rem)/5.5)] lg:w-[calc((100vw-7rem)/6.4)] max-w-[220px] shrink-0 rounded-lg md:rounded-xl skeleton-wave"
+              className={`aspect-square ${
+                isMobileLandscapeLayout
+                  ? 'w-[126px] rounded-[6px]'
+                  : 'w-[calc((100vw-2rem)/3.22)] sm:w-[calc((100vw-4rem)/3.8)] md:w-[calc((100vw-6rem)/5.5)] lg:w-[calc((100vw-7rem)/6.4)] max-w-[220px] rounded-lg md:rounded-xl'
+              } shrink-0 skeleton-wave`}
               style={{ animationDelay: `${i * 150}ms` }}
             />
           ))}
@@ -326,14 +328,22 @@ export const BrowseByGenreRow: React.FC<BrowseByGenreRowProps> = ({
         {/* Scrollable square cards row */}
         <div
           ref={scrollRef}
-          className="flex items-center gap-2 sm:gap-3.5 md:gap-4 overflow-x-auto no-scrollbar px-3 sm:px-4 md:px-8 xl:px-12 py-1 scroll-smooth"
+          className={`flex items-center ${
+            isMobileLandscapeLayout
+              ? 'gap-2 pl-2.5 pr-3.5'
+              : 'gap-2 sm:gap-3.5 md:gap-4 px-3 sm:px-4 md:px-8 xl:px-12'
+          } overflow-x-auto no-scrollbar py-1 scroll-smooth`}
         >
           {displayGenres.map((genre, gIdx) => (
             <div
               key={genre.id}
               data-genre-idx={gIdx}
               onClick={() => onSelectGenre(genre)}
-              className="relative aspect-square w-[calc((100vw-2rem)/3.22)] sm:w-[calc((100vw-4rem)/3.8)] md:w-[calc((100vw-6rem)/5.5)] lg:w-[calc((100vw-7rem)/6.4)] max-w-[220px] shrink-0 rounded-lg md:rounded-xl overflow-hidden bg-[#181818] cursor-pointer shadow-lg active:scale-95 group/card"
+              className={`relative aspect-square ${
+                isMobileLandscapeLayout
+                  ? 'w-[126px] rounded-[6px]'
+                  : 'w-[calc((100vw-2rem)/3.22)] sm:w-[calc((100vw-4rem)/3.8)] md:w-[calc((100vw-6rem)/5.5)] lg:w-[calc((100vw-7rem)/6.4)] max-w-[220px] rounded-lg md:rounded-xl'
+              } shrink-0 overflow-hidden bg-[#181818] cursor-pointer shadow-lg active:scale-95 group/card`}
             >
               {/* Genre artwork image (no zoom-in effect) */}
               <MediaImage
@@ -349,8 +359,8 @@ export const BrowseByGenreRow: React.FC<BrowseByGenreRowProps> = ({
               <div className="absolute inset-0 bg-gradient-to-t from-black/85 via-black/30 to-black/40" />
 
               {/* Centered uppercase genre name with reduced boldness */}
-              <div className="absolute inset-0 flex items-center justify-center p-3 text-center">
-                <span className="text-white font-bold text-xs xs:text-sm sm:text-base md:text-lg tracking-wider uppercase drop-shadow-[0_2px_8px_rgba(0,0,0,0.95)] line-clamp-2 leading-tight">
+              <div className={`absolute inset-0 flex items-center justify-center ${isMobileLandscapeLayout ? 'p-2' : 'p-3'} text-center`}>
+                <span className={`text-white font-bold ${isMobileLandscapeLayout ? 'text-xs' : 'text-xs xs:text-sm sm:text-base md:text-lg'} tracking-wider uppercase drop-shadow-[0_2px_8px_rgba(0,0,0,0.95)] line-clamp-2 leading-tight`}>
                   {genre.displayName}
                 </span>
               </div>

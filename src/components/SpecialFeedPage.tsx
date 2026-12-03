@@ -81,20 +81,23 @@ export const SpecialFeedPage: React.FC<SpecialFeedPageProps> = ({
         {/* Seamless, continuous bottom merge into base page color (#000 on mobile, #141414 on desktop) */}
         <div className="absolute inset-x-0 bottom-0 h-16 sm:h-24 md:h-36 lg:h-64 bg-gradient-to-t from-black via-black/75 lg:from-[#141414] lg:via-[#141414]/75 to-transparent pointer-events-none" />
 
-        {/* Logo Placement: Centered on mobile and tablet (< lg); bottom-left on desktop (lg and up) */}
-        <div className="absolute inset-0 lg:inset-auto lg:bottom-16 lg:left-12 xl:left-16 z-20 flex flex-col items-center justify-center text-center lg:items-start lg:text-left max-w-xl mx-auto lg:mx-0 px-4 lg:px-0 select-none pointer-events-none">
+        {/* Logo Placement: Centered on mobile and tablet (< lg); bottom-left on desktop (lg and up), positioned comfortably above the card row */}
+        <div className="absolute inset-0 lg:inset-auto lg:bottom-32 xl:bottom-36 lg:left-12 xl:left-16 z-20 flex flex-col items-center justify-center text-center lg:items-start lg:text-left max-w-xl mx-auto lg:mx-0 px-4 lg:px-0 select-none pointer-events-none">
           {feed.specialLogoUrl ? (
-            <img
-              src={feed.specialLogoUrl}
-              alt={feed.title}
-              className="max-h-16 sm:max-h-24 md:max-h-36 lg:max-h-64 max-w-[70%] sm:max-w-[420px] lg:max-w-[560px] w-auto object-contain object-center lg:object-left drop-shadow-[0_16px_36px_rgba(0,0,0,0.95)] mx-auto lg:mx-0"
-            />
+            <div className="relative w-[65%] sm:w-[320px] md:w-[340px] lg:w-[340px] xl:w-[380px] aspect-[2.5/1] overflow-hidden shrink-0 mx-auto lg:mx-0">
+              <img
+                src={feed.specialLogoUrl}
+                alt={feed.title}
+                referrerPolicy="no-referrer"
+                className="absolute inset-0 block w-full h-full max-w-full max-h-full object-contain object-center lg:object-bottom-left"
+              />
+            </div>
           ) : (
-            <div className="text-2xl sm:text-4xl md:text-5xl lg:text-8xl font-black text-red-600 uppercase tracking-tighter drop-shadow-[0_16px_36px_rgba(0,0,0,0.95)] font-cinematic leading-[0.9] select-none text-center lg:text-left mx-auto lg:mx-0">
+            <div className="text-2xl sm:text-4xl md:text-5xl lg:text-7xl font-black text-red-600 uppercase tracking-tighter font-cinematic leading-[0.9] select-none text-center lg:text-left mx-auto lg:mx-0">
               {feed.title.includes('&') ? (
                 <>
                   <div>{feed.title.split('&')[0].trim()}</div>
-                  <div className="text-xl sm:text-3xl md:text-4xl lg:text-7xl">& {feed.title.split('&')[1].trim()}</div>
+                  <div className="text-xl sm:text-3xl md:text-4xl lg:text-6xl">& {feed.title.split('&')[1].trim()}</div>
                 </>
               ) : (
                 feed.title

@@ -164,7 +164,7 @@ export const AdminLivePreviewEngine: React.FC<AdminLivePreviewEngineProps> = ({ 
 
                     {/* Hover Action Buttons */}
                     <div className="flex absolute inset-x-2 bottom-3 z-30 items-center justify-center gap-2 opacity-0 group-hover/top10preview:opacity-100 transition-opacity duration-200">
-                      <div className="px-4 py-1.5 rounded-full bg-white text-black font-bold text-xs flex items-center gap-1.5 shadow-lg">
+                      <div className="px-4 py-1.5 rounded-full bg-white text-black font-bold text-xs flex items-center gap-0.5 shadow-lg">
                         <Play className="w-3.5 h-3.5 fill-current" />
                         <span>Play</span>
                       </div>
@@ -224,7 +224,7 @@ export const AdminLivePreviewEngine: React.FC<AdminLivePreviewEngineProps> = ({ 
 
                 {/* 3 Action Buttons matching Prime Video reference */}
                 <div className="mt-1 flex items-center gap-2">
-                  <div className="px-5 py-2 rounded-full bg-white text-black font-bold text-xs flex items-center gap-1.5 shadow-lg">
+                  <div className="px-5 py-2 rounded-full bg-white text-black font-bold text-xs flex items-center gap-0.5 shadow-lg">
                     <Play className="w-3.5 h-3.5 fill-current" />
                     <span>Watch S1 E1</span>
                   </div>

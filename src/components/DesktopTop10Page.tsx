@@ -43,13 +43,13 @@ export const DesktopTop10Page: React.FC<DesktopTop10PageProps> = ({
         className="group relative flex items-center justify-center shrink-0 focus:outline-none cursor-pointer select-none"
         aria-label={`#${rank} ${show.title}`}
       >
-        {/* Classical Rank List Number Style with slightly grey inner fill */}
+        {/* Classical Rank List Number Style matching reference dark interior and crisp grey outline */}
         <div className="relative -mr-3 sm:-mr-4 md:-mr-5 z-0 pointer-events-none select-none flex items-center shrink-0">
           <ModernRankNumber
             rank={rank}
-            fillColor="#2a2a2e"
-            strokeColor="#8c8c8c"
-            strokeWidth={3.8}
+            fillColor="#111114"
+            strokeColor="#727278"
+            strokeWidth={3.6}
             strokeLinejoin="miter"
             fadeRight={true}
             className={`${
@@ -74,19 +74,19 @@ export const DesktopTop10Page: React.FC<DesktopTop10PageProps> = ({
   };
 
   return (
-    <div className="relative w-full min-h-screen flex flex-col justify-between overflow-hidden bg-[#05060b] text-white pt-24">
-      {/* Split-Side Ambient Background: Blue strictly on LEFT (stronger toward bottom-left), Red strictly on RIGHT (stronger toward top-right), dark center separation */}
+    <div className="relative w-full min-h-screen flex flex-col justify-between overflow-hidden bg-black text-white pt-24">
+      {/* Split-Side Ambient Glare matching reference: vibrant crimson-red on upper-right edge, vivid cobalt-blue on lower-left edge, deep pitch-black center */}
       <div
         aria-hidden="true"
         className="pointer-events-none absolute inset-0 z-0"
         style={{
           backgroundImage: [
-            // Right side: Red glow stronger at top-right, dulling smoothly downward, confined to right half
-            'radial-gradient(ellipse 46% 52% at 96% 14%, rgba(226, 20, 32, 0.62) 0%, rgba(168, 14, 24, 0.34) 38%, rgba(88, 10, 18, 0.10) 68%, rgba(5, 6, 11, 0) 90%)',
-            'radial-gradient(ellipse 38% 48% at 94% 58%, rgba(150, 12, 22, 0.22) 0%, rgba(72, 8, 16, 0.08) 52%, rgba(5, 6, 11, 0) 82%)',
-            // Left side: Blue glow softer near upper-left and growing stronger toward bottom-left, confined to left half
-            'radial-gradient(ellipse 48% 58% at 4% 88%, rgba(14, 90, 248, 0.68) 0%, rgba(10, 58, 188, 0.38) 40%, rgba(6, 28, 96, 0.12) 70%, rgba(5, 6, 11, 0) 92%)',
-            'radial-gradient(ellipse 38% 46% at 6% 36%, rgba(14, 66, 198, 0.24) 0%, rgba(8, 34, 118, 0.09) 52%, rgba(5, 6, 11, 0) 82%)'
+            // Top-right bright crimson-red core & soft cascade down the right edge
+            'radial-gradient(ellipse 34% 44% at 100% 8%, rgba(235, 32, 42, 0.85) 0%, rgba(198, 16, 26, 0.56) 32%, rgba(112, 8, 16, 0.22) 60%, rgba(0, 0, 0, 0) 86%)',
+            'radial-gradient(ellipse 28% 52% at 100% 42%, rgba(176, 14, 24, 0.42) 0%, rgba(92, 6, 14, 0.16) 52%, rgba(0, 0, 0, 0) 84%)',
+            // Bottom-left luminous cobalt-blue core & soft rise up the left edge
+            'radial-gradient(ellipse 34% 46% at 0% 90%, rgba(36, 114, 255, 0.86) 0%, rgba(18, 72, 220, 0.56) 34%, rgba(8, 32, 128, 0.22) 62%, rgba(0, 0, 0, 0) 88%)',
+            'radial-gradient(ellipse 28% 48% at 0% 56%, rgba(16, 68, 212, 0.36) 0%, rgba(8, 28, 108, 0.14) 50%, rgba(0, 0, 0, 0) 84%)'
           ].join(', ')
         }}
       />

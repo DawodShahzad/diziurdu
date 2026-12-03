@@ -6,7 +6,6 @@ import { ShowTitleLogo } from './ShowTitleLogo';
 import { getActiveArtwork } from '../utils/artworkRotator';
 import { attachHlsVideo, isHlsSource } from '../utils/hlsHelper';
 import { WatchProgressItem, formatProgressTime } from '../utils/watchProgress';
-import { ResumeButtonProgress } from './ResumeButtonProgress';
 import { MediaImage } from './MediaImage';
 import { ModernRankNumber } from './ModernRankNumber';
 import {
@@ -16,6 +15,7 @@ import {
   getResumableCardPreviewTime
 } from '../utils/previewResumeTracker';
 import { useDeviceLayout } from '../utils/deviceLayout';
+import { resolveShowPlaybackState } from '../utils/episodeLabel';
 
 interface ShowCardProps {
   show: Show;
@@ -54,6 +54,8 @@ interface ShowCardProps {
   episodeTitle?: string;
   episodeSublabel?: string;
   showOverlayLogoOnCard?: boolean;
+  directPlayOnClick?: boolean;
+  customPopoutPreviewUrl?: string;
 }
 
 // Track scrolling state so pointer changes to arrow cursor and cards don't pop out when scrolling
@@ -70,9 +72,10 @@ const globalStretchCollapseMap = new Map<
 // Global map of callbacks to cancel pending stretch hover timers keyed by unique instance ID
 const globalCancelStretchHoverMap = new Map<string, () => void>();
 
-// Track currently active stretched card instance ID and index in stretchable feed
+// Track currently active stretched card instance ID, feed strip, and index in stretchable feed
 let globalActiveStretchedCardId: string | null = null;
 let globalActiveStretchedIndex: number | null = null;
+let globalActiveStretchedFeedEl: Element | null = null;
 let globalLastStretchedSide: 'left' | 'right' | null = null;
 
 // Track previous hovered card index in stretchable feed to detect movement from left-side titles
@@ -83,6 +86,16 @@ let globalMouseX = -1000;
 let globalMouseY = -1000;
 
 export const getGlobalMousePos = () => ({ x: globalMouseX, y: globalMouseY });
+
+// Global preview-block state (true when PIN lock, login, modals, or other foreground pages cover feed cards)
+let isGlobalPreviewBlocked = false;
+const globalPreviewBlockedSubscribers = new Set<(blocked: boolean) => void>();
+
+export const setGlobalPreviewBlocked = (blocked: boolean) => {
+  if (isGlobalPreviewBlocked === blocked) return;
+  isGlobalPreviewBlocked = blocked;
+  globalPreviewBlockedSubscribers.forEach((cb) => cb(blocked));
+};
 
 export const triggerGlobalScroll = () => {
   if (!isGlobalPageScrolling) {
@@ -127,11 +140,20 @@ if (typeof window !== 'undefined') {
   );
 }
 
-// Smooth scroll coordinator for stretchable feed:
-// Uses symmetric ease-in-out curve with exact matching velocity and duration,
-// preventing racing loops, corrupted origins, or sudden jerks/rushes.
-const easeInOutCubic = (t: number) =>
-  t < 0.5 ? 4 * t * t * t : 1 - Math.pow(-2 * t + 2, 3) / 2;
+// Exact solver for CSS cubic-bezier(0.25, 1, 0.5, 1):
+// x(u) = 0.25*u^3 + 0.75*u, y(u) = 1 - (1 - u)^3
+// Guarantees 1:1 timing & speed lockstep between scrollLeft animations and CSS width/margin transitions.
+const cubicBezierStretch = (t: number): number => {
+  if (t <= 0) return 0;
+  if (t >= 1) return 1;
+  let u = t;
+  for (let i = 0; i < 6; i++) {
+    const x = 0.25 * u * u * u + 0.75 * u;
+    const dx = 0.75 * u * u + 0.75;
+    u = Math.min(1, Math.max(0, u - (x - t) / dx));
+  }
+  return 1 - Math.pow(1 - u, 3);
+};
 
 const animateStretchScroll = (
   container: HTMLElement,
@@ -146,15 +168,10 @@ const animateStretchScroll = (
     customContainer.__stretchScrollAnimId = null;
   }
 
-  // Record the true base scrollLeft before any title was stretched
-  if (customContainer.__stretchBaseScrollLeft === undefined) {
-    customContainer.__stretchBaseScrollLeft = container.scrollLeft;
-  }
-
   const startScrollLeft = container.scrollLeft;
   const distance = targetScrollLeft - startScrollLeft;
 
-  if (Math.abs(distance) < 2) {
+  if (Math.abs(distance) < 1.5) {
     container.scrollLeft = targetScrollLeft;
     if (onComplete) onComplete();
     return;
@@ -165,8 +182,8 @@ const animateStretchScroll = (
   const step = (now: number) => {
     const elapsed = now - startTime;
     const progress = Math.min(1, elapsed / duration);
-    const ease = easeInOutCubic(progress);
-    container.scrollLeft = Math.round(startScrollLeft + distance * ease);
+    const ease = cubicBezierStretch(progress);
+    container.scrollLeft = startScrollLeft + distance * ease;
 
     if (progress < 1) {
       customContainer.__stretchScrollAnimId = requestAnimationFrame(step);
@@ -216,7 +233,9 @@ export const ShowCard: React.FC<ShowCardProps> = ({
   durationChip,
   episodeTitle,
   episodeSublabel,
-  showOverlayLogoOnCard = false
+  showOverlayLogoOnCard = false,
+  directPlayOnClick = false,
+  customPopoutPreviewUrl
 }) => {
   const { isMobile: isMobileDevice, isLandscape: isMobileLandscape, height: viewportHeight } = useDeviceLayout();
   const effectiveBiggerCards = Boolean(biggerCards && isMobileDevice && !isMobileLandscape);
@@ -236,12 +255,14 @@ export const ShowCard: React.FC<ShowCardProps> = ({
   });
   const isLiked = isLikedProp !== undefined ? isLikedProp : localLiked;
   const [arePreviewOverlaysHidden, setArePreviewOverlaysHidden] = useState<boolean>(false);
+  const [isImmersiveCursorHidden, setIsImmersiveCursorHidden] = useState<boolean>(false);
   const [imageError, setImageError] = useState<boolean>(false);
   const [isPageScrolling, setIsPageScrolling] = useState<boolean>(isGlobalPageScrolling);
   const [isPopoutPosterPhase, setIsPopoutPosterPhase] = useState<boolean>(true);
   const [isRightEdgeCard, setIsRightEdgeCard] = useState<boolean>(false);
   const [rightEdgeExpansionShift, setRightEdgeExpansionShift] = useState<number>(0);
   const [expandedWidth, setExpandedWidth] = useState<number | null>(null);
+  const [isStretchContentVisible, setIsStretchContentVisible] = useState<boolean>(false);
 
   // Popout positioning and sizing states
   const [popoutWidth, setPopoutWidth] = useState<number>(454);
@@ -269,6 +290,10 @@ export const ShowCard: React.FC<ShowCardProps> = ({
   const [isClosingPopout, setIsClosingPopout] = useState<boolean>(false);
   const [isCollapsingStretch, setIsCollapsingStretch] = useState<boolean>(false);
   const [isStretchPointerActive, setIsStretchPointerActive] = useState<boolean>(false);
+  const stretchNormalWidthRef = useRef<number>(0);
+  const stretchAnchorSideRef = useRef<'left' | 'right'>('left');
+  const stretchPreSlotRef = useRef<number>(0);
+  const stretchFromRightSwitchRef = useRef<boolean>(false);
 
   const activeArtwork = getActiveArtwork(show);
   const posterLandscapeUrl = customPosterUrl || activeArtwork.posterLandscapeUrl || show.posterLandscapeUrl;
@@ -281,11 +306,12 @@ export const ShowCard: React.FC<ShowCardProps> = ({
         !url.includes('dailymotion.com') &&
         !url.includes('dai.ly')
       );
+    if (isDirect(customPopoutPreviewUrl)) return customPopoutPreviewUrl!;
     if (isDirect(show.popoutPreviewUrl)) return show.popoutPreviewUrl!;
     if (isDirect(show.hoverPreviewUrl)) return show.hoverPreviewUrl!;
     if (isDirect(show.trailerUrl)) return show.trailerUrl!;
     return 'https://vjs.zencdn.net/v/oceans.mp4';
-  }, [show.popoutPreviewUrl, show.hoverPreviewUrl, show.trailerUrl]);
+  }, [customPopoutPreviewUrl, show.popoutPreviewUrl, show.hoverPreviewUrl, show.trailerUrl]);
 
   const isPreviewActivelyPlaying = !disableVideoPreview && isVideoPlaying && shouldLoadVideo && Boolean(popoutVideoSrc) && !isPopoutPosterPhase;
 
@@ -297,11 +323,14 @@ export const ShowCard: React.FC<ShowCardProps> = ({
   const shiftedCardsRef = useRef<HTMLElement[]>([]);
   const mousePosRef = useRef<{ x: number; y: number } | null>(null);
   const inactivityTimer = useRef<number | null>(null);
+  const immersiveCursorTimerRef = useRef<number | null>(null);
+  const immersiveLastPointerPosRef = useRef<{ x: number; y: number } | null>(null);
   const hoverTimer = useRef<number | null>(null);
   const videoTimer = useRef<number | null>(null);
   const popoutPosterTimerRef = useRef<number | null>(null);
   const popoutEmergeTimerRef = useRef<number | null>(null);
   const stretchVideoTimerRef = useRef<number | null>(null);
+  const stretchContentTimerRef = useRef<number | null>(null);
   const popoutCloseTimerRef = useRef<number | null>(null);
   const stretchCollapseTimerRef = useRef<number | null>(null);
   const stretchPointerTimerRef = useRef<number | null>(null);
@@ -408,6 +437,9 @@ export const ShowCard: React.FC<ShowCardProps> = ({
       }
       if (stretchVideoTimerRef.current) {
         window.clearTimeout(stretchVideoTimerRef.current);
+      }
+      if (stretchContentTimerRef.current) {
+        window.clearTimeout(stretchContentTimerRef.current);
       }
       if (shiftedCardsRef.current.length > 0) {
         shiftedCardsRef.current.forEach((card) => {
@@ -543,6 +575,33 @@ export const ShowCard: React.FC<ShowCardProps> = ({
     };
   }, [isVideoPlaying, resetInactivityTimer]);
 
+  // Immersive hover popout: hide pointer 2 seconds after the action button line disappears.
+  // Once hidden, pointer stays hidden even when the preview ends, and only reappears when the pointer moves.
+  useEffect(() => {
+    if (immersiveCursorTimerRef.current) {
+      window.clearTimeout(immersiveCursorTimerRef.current);
+      immersiveCursorTimerRef.current = null;
+    }
+    if (
+      popoutStyle === 'immersive_fade' &&
+      isHovered &&
+      !isClosingPopout &&
+      arePreviewOverlaysHidden &&
+      isVideoPlaying
+    ) {
+      immersiveCursorTimerRef.current = window.setTimeout(() => {
+        immersiveCursorTimerRef.current = null;
+        setIsImmersiveCursorHidden(true);
+      }, 2000);
+    }
+    return () => {
+      if (immersiveCursorTimerRef.current) {
+        window.clearTimeout(immersiveCursorTimerRef.current);
+        immersiveCursorTimerRef.current = null;
+      }
+    };
+  }, [popoutStyle, isHovered, isClosingPopout, arePreviewOverlaysHidden, isVideoPlaying]);
+
   useEffect(() => {
     if (popoutVideoRef.current) {
       popoutVideoRef.current.muted = isMuted;
@@ -655,7 +714,7 @@ export const ShowCard: React.FC<ShowCardProps> = ({
 
   const openPopout = () => {
     if (disablePopout) return;
-    if (isGlobalPageScrolling) return;
+    if (isGlobalPageScrolling || isGlobalPreviewBlocked) return;
     if (!baseCardRef.current) return;
     if (isOnlyEdgeUnderNavigation()) return;
     // Never replay emergence animation if this card's popout is already open
@@ -700,9 +759,9 @@ export const ShowCard: React.FC<ShowCardProps> = ({
     const thumbRect = thumbEl.getBoundingClientRect();
     popoutAnchorTopRef.current = thumbRect.top;
 
-    // Center popout vertically over the base thumbnail; float cleanly above Navbar when near top
+    // Center popout vertically over the base thumbnail without shifting up or down at screen top/bottom
     const rawViewportTop = Math.round(thumbRect.top + (thumbRect.height - targetHeight) / 2);
-    const viewportTop = Math.max(12, rawViewportTop);
+    const viewportTop = rawViewportTop;
     popoutTopOffsetRef.current = viewportTop - thumbRect.top;
     const topOffset = Math.round(viewportTop - rect.top);
     setPopoutTop(topOffset);
@@ -772,6 +831,12 @@ export const ShowCard: React.FC<ShowCardProps> = ({
     setShouldLoadVideo(false);
     setIsVideoPlaying(false);
     setArePreviewOverlaysHidden(false);
+    if (immersiveCursorTimerRef.current) {
+      window.clearTimeout(immersiveCursorTimerRef.current);
+      immersiveCursorTimerRef.current = null;
+    }
+    immersiveLastPointerPosRef.current = null;
+    setIsImmersiveCursorHidden(false);
 
     // When popout view opens, remain showing the poster for 1 second, then show the preview (unless disabled)
     if (popoutPosterTimerRef.current) window.clearTimeout(popoutPosterTimerRef.current);
@@ -805,6 +870,11 @@ export const ShowCard: React.FC<ShowCardProps> = ({
         window.clearTimeout(stretchVideoTimerRef.current);
         stretchVideoTimerRef.current = null;
       }
+      if (stretchContentTimerRef.current) {
+        window.clearTimeout(stretchContentTimerRef.current);
+        stretchContentTimerRef.current = null;
+      }
+      setIsStretchContentVisible(false);
       if (stretchCollapseTimerRef.current) {
         window.clearTimeout(stretchCollapseTimerRef.current);
         stretchCollapseTimerRef.current = null;
@@ -823,6 +893,7 @@ export const ShowCard: React.FC<ShowCardProps> = ({
       if (globalActiveStretchedCardId === cardInstanceId) {
         globalActiveStretchedCardId = null;
         globalActiveStretchedIndex = null;
+        globalActiveStretchedFeedEl = null;
       }
 
       // If this card is not actually hovered/stretched or collapsing, do nothing
@@ -830,21 +901,20 @@ export const ShowCard: React.FC<ShowCardProps> = ({
         return;
       }
 
-      // Scroll container smoothly returns with exact same speed (500ms) without rushing
-      // Only return to base scroll when NOT switching to another expanding card
+      // Measure the card's live extra width BEFORE clearing stretchCardInnerRef width
       const feedStrip = baseCardRef.current?.closest('[data-feed-strip="true"]');
       const scrollContainer = feedStrip?.querySelector('.overflow-x-auto') as HTMLElement | null;
-      if (scrollContainer && !isSwitchingToAnother) {
-        const customContainer = scrollContainer as any;
-        if (customContainer.__stretchBaseScrollLeft !== undefined) {
-          const base = customContainer.__stretchBaseScrollLeft;
-          animateStretchScroll(scrollContainer, base, 500, () => {
-            delete customContainer.__stretchBaseScrollLeft;
-          });
-        }
+      let liveDeltaW = 0;
+      if (stretchCardInnerRef.current) {
+        const innerRect = stretchCardInnerRef.current.getBoundingClientRect();
+        const baseNormalW =
+          stretchNormalWidthRef.current > 10
+            ? stretchNormalWidthRef.current
+            : (innerRect.height || 435) * (2 / 3);
+        liveDeltaW = Math.max(0, innerRect.width - baseNormalW);
       }
 
-      // Collapsing title immediately turns into its original space and poster (no zoom-out on collapsing card)
+      // Collapsing title immediately turns into its original poster width (no poster distortion)
       // Strictly clear any transform so cards NEVER overlap or clutter!
       if (stretchCardInnerRef.current) {
         stretchCardInnerRef.current.style.transition = 'none';
@@ -853,19 +923,147 @@ export const ShowCard: React.FC<ShowCardProps> = ({
         stretchCardInnerRef.current.style.width = '';
       }
 
-      if (baseCardRef.current) {
-        baseCardRef.current.style.transform = 'none';
+      // Compute target 4-card aligned scroll position WITHOUT moving the collapsing card
+      // into the direction it stretched; instead keep its held edge and slide displaced neighbors back.
+      let targetScrollLeft = scrollContainer ? scrollContainer.scrollLeft : 0;
+      let heldMarginLeft = 0;
+      let heldMarginRight = liveDeltaW;
+
+      if (scrollContainer && !isSwitchingToAnother) {
+        const customContainer = scrollContainer as any;
+        delete customContainer.__stretchBaseScrollLeft;
+        if (typeof customContainer.__cancelStretchCollapse === 'function') {
+          customContainer.__cancelStretchCollapse(false);
+        }
+        const cs = window.getComputedStyle(scrollContainer);
+        const gap = parseFloat(cs.columnGap || cs.gap || '16') || 16;
+        const padLeft = parseFloat(cs.paddingLeft) || 0;
+        const baseNormalW =
+          stretchNormalWidthRef.current > 10
+            ? stretchNormalWidthRef.current
+            : (stretchCardInnerRef.current?.getBoundingClientRect().height || 435) * (2 / 3);
+        const cardStride = Math.max(40, baseNormalW + gap);
+        const allCards = Array.from(scrollContainer.querySelectorAll('[data-show-card="true"]')) as HTMLElement[];
+        const visibleCardsFit = Math.max(1, Math.floor((scrollContainer.clientWidth - padLeft + gap + 8) / cardStride));
+        const maxAlignedIdx = Math.max(0, allCards.length - visibleCardsFit);
+        const curScroll = scrollContainer.scrollLeft;
+        const maxPostCollapseScroll = Math.max(0, scrollContainer.scrollWidth - liveDeltaW - scrollContainer.clientWidth);
+
+        // Target 4-card aligned scroll position that keeps this card in its exact visible slot
+        // (e.g. 3rd card stays 3rd anywhere on the feed) without jumping past its slot or creating gaps.
+        let alignedIdx: number;
+        if (stretchFromRightSwitchRef.current) {
+          const kLowRaw = Math.ceil((curScroll - liveDeltaW - 24) / cardStride);
+          const kHighRaw = Math.floor(curScroll / cardStride);
+          const kLow = Math.max(0, Math.min(maxAlignedIdx, kLowRaw));
+          const kHigh = Math.max(0, Math.min(maxAlignedIdx, Math.max(kLow, kHighRaw)));
+          alignedIdx = stretchAnchorSideRef.current === 'right' ? kLow : kHigh;
+        } else {
+          const myIndex = allCards.indexOf(baseCardRef.current!);
+          const desiredSlot = Math.max(0, Math.min(visibleCardsFit - 1, stretchPreSlotRef.current));
+          const desiredIdx = myIndex >= 0 ? myIndex - desiredSlot : Math.floor(curScroll / cardStride);
+          alignedIdx = Math.max(0, Math.min(maxAlignedIdx, desiredIdx));
+        }
+
+        targetScrollLeft = Math.max(
+          0,
+          Math.min(maxPostCollapseScroll, Math.round(alignedIdx * cardStride))
+        );
+
+        // Strictly hold the side opposite to the stretch direction with ZERO gap:
+        // - Left-held (1st, 2nd, 3rd card stretched rightward): marginLeft = 0 always, marginRight closes liveDeltaW -> 0.
+        // - Right-held (4th card stretched leftward): marginRight = 0 always, marginLeft closes liveDeltaW -> 0.
+        if (stretchAnchorSideRef.current === 'right') {
+          heldMarginLeft = liveDeltaW;
+          heldMarginRight = 0;
+        } else {
+          heldMarginLeft = 0;
+          heldMarginRight = liveDeltaW;
+        }
+      }
+
+      const baseEl = baseCardRef.current;
+      if (baseEl) {
+        baseEl.style.transform = 'none';
         if (keepRightEdgeFixed && prevDeltaW > 0) {
           // Keep right edge fixed when switching right-to-left:
           // Collapse card instantly, hold the position via marginLeft, and transition marginLeft to 0 over 500ms
-          baseCardRef.current.style.transition = 'none';
-          baseCardRef.current.style.marginLeft = `${prevDeltaW}px`;
-          void baseCardRef.current.offsetHeight;
-          baseCardRef.current.style.transition = 'margin-left 500ms cubic-bezier(0.25, 1, 0.5, 1)';
-          baseCardRef.current.style.marginLeft = '0px';
+          baseEl.style.transition = 'none';
+          baseEl.style.marginRight = '0px';
+          baseEl.style.marginLeft = `${prevDeltaW}px`;
+          void baseEl.offsetHeight;
+          baseEl.style.transition = 'margin-left 500ms cubic-bezier(0.25, 1, 0.5, 1)';
+          baseEl.style.marginLeft = '0px';
+        } else if (!isSwitchingToAnother && scrollContainer && (liveDeltaW > 1 || Math.abs(scrollContainer.scrollLeft - targetScrollLeft) >= 1.5)) {
+          // Drive scrollLeft, marginLeft, and marginRight together in ONE unified RAF loop
+          // using exact cubic-bezier(0.25, 1, 0.5, 1) easing so Card 3 & Card 4 stay locked
+          // on their held edge (0px gap) while neighbors return at the exact same speed as Card 1.
+          const customContainer = scrollContainer as any;
+          if (customContainer.__stretchScrollAnimId) {
+            cancelAnimationFrame(customContainer.__stretchScrollAnimId);
+            customContainer.__stretchScrollAnimId = null;
+          }
+
+          const startScrollLeft = scrollContainer.scrollLeft;
+          const scrollDist = targetScrollLeft - startScrollLeft;
+
+          baseEl.style.transition = 'none';
+          baseEl.style.marginLeft = `${heldMarginLeft}px`;
+          baseEl.style.marginRight = `${heldMarginRight}px`;
+
+          const finalizeCollapse = (snapToEnd = true) => {
+            if (customContainer.__stretchScrollAnimId) {
+              cancelAnimationFrame(customContainer.__stretchScrollAnimId);
+              customContainer.__stretchScrollAnimId = null;
+            }
+            delete customContainer.__cancelStretchCollapse;
+            if (!snapToEnd) {
+              const remLeft = parseFloat(baseEl.style.marginLeft) || 0;
+              baseEl.style.transition = 'none';
+              baseEl.style.marginLeft = '0px';
+              baseEl.style.marginRight = '0px';
+              if (remLeft > 0) {
+                scrollContainer.scrollLeft = Math.max(0, scrollContainer.scrollLeft - remLeft);
+              }
+            } else {
+              scrollContainer.scrollLeft = targetScrollLeft;
+              baseEl.style.transition = 'none';
+              baseEl.style.marginLeft = '0px';
+              baseEl.style.marginRight = '0px';
+            }
+          };
+
+          customContainer.__cancelStretchCollapse = finalizeCollapse;
+
+          const startTime = performance.now();
+          const duration = 500;
+
+          const step = (now: number) => {
+            const elapsed = now - startTime;
+            const progress = Math.min(1, elapsed / duration);
+            const ease = cubicBezierStretch(progress);
+
+            if (Math.abs(scrollDist) >= 0.5) {
+              scrollContainer.scrollLeft = startScrollLeft + scrollDist * ease;
+            }
+            const nextMarginLeft = Math.max(0, heldMarginLeft * (1 - ease));
+            const nextMarginRight = Math.max(0, heldMarginRight * (1 - ease));
+
+            baseEl.style.marginLeft = `${nextMarginLeft}px`;
+            baseEl.style.marginRight = `${nextMarginRight}px`;
+
+            if (progress < 1) {
+              customContainer.__stretchScrollAnimId = requestAnimationFrame(step);
+            } else {
+              finalizeCollapse(true);
+            }
+          };
+
+          customContainer.__stretchScrollAnimId = requestAnimationFrame(step);
         } else {
-          baseCardRef.current.style.transition = 'none';
-          baseCardRef.current.style.marginLeft = '0px';
+          baseEl.style.transition = 'none';
+          baseEl.style.marginLeft = '0px';
+          baseEl.style.marginRight = '0px';
         }
       }
 
@@ -895,28 +1093,56 @@ export const ShowCard: React.FC<ShowCardProps> = ({
 
   // Execute stretching after hover delay, smoothly collapsing any other active stretch in sync
   const executeStretch = useCallback(() => {
-    if (!baseCardRef.current) return;
+    if (!baseCardRef.current || isGlobalPreviewBlocked) return;
 
     const feedStrip = baseCardRef.current.closest('[data-feed-strip="true"]');
     const scrollContainer = feedStrip?.querySelector('.overflow-x-auto') as HTMLElement | null;
+    if (scrollContainer && typeof (scrollContainer as any).__cancelStretchCollapse === 'function') {
+      (scrollContainer as any).__cancelStretchCollapse(false);
+    }
     const allCards = Array.from(feedStrip?.querySelectorAll('[data-show-card="true"]') || []) as HTMLElement[];
     const myIndex = allCards.indexOf(baseCardRef.current);
     const prevStretchedIndex = globalActiveStretchedIndex;
+    const isSameFeedSwitch = Boolean(
+      feedStrip &&
+        globalActiveStretchedFeedEl === feedStrip &&
+        prevStretchedIndex !== null &&
+        prevStretchedIndex !== myIndex
+    );
 
-    // Moving from left-side stretched title to this right-side title?
-    const isMovingLeftToRight = prevStretchedIndex !== null && myIndex > prevStretchedIndex;
-    // Moving from right-side stretched title to this left-side title?
-    const isMovingRightToLeft = prevStretchedIndex !== null && myIndex < prevStretchedIndex;
+    // Moving from left-side stretched title to this right-side title in the same row?
+    const isMovingLeftToRight = isSameFeedSwitch && myIndex > (prevStretchedIndex as number);
+    // Moving from right-side stretched title to this left-side title in the same row?
+    const isMovingRightToLeft = isSameFeedSwitch && myIndex < (prevStretchedIndex as number);
+
+    // Clear any in-flight vertical-exit margins on this card before measuring
+    baseCardRef.current.style.transition = 'none';
+    baseCardRef.current.style.marginLeft = '0px';
+    baseCardRef.current.style.marginRight = '0px';
 
     const screenWidth = typeof window !== 'undefined' ? window.innerWidth : 1280;
     const cardEl = stretchCardInnerRef.current || baseCardRef.current;
     const cardRect = cardEl ? cardEl.getBoundingClientRect() : null;
     const cardH = cardRect ? cardRect.height : 435;
     const normalW = cardRect ? cardRect.width : 290;
+    stretchNormalWidthRef.current = normalW;
     // Exactly 16:9 aspect ratio width based on rendered height:
     const expW = Math.round(cardH * (16 / 9));
     const deltaW = Math.max(0, expW - normalW);
     setExpandedWidth(expW);
+
+    // Measure actual live extra width of the previously stretched card in this same row (accurate even mid-animation)
+    let actualPrevDeltaW = deltaW;
+    if (isSameFeedSwitch && prevStretchedIndex !== null) {
+      const prevCardEl = allCards[prevStretchedIndex];
+      const prevInner = (prevCardEl?.querySelector('[data-card-thumb="true"]') as HTMLElement | null) || prevCardEl;
+      if (prevInner) {
+        const measured = Math.round(prevInner.getBoundingClientRect().width - normalW);
+        if (measured > 2) {
+          actualPrevDeltaW = measured;
+        }
+      }
+    }
 
     // Pause any other stretch preview video element immediately so 2 previews can NEVER play at once
     if (typeof document !== 'undefined') {
@@ -932,12 +1158,13 @@ export const ShowCard: React.FC<ShowCardProps> = ({
     // Smoothly collapse any previously stretched card in sync (immediately turns into original space & poster)
     globalStretchCollapseMap.forEach((collapseFn, id) => {
       if (id !== cardInstanceId) {
-        collapseFn(false, true, isMovingRightToLeft, deltaW);
+        collapseFn(false, true, isMovingRightToLeft, actualPrevDeltaW);
       }
     });
 
     globalActiveStretchedCardId = cardInstanceId;
     globalActiveStretchedIndex = myIndex;
+    globalActiveStretchedFeedEl = feedStrip;
     onHoverPreviewStart?.();
     isHoveredRef.current = true;
     isCollapsingStretchRef.current = false;
@@ -946,6 +1173,15 @@ export const ShowCard: React.FC<ShowCardProps> = ({
     setShouldLoadVideo(false);
     setIsVideoPlaying(false);
     setIsStretchPointerActive(true);
+    setIsStretchContentVisible(false);
+
+    // Slide up Title Logo, Action strip, and Info strip individually right when ~90% of card has stretched
+    if (stretchContentTimerRef.current) window.clearTimeout(stretchContentTimerRef.current);
+    stretchContentTimerRef.current = window.setTimeout(() => {
+      stretchContentTimerRef.current = null;
+      if (globalActiveStretchedCardId !== cardInstanceId || !isHoveredRef.current) return;
+      setIsStretchContentVisible(true);
+    }, 270);
 
     // Show backdrop directly for 1.5 seconds, then show preview ONLY if this card is still the single active stretched card
     if (stretchVideoTimerRef.current) window.clearTimeout(stretchVideoTimerRef.current);
@@ -959,20 +1195,16 @@ export const ShowCard: React.FC<ShowCardProps> = ({
     const innerEl = stretchCardInnerRef.current;
 
     if (innerEl && baseEl) {
-      // Clear all transforms to ensure cards NEVER overlap or clash
+      // Clear all transforms and any residual marginRight to ensure cards NEVER overlap or clash
       innerEl.style.transform = 'none';
       baseEl.style.transform = 'none';
+      baseEl.style.marginRight = '0px';
 
       if (isMovingLeftToRight) {
         // Moving from left to right title:
-        // Keep the RIGHT EDGE of this title FIXED at its current position!
-        // Start baseEl with marginLeft = deltaW (so its right edge does not move by 1px),
-        // and innerEl with normal width.
-        // Then smoothly transition baseEl.marginLeft from deltaW to 0,
-        // and innerEl.width from normalW to expW over 500ms!
-        // At every frame: Right Edge = Left + marginLeft + width = CONSTANT!
+        // Hold this card's RIGHT edge firmly fixed while the left card collapses and this card stretches leftward.
         baseEl.style.transition = 'none';
-        baseEl.style.marginLeft = `${deltaW}px`;
+        baseEl.style.marginLeft = `${actualPrevDeltaW}px`;
         innerEl.style.transition = 'none';
         innerEl.style.width = `${normalW}px`;
 
@@ -985,8 +1217,7 @@ export const ShowCard: React.FC<ShowCardProps> = ({
         innerEl.style.width = `${expW}px`;
       } else {
         // Moving right to left title or first hover:
-        // Keep the LEFT EDGE of this title FIXED!
-        // Left edge remains fixed at current position, expands rightward.
+        // Hold this card's LEFT edge firmly fixed while expanding rightward (and prev right card holds its RIGHT edge fixed!).
         baseEl.style.transition = 'none';
         baseEl.style.marginLeft = '0px';
         innerEl.style.transition = 'none';
@@ -999,31 +1230,56 @@ export const ShowCard: React.FC<ShowCardProps> = ({
       }
     }
 
-    // Scroll coordination:
-    // Symmetrical speed, exact duration (500ms) and easeInOutCubic curve.
-    // Scroll and scroll-back strictly match 1:1.
+    // Minimal viewport-fit scroll coordination:
+    // If the newly stretched card already fits cleanly inside the visible row at the current scrollLeft
+    // (e.g. switching 4th->3rd, 3rd->2nd, 2nd->1st, 1st->2nd, 3rd->4th after 4th->3rd), DO NOT scroll at all,
+    // so BOTH the hovered card and the previously stretched adjacent card firmly hold their anchored edges with 0px shift!
     if (scrollContainer && cardRect) {
       const customContainer = scrollContainer as any;
-      if (customContainer.__stretchBaseScrollLeft === undefined) {
-        customContainer.__stretchBaseScrollLeft = scrollContainer.scrollLeft;
-      }
-      const baseScroll = customContainer.__stretchBaseScrollLeft;
+      const curScroll = scrollContainer.scrollLeft;
       const containerRect = scrollContainer.getBoundingClientRect();
-      const rightBoundary = Math.min(screenWidth, containerRect.right);
+      const leftLimit = Math.max(0, containerRect.left) + 28;
+      const baseRightLimit = Math.min(screenWidth, containerRect.right) - 36;
+      // Preserve a clean resting card's exact right-edge distance when it was already unobstructed
+      const stretchRightLimit =
+        cardRect.right > baseRightLimit && cardRect.right <= Math.min(screenWidth, containerRect.right) - 20
+          ? cardRect.right
+          : baseRightLimit;
 
-      const currentScrollOffset = scrollContainer.scrollLeft - baseScroll;
-      const cardBaseLeft = cardRect.left + currentScrollOffset;
+      const cs = window.getComputedStyle(scrollContainer);
+      const gap = parseFloat(cs.columnGap || cs.gap || '16') || 16;
+      const padLeft = parseFloat(cs.paddingLeft) || 0;
+      const cardStride = Math.max(40, normalW + gap);
+      const visibleCardsFit = Math.max(1, Math.floor((scrollContainer.clientWidth - padLeft + gap + 8) / cardStride));
 
-      // Card right edge position relative to base scroll:
-      const projectedRightAtBase = cardBaseLeft + expW;
+      // True post-collapse viewport bounds of this card if scrollLeft stays at curScroll
+      const expectedViewportLeft = isMovingLeftToRight
+        ? cardRect.left - actualPrevDeltaW
+        : cardRect.left;
+      const expectedViewportRight = expectedViewportLeft + expW;
 
-      const rightLimit = rightBoundary - 36;
-      const scrollNeeded = Math.max(0, Math.round(projectedRightAtBase - rightLimit));
-      const targetScrollLeft = baseScroll + scrollNeeded;
+      stretchFromRightSwitchRef.current = isMovingRightToLeft;
+      const rawSlot = (expectedViewportLeft - (containerRect.left + padLeft)) / cardStride;
+      stretchPreSlotRef.current = Math.max(0, Math.min(visibleCardsFit - 1, Math.round(rawSlot)));
 
-      // Animate container to targetScrollLeft using symmetric easeInOutCubic (500ms)
-      // Exactly matching the card's 500ms expansion duration and speed!
-      animateStretchScroll(scrollContainer, targetScrollLeft, 500);
+      let targetScrollLeft = curScroll;
+      if (expectedViewportRight > stretchRightLimit) {
+        const addedRightScroll = expectedViewportRight - stretchRightLimit;
+        targetScrollLeft = curScroll + Math.round(addedRightScroll);
+        stretchAnchorSideRef.current = addedRightScroll >= deltaW * 0.5 ? 'right' : 'left';
+      } else if (expectedViewportLeft < leftLimit) {
+        targetScrollLeft = Math.max(0, curScroll - Math.round(leftLimit - expectedViewportLeft));
+        stretchAnchorSideRef.current = 'left';
+      } else {
+        stretchAnchorSideRef.current = 'left';
+      }
+
+      if (Math.abs(targetScrollLeft - curScroll) >= 1.5) {
+        animateStretchScroll(scrollContainer, targetScrollLeft, 500);
+      } else if (customContainer.__stretchScrollAnimId) {
+        cancelAnimationFrame(customContainer.__stretchScrollAnimId);
+        customContainer.__stretchScrollAnimId = null;
+      }
     }
 
     globalActiveStretchedIndex = myIndex;
@@ -1046,6 +1302,12 @@ export const ShowCard: React.FC<ShowCardProps> = ({
       window.clearTimeout(inactivityTimer.current);
       inactivityTimer.current = null;
     }
+    if (immersiveCursorTimerRef.current) {
+      window.clearTimeout(immersiveCursorTimerRef.current);
+      immersiveCursorTimerRef.current = null;
+    }
+    immersiveLastPointerPosRef.current = null;
+    setIsImmersiveCursorHidden(false);
     if (popoutCloseTimerRef.current) {
       window.clearTimeout(popoutCloseTimerRef.current);
       popoutCloseTimerRef.current = null;
@@ -1262,7 +1524,8 @@ export const ShowCard: React.FC<ShowCardProps> = ({
           ? Math.round(popoutWidth * (9 / 16))
           : Math.round((popoutWidth / 454) * 390));
 
-      // 1. 50% Edge Collapse: collapse immediately when >= 50% goes past left/right edge of screen (or row/vertical viewport)
+      // 1. 50% Horizontal Edge Collapse & Full Vertical Offscreen Collapse:
+      // Keep top/bottom partially visible cards open even when only a small vertical part is showing on screen.
       const screenVisLeft = Math.max(0, nextViewportLeft);
       const screenVisRight = Math.min(screenWidth, nextViewportLeft + popoutWidth);
       const screenVisWidth = Math.max(0, screenVisRight - screenVisLeft);
@@ -1271,14 +1534,12 @@ export const ShowCard: React.FC<ShowCardProps> = ({
       const containerVisRight = Math.min(rightBound, nextViewportLeft + popoutWidth);
       const containerVisWidth = Math.max(0, containerVisRight - containerVisLeft);
 
-      const vTop = Math.max(0, nextViewportTop);
-      const vBottom = Math.min(screenHeight, nextViewportTop + popH);
-      const vHeight = Math.max(0, vBottom - vTop);
+      const isCompletelyOffscreenVertically = thumbRect.bottom <= 0 || thumbRect.top >= screenHeight;
 
       if (
         screenVisWidth < popoutWidth * 0.5 ||
         containerVisWidth < popoutWidth * 0.5 ||
-        vHeight < popH * 0.5
+        isCompletelyOffscreenVertically
       ) {
         closePopout();
         return;
@@ -1313,16 +1574,37 @@ export const ShowCard: React.FC<ShowCardProps> = ({
     const scrollContainer = getScrollContainer();
 
     // Forward horizontal wheel/trackpad scroll through the fixed portaled popout to the row beneath it
+    let popoutWheelAccum = 0;
+    let popoutWheelLastTs = 0;
     const handlePopoutWheel = (e: WheelEvent) => {
       if (!scrollContainer || isStretchable || !isHovered || isClosingPopout) return;
-      const horizDelta =
-        Math.abs(e.deltaX) >= Math.abs(e.deltaY)
-          ? e.deltaX
-          : e.shiftKey && Math.abs(e.deltaY) > 0
-          ? e.deltaY
-          : 0;
+      const isShiftHoriz = e.shiftKey && Math.abs(e.deltaY) > 0;
+      const isNaturalHoriz = Math.abs(e.deltaX) > Math.abs(e.deltaY) * 1.15;
+      const horizDelta = isNaturalHoriz
+        ? e.deltaX
+        : isShiftHoriz
+        ? e.deltaY
+        : 0;
       if (Math.abs(horizDelta) > 0.5) {
         e.preventDefault();
+        if (scrollContainer.dataset.fixedScrollMode === 'fixed') {
+          const now = Date.now();
+          if (now - popoutWheelLastTs > 180 || Math.sign(horizDelta) !== Math.sign(popoutWheelAccum)) {
+            popoutWheelAccum = 0;
+          }
+          popoutWheelLastTs = now;
+          popoutWheelAccum += horizDelta;
+          if (Math.abs(popoutWheelAccum) >= 58) {
+            const dir = popoutWheelAccum > 0 ? 'right' : 'left';
+            popoutWheelAccum = 0;
+            scrollContainer.dispatchEvent(
+              new CustomEvent('dizi-fixed-feed-step', {
+                detail: { direction: dir }
+              })
+            );
+          }
+          return;
+        }
         scrollContainer.scrollLeft += horizDelta;
         syncPositionAndCheckCollapse(true);
         triggerGlobalScroll();
@@ -1361,7 +1643,7 @@ export const ShowCard: React.FC<ShowCardProps> = ({
   }, [isHovered, isClosingPopout, isCollapsingStretch, isStretchable, popoutWidth, popoutStyle, triggerStretchCollapse]);
 
   const handleMouseEnter = (e: React.MouseEvent) => {
-    if (isGlobalPageScrolling) return;
+    if (isGlobalPageScrolling || isGlobalPreviewBlocked) return;
     mousePosRef.current = { x: e.clientX, y: e.clientY };
 
     if (!baseCardRef.current) return;
@@ -1513,22 +1795,47 @@ export const ShowCard: React.FC<ShowCardProps> = ({
     closePopout();
   };
 
-  // When user switches tab in browser, popout view goes back as card immediately
+  // When user switches tab in browser OR a foreground overlay/PIN/login screen covers cards, stop & collapse immediately
   useEffect(() => {
+    const collapseNow = () => {
+      if (hoverTimer.current) {
+        window.clearTimeout(hoverTimer.current);
+        hoverTimer.current = null;
+      }
+      if (popoutPosterTimerRef.current) {
+        window.clearTimeout(popoutPosterTimerRef.current);
+        popoutPosterTimerRef.current = null;
+      }
+      cancelStretchHover();
+      if (isStretchable) {
+        triggerStretchCollapse(true);
+      } else {
+        closePopout(true);
+      }
+    };
+
     const handleTabSwitch = () => {
       if (document.hidden) {
-        if (isStretchable) {
-          triggerStretchCollapse(true);
-        } else {
-          closePopout(true);
-        }
+        collapseNow();
+      }
+    };
+    const handleBlockChange = (blocked: boolean) => {
+      if (blocked) {
+        collapseNow();
       }
     };
     document.addEventListener('visibilitychange', handleTabSwitch);
+    globalPreviewBlockedSubscribers.add(handleBlockChange);
     return () => {
       document.removeEventListener('visibilitychange', handleTabSwitch);
+      globalPreviewBlockedSubscribers.delete(handleBlockChange);
     };
-  }, [isStretchable, triggerStretchCollapse]);
+  }, [isStretchable, triggerStretchCollapse, cancelStretchHover]);
+
+  const playbackState = useMemo(
+    () => resolveShowPlaybackState(show, watchProgress),
+    [show, watchProgress]
+  );
 
   const verticalPosterSrc =
     (isStretchable || aspectRatio === '9:16')
@@ -1540,12 +1847,17 @@ export const ShowCard: React.FC<ShowCardProps> = ({
       (baseCardRef.current?.querySelector('[data-card-thumb="true"]') as HTMLElement | null) ||
       baseCardRef.current;
     const isPortraitCard = aspectRatio === '2:3' || aspectRatio === '9:16' || isStretchable;
+    const isNonNormalCard =
+      isStretchable ||
+      cardSize === 'special' ||
+      aspectRatio === '9:16' ||
+      (!isMobileDevice && aspectRatio === '2:3');
     return {
       element: thumbEl,
-      sourceFeedType: isStretchable ? 'other' : 'normal',
+      sourceFeedType: isNonNormalCard ? 'other' : 'normal',
       posterUrl: isPortraitCard ? verticalPosterSrc : posterLandscapeUrl
     };
-  }, [aspectRatio, isStretchable, verticalPosterSrc, posterLandscapeUrl]);
+  }, [aspectRatio, isStretchable, cardSize, isMobileDevice, verticalPosterSrc, posterLandscapeUrl]);
 
   const handleCardClick = (e?: React.MouseEvent) => {
     if (isLongPressActiveRef.current) {
@@ -1567,8 +1879,8 @@ export const ShowCard: React.FC<ShowCardProps> = ({
     onIncrementPoints(show.id);
     const meta = buildOriginMeta();
     closePopout(true);
-    // Keep Watching cards directly resume playback from where the user left off in both Desktop & Mobile layouts
-    if (isContinueWatching) {
+    // Keep Watching & Start from 1st Episode cards directly play on click
+    if (isContinueWatching || directPlayOnClick) {
       onPlay(show);
       return;
     }
@@ -1635,7 +1947,7 @@ export const ShowCard: React.FC<ShowCardProps> = ({
           e.preventDefault();
           sessionStorage.setItem('dizi_focus_play_on_next_tab', 'true');
           onIncrementPoints(show.id);
-          if (isContinueWatching) {
+          if (isContinueWatching || directPlayOnClick) {
             onPlay(show);
           } else {
             onOpenDetails(show, buildOriginMeta());
@@ -1735,7 +2047,7 @@ export const ShowCard: React.FC<ShowCardProps> = ({
                 />
               </div>
 
-              {/* Layer 2: 16:9 Backdrop media container directly showing backdrop on stretch */}
+              {/* Layer 2: 16:9 Backdrop media container left-pinned at full expanded dimensions (reveals without moving/zooming) */}
               <div
                 className={`absolute inset-0 overflow-hidden bg-black isolate [transform:translateZ(0)] ${
                   isHovered ? 'opacity-100' : 'opacity-0 pointer-events-none'
@@ -1744,15 +2056,26 @@ export const ShowCard: React.FC<ShowCardProps> = ({
                   display: isHovered ? 'block' : 'none'
                 }}
               >
-                <MediaImage
-                  src={show.stretchableFeedBackdropUrl || show.backdropUrl || posterLandscapeUrl}
-                  fallbackTitle={show.title}
-                  hideFallback={isVideoPlaying}
-                  deferLoad={!isHovered && deferImageLoad}
-                  className={`w-full h-full object-cover scale-[1.01] transition-opacity duration-200 ${
-                    isVideoPlaying ? 'opacity-0 invisible' : 'opacity-100 visible'
+                <div
+                  style={{
+                    width: expandedWidth ? `${expandedWidth}px` : undefined
+                  }}
+                  className={`absolute left-0 top-0 bottom-0 h-full overflow-hidden ${
+                    expandedWidth
+                      ? ''
+                      : 'w-[622px] sm:w-[702px] md:w-[773px] lg:w-[calc(((100vw-112px)/4.05)*2.6667)] max-w-[907px]'
                   }`}
-                />
+                >
+                  <MediaImage
+                    src={show.stretchableFeedBackdropUrl || show.backdropUrl || posterLandscapeUrl}
+                    fallbackTitle={show.title}
+                    hideFallback={true}
+                    deferLoad={!isHovered && deferImageLoad}
+                    className={`w-full h-full object-cover object-left transition-opacity duration-200 ${
+                      isVideoPlaying ? 'opacity-0 invisible' : 'opacity-100 visible'
+                    }`}
+                  />
+                </div>
 
                 {/* Video preview for stretchable feed: strictly single active preview + overscanned to cover 100% of all edges with zero image bleed */}
                 {isStretchable && isHovered && shouldLoadVideo && popoutVideoSrc && (
@@ -1834,58 +2157,87 @@ export const ShowCard: React.FC<ShowCardProps> = ({
 
                 {/* Subtle, smaller & lighter glare from bottom-left side */}
                 <div
-                  className="absolute inset-0 pointer-events-none z-10"
+                  className="absolute inset-0 pointer-events-none z-10 transition-opacity duration-350 ease-out"
                   style={{
+                    opacity: isStretchContentVisible ? 1 : 0,
                     background:
                       'radial-gradient(ellipse 52% 45% at 0% 100%, rgba(0,0,0,0.52) 0%, rgba(0,0,0,0.22) 40%, rgba(0,0,0,0.04) 70%, transparent 90%)'
                   }}
                 />
 
-                {/* Bottom-left Content */}
+                {/* Bottom-left Content: 3 individual staggered rows sliding up smoothly when ~90% stretched */}
                 <div className="absolute left-3.5 bottom-3.5 right-14 z-20 flex flex-col items-start select-none">
-                  {/* Fixed Netflix 2.5:1 Title Logo overlay (reduced 10%) */}
+                  {/* 1. Fixed Netflix 2.5:1 Title Logo overlay (reduced 10%) */}
                   <div
                     style={{
                       width: expandedWidth
                         ? `${Math.max(72, Math.round((expandedWidth * 0.4 - 10) * 0.9))}px`
-                        : 'calc(36% - 9px)'
+                        : 'calc(36% - 9px)',
+                      opacity: isStretchContentVisible ? 1 : 0,
+                      transform: isStretchContentVisible ? 'translate3d(0, 0px, 0)' : 'translate3d(0, 10px, 0)',
+                      transition: 'transform 340ms cubic-bezier(0.22, 1, 0.36, 1) 0ms, opacity 280ms ease-out 0ms'
                     }}
-                    className="relative aspect-[2.5/1] overflow-hidden shrink-0 mb-2 pointer-events-none transition-opacity duration-300"
+                    className="relative aspect-[2.5/1] overflow-hidden shrink-0 mb-2 pointer-events-none"
                   >
                     <ShowTitleLogo show={show} fillContainer={true} align="left" className="drop-shadow-md" />
                   </div>
 
-                  {/* Action Buttons: Play / Resume + Add to List (low opacity background, Info button omitted in stretchable feed) */}
-                  <div className="flex items-center gap-2">
+                  {/* 2. Action Buttons: Play / Resume / Next Episode + Add to List */}
+                  <div
+                    style={{
+                      opacity: isStretchContentVisible ? 1 : 0,
+                      transform: isStretchContentVisible ? 'translate3d(0, 0px, 0)' : 'translate3d(0, 10px, 0)',
+                      transition: isStretchContentVisible
+                        ? 'transform 340ms cubic-bezier(0.22, 1, 0.36, 1) 65ms, opacity 280ms ease-out 65ms'
+                        : 'transform 160ms ease-out 0ms, opacity 140ms ease-out 0ms'
+                    }}
+                    className={`flex items-center gap-2 ${isStretchContentVisible ? 'pointer-events-auto' : 'pointer-events-none'}`}
+                  >
                     <button
                       onClick={handlePlayClick}
-                      className="px-4 sm:px-5 py-2 rounded-full bg-white hover:bg-white/90 text-black font-bold text-xs sm:text-sm flex items-center gap-1.5 shadow-lg cursor-pointer"
-                      aria-label={watchProgress && watchProgress.progressPercent > 0 ? 'Resume' : 'Play'}
+                      className="relative px-4 py-1.5 sm:px-5 sm:py-2 rounded-full bg-white hover:bg-white/90 text-black font-bold text-xs sm:text-sm flex items-center gap-0.5 shadow-md cursor-pointer tracking-wide transition-colors overflow-hidden select-none"
+                      aria-label={playbackState.fullButtonText}
                     >
-                      <Play className="w-4.5 h-4.5 sm:w-5 sm:h-5 fill-black" />
-                      <ResumeButtonProgress
-                        label={
-                          watchProgress && watchProgress.progressPercent > 0
-                            ? show.type === 'series'
-                              ? `Resume S${watchProgress.seasonNumber || 1} E${watchProgress.episodeNumber || 1}`
-                              : 'Resume'
-                            : 'Play'
-                        }
-                        progressPercent={watchProgress?.progressPercent}
-                        textClassName="text-xs sm:text-sm font-bold"
-                      />
+                      <svg className="w-4 h-4 sm:w-4.5 sm:h-4.5 shrink-0 fill-current" viewBox="0 0 24 24">
+                        <path d="M6.4 4.18A0.7 0.7 0 0 0 5.35 4.79v14.42a0.7 0.7 0 0 0 1.05 0.61l12.5-7.21a0.7 0.7 0 0 0 0-1.22L6.4 4.18Z" />
+                      </svg>
+                      <span className="whitespace-nowrap">{playbackState.fullButtonText}</span>
+
+                      {/* Edge-to-edge bottom progress bar clipped cleanly by pill corners, with visible-span progress mapping */}
+                      {playbackState.mode === 'resume' && playbackState.progressPercent > 0 && (
+                        <div className="absolute bottom-0 inset-x-0 h-[3px] bg-black/20 overflow-hidden pointer-events-none">
+                          <div
+                            className="h-full bg-[#e50914] rounded-r-full"
+                            style={{
+                              width:
+                                playbackState.progressPercent >= 100
+                                  ? '100%'
+                                  : `calc(12px + (100% - 24px) * ${(Math.min(100, Math.max(0, playbackState.progressPercent)) / 100).toFixed(4)})`
+                            }}
+                          />
+                        </div>
+                      )}
                     </button>
                     <button
                       onClick={handleWatchlistClick}
-                      className="w-7 h-7 sm:w-8 sm:h-8 rounded-full bg-black/30 hover:bg-black/45 text-white border border-white/20 flex items-center justify-center shadow-md cursor-pointer transition-colors"
+                      className="w-8 h-8 sm:w-9 sm:h-9 rounded-full bg-black/30 hover:bg-black/45 text-white border border-white/25 flex items-center justify-center shadow-md cursor-pointer transition-colors"
                       aria-label="Watchlist"
                     >
                       {isInWatchlist ? <Check className="w-3.5 h-3.5 stroke-[2.5]" /> : <Plus className="w-3.5 h-3.5" />}
                     </button>
                   </div>
 
-                  {/* Info Row: same info as recommendation (maturity rating, genre, duration/seasons, year) */}
-                  <div className="flex flex-wrap items-center gap-1.5 text-[10px] sm:text-[11px] font-semibold text-white/90 mt-2">
+                  {/* 3. Info Row: maturity rating, genre, duration/seasons, year */}
+                  <div
+                    style={{
+                      opacity: isStretchContentVisible ? 1 : 0,
+                      transform: isStretchContentVisible ? 'translate3d(0, 0px, 0)' : 'translate3d(0, 10px, 0)',
+                      transition: isStretchContentVisible
+                        ? 'transform 340ms cubic-bezier(0.22, 1, 0.36, 1) 130ms, opacity 280ms ease-out 130ms'
+                        : 'transform 160ms ease-out 0ms, opacity 140ms ease-out 0ms'
+                    }}
+                    className="flex flex-wrap items-center gap-1.5 text-[10px] sm:text-[11px] font-semibold text-white/90 mt-2"
+                  >
                     <span className="px-1 py-0.5 rounded border border-white/40 text-[9px] font-bold text-white uppercase leading-none">
                       {show.maturityRating}
                     </span>
@@ -1932,7 +2284,7 @@ export const ShowCard: React.FC<ShowCardProps> = ({
               className={`relative z-10 ${
                 isShortLandscapeMobile
                   ? 'w-[210px] aspect-video'
-                  : 'w-[calc((100vw-32px)/2.14)] sm:w-[185px] md:w-[218px] aspect-[1/2]'
+                  : 'w-[calc((100vw_-_24px)_*_1.5_/_3.22_+_4px)] sm:w-[185px] md:w-[218px] aspect-[1/2]'
               } rounded-[6px] overflow-hidden bg-[#181818] border-0 shadow-none transition-all duration-300`}
             >
               <MediaImage
@@ -2008,7 +2360,7 @@ export const ShowCard: React.FC<ShowCardProps> = ({
             <div className={`relative ${
               isCompactLandscapeMobile
                 ? 'w-[210px]'
-                : 'w-[calc((100vw-20px)/2.12)] sm:w-[265px] md:w-[290px] lg:w-[calc((100vw-112px)/4.05)] max-w-[340px]'
+                : 'w-[calc((100vw_-_24px)_*_1.5_/_3.22_+_4px)] sm:w-[265px] md:w-[290px] lg:w-[calc((100vw-112px)/4.05)] max-w-[340px]'
             } flex flex-col shrink-0`}>
               <div data-card-thumb="true" className="relative w-full aspect-video rounded-[7px] sm:rounded-[6px] md:rounded-[10px] overflow-hidden bg-[#111] sm:bg-[#181818] border-0 shadow-none transition-all duration-300">
                 <MediaImage
@@ -2019,32 +2371,42 @@ export const ShowCard: React.FC<ShowCardProps> = ({
                   onError={() => setImageError(true)}
                   className="w-full h-full object-cover"
                 />
-                {/* Progress bar inside card at bottom (matching image_c2ddc79a.png) */}
-                {watchProgress && watchProgress.progressPercent > 0 && !watchProgress.isNextEpisodePrompt && (
+                {/* Progress bar inside card at bottom (0% empty track for Start now / next episode) */}
+                {watchProgress && (watchProgress.progressPercent > 0 || playbackState.mode === 'next_episode') && (
                   <div className="absolute inset-x-0 bottom-0 h-1 bg-zinc-600/70 overflow-hidden z-20 pointer-events-none">
                     <div
                       className="h-full bg-white transition-all duration-300"
                       style={{
-                        width: `${Math.min(100, Math.max(0, watchProgress.progressPercent))}%`
+                        width: `${
+                          playbackState.mode === 'next_episode'
+                            ? 0
+                            : Math.min(100, Math.max(0, watchProgress.progressPercent))
+                        }%`
                       }}
                     />
                   </div>
                 )}
               </div>
 
-              {/* Mobile layout beneath card: S1 E1  24m left  ⋮ */}
+              {/* Mobile layout beneath card: S1 E1 / E1 + time left (or "Start now" when >=90% watched of previous episode) */}
               <div className="sm:hidden flex items-center justify-between pt-1.5 px-0.5 select-none">
                 <div className="flex items-center gap-2 min-w-0">
                   {(show.type === 'series' || (show.seasons && show.seasons.length > 0)) && (
                     <span className="font-bold text-white text-[13px] tracking-tight shrink-0">
-                      S{watchProgress?.seasonNumber || 1} E{watchProgress?.episodeNumber || 1}
+                      {playbackState.compactTag}
                     </span>
                   )}
-                  <span className="text-zinc-400 font-normal text-[13px] truncate">
-                    {watchProgress?.duration && watchProgress?.currentTime !== undefined && watchProgress.duration > watchProgress.currentTime
-                      ? formatProgressTime(watchProgress.currentTime, watchProgress.duration)
-                      : '24m left'}
-                  </span>
+                  {playbackState.mode === 'next_episode' ? (
+                    <span className="text-zinc-300 font-normal text-[13px] truncate">
+                      Start now
+                    </span>
+                  ) : (
+                    <span className="text-zinc-400 font-normal text-[13px] truncate">
+                      {watchProgress?.duration && watchProgress?.currentTime !== undefined && watchProgress.duration > watchProgress.currentTime
+                        ? formatProgressTime(watchProgress.currentTime, watchProgress.duration)
+                        : '24m left'}
+                    </span>
+                  )}
                 </div>
                 <button
                   type="button"
@@ -2076,6 +2438,7 @@ export const ShowCard: React.FC<ShowCardProps> = ({
                 <MediaImage
                   src={posterLandscapeUrl}
                   fallbackTitle={episodeTitle || show.title}
+                  hideFallback={showOverlayLogoOnCard}
                   deferLoad={deferImageLoad}
                   skeletonDelayMs={skeletonDelayMs}
                   onError={() => setImageError(true)}
@@ -2086,22 +2449,11 @@ export const ShowCard: React.FC<ShowCardProps> = ({
                 {showOverlayLogoOnCard && (
                   <>
                     <div className="absolute inset-x-0 bottom-0 h-16 bg-gradient-to-t from-black/80 via-black/30 to-transparent pointer-events-none z-10" />
-                    <div className="absolute bottom-2.5 left-3 z-20 pointer-events-none w-[40%] aspect-[2.5/1] overflow-hidden flex items-end">
-                      {show.titleLogoUrl ? (
-                        <img
-                          src={show.titleLogoUrl}
-                          alt={show.title}
-                          referrerPolicy="no-referrer"
-                          className="absolute inset-0 block w-full h-full max-w-full max-h-full object-contain object-bottom-left drop-shadow-[0_2px_6px_rgba(0,0,0,0.9)]"
-                        />
-                      ) : (
-                        <span className="text-white font-black text-xs sm:text-sm uppercase tracking-tight drop-shadow-[0_2px_6px_rgba(0,0,0,0.95)] line-clamp-1">
-                          {show.title}
-                        </span>
-                      )}
+                    <div className="absolute bottom-1.5 left-2 z-20 pointer-events-none w-[40%] aspect-[2.5/1] overflow-hidden flex items-end">
+                      <ShowTitleLogo show={show} isSmall={true} fillContainer={true} align="left" fallbackSize="xs" />
                     </div>
                     {durationChip && (
-                      <div className="absolute bottom-2.5 right-2.5 z-20 px-1.5 py-0.5 rounded-[5px] bg-black/75 text-white text-[11px] font-bold tracking-tight leading-tight pointer-events-none">
+                      <div className="absolute bottom-2 right-2 z-20 text-white text-[13px] font-semibold tracking-tight leading-none pointer-events-none drop-shadow-[0_1px_4px_rgba(0,0,0,0.95)]">
                         {durationChip}
                       </div>
                     )}
@@ -2143,9 +2495,30 @@ export const ShowCard: React.FC<ShowCardProps> = ({
         {!disablePopout && (isHovered || isClosingPopout) && typeof document !== 'undefined' && createPortal(
           <div
             ref={popoutRef}
-            onMouseMove={resetInactivityTimer}
+            onMouseMove={(e) => {
+              const prev = immersiveLastPointerPosRef.current;
+              const moved =
+                !prev ||
+                Math.abs(e.clientX - prev.x) > 1 ||
+                Math.abs(e.clientY - prev.y) > 1;
+              immersiveLastPointerPosRef.current = { x: e.clientX, y: e.clientY };
+              if (moved) {
+                if (immersiveCursorTimerRef.current) {
+                  window.clearTimeout(immersiveCursorTimerRef.current);
+                  immersiveCursorTimerRef.current = null;
+                }
+                if (isImmersiveCursorHidden) {
+                  setIsImmersiveCursorHidden(false);
+                }
+                resetInactivityTimer();
+              }
+            }}
             onClick={handleCardClick}
-            className={`preview-popup absolute z-[120] overflow-hidden outline-none cursor-pointer select-none origin-top-left isolate ${
+            className={`preview-popup absolute z-[120] overflow-hidden outline-none select-none origin-top-left isolate ${
+              popoutStyle === 'immersive_fade' && isImmersiveCursorHidden
+                ? 'cursor-none [&_*]:!cursor-none'
+                : 'cursor-pointer'
+            } ${
               isClosingPopout ? 'pointer-events-none' : 'pointer-events-auto'
             } ${
               popoutStyle === 'overlay_red'
@@ -2178,7 +2551,7 @@ export const ShowCard: React.FC<ShowCardProps> = ({
               <MediaImage
                 src={posterLandscapeUrl}
                 fallbackTitle={episodeTitle || show.title}
-                hideFallback={!isPopoutPosterPhase && isVideoPlaying}
+                hideFallback={popoutStyle !== 'classic' || (!isPopoutPosterPhase && isVideoPlaying)}
                 onError={() => setImageError(true)}
                 className={`w-full h-full object-cover scale-[1.01] border-0 transition-opacity duration-300 ${
                   !isPopoutPosterPhase && isVideoPlaying ? 'opacity-0 invisible' : 'opacity-100 visible'
@@ -2264,10 +2637,10 @@ export const ShowCard: React.FC<ShowCardProps> = ({
                     </div>
                   )}
 
-                  {isPreviewActivelyPlaying && (
+                  {(isPreviewActivelyPlaying || showOverlayLogoOnCard) && !isClosingPopout && (
                     <div
                       className={`absolute inset-0 pointer-events-none z-10 transition-opacity duration-300 ${
-                        arePreviewOverlaysHidden ? 'opacity-0' : 'opacity-100'
+                        isPreviewActivelyPlaying && arePreviewOverlaysHidden ? 'opacity-0' : 'opacity-100'
                       }`}
                       style={{
                         background: 'radial-gradient(ellipse 65% 55% at 0% 100%, rgba(0,0,0,0.5) 0%, rgba(0,0,0,0.18) 35%, rgba(0,0,0,0.02) 65%, transparent 80%)'
@@ -2275,7 +2648,7 @@ export const ShowCard: React.FC<ShowCardProps> = ({
                     />
                   )}
 
-                  {isPreviewActivelyPlaying && show.sourceWatermarkUrl && (
+                  {isPreviewActivelyPlaying && show.sourceWatermarkUrl && !isClosingPopout && (
                     <div
                       className={`absolute top-2.5 right-3 z-20 pointer-events-none transition-opacity duration-300 ${
                         arePreviewOverlaysHidden ? 'opacity-0' : 'opacity-100'
@@ -2290,23 +2663,14 @@ export const ShowCard: React.FC<ShowCardProps> = ({
                     </div>
                   )}
 
-                  {isPreviewActivelyPlaying && (
+                  {(isPreviewActivelyPlaying || showOverlayLogoOnCard) && !isClosingPopout && (
                     <div
                       style={{ width: `${Math.round(popoutWidth * 0.4)}px` }}
                       className={`absolute bottom-2.5 left-3 z-20 pointer-events-none transition-opacity duration-300 aspect-[2.5/1] overflow-hidden flex items-end ${
-                        arePreviewOverlaysHidden ? 'opacity-0' : 'opacity-100'
+                        isPreviewActivelyPlaying && arePreviewOverlaysHidden ? 'opacity-0' : 'opacity-100'
                       }`}
                     >
-                      {show.titleLogoUrl ? (
-                        <img
-                          src={show.titleLogoUrl}
-                          alt={show.title}
-                          referrerPolicy="no-referrer"
-                          className="absolute inset-0 block w-full h-full max-w-full max-h-full object-contain object-bottom-left select-none"
-                        />
-                      ) : (
-                        <ShowTitleLogo show={show} isSmall={true} fillContainer={true} align="left" />
-                      )}
+                      <ShowTitleLogo show={show} isSmall={true} fillContainer={true} align="left" noShadow={true} fallbackSize="xs" />
                     </div>
                   )}
 
@@ -2434,16 +2798,7 @@ export const ShowCard: React.FC<ShowCardProps> = ({
                             transform: isImmersiveIdle ? 'translate3d(0, 16px, 0)' : 'translate3d(0, 0, 0)'
                           }}
                         >
-                          {show.titleLogoUrl ? (
-                            <img
-                              src={show.titleLogoUrl}
-                              alt={show.title}
-                              referrerPolicy="no-referrer"
-                              className="absolute inset-0 block w-full h-full max-w-full max-h-full object-contain object-bottom-left select-none"
-                            />
-                          ) : (
-                            <ShowTitleLogo show={show} isSmall={true} fillContainer={true} align="left" />
-                          )}
+                          <ShowTitleLogo show={show} isSmall={true} fillContainer={true} align="left" noShadow={true} fallbackSize="xs" />
                         </div>
 
                         {isKeepWatchingCard ? (
@@ -2455,11 +2810,17 @@ export const ShowCard: React.FC<ShowCardProps> = ({
                             }}
                           >
                             {isSeriesShow && (
-                              <span className="font-bold text-white">
-                                S{watchProgress?.seasonNumber || 1} E{watchProgress?.episodeNumber || 1}
+                              <span className="font-bold text-white shrink-0">
+                                {playbackState.compactTag}
                               </span>
                             )}
-                            <span className="text-white/90">{keepWatchingTimeLeft}</span>
+                            {playbackState.mode === 'next_episode' ? (
+                              playbackState.episodeTitle ? (
+                                <span className="text-white/90 truncate">{playbackState.episodeTitle}</span>
+                              ) : null
+                            ) : (
+                              <span className="text-white/90">{keepWatchingTimeLeft}</span>
+                            )}
                           </div>
                         ) : (
                           /* Strictly 3 items (1. Genre • 2. Year • 3. Season/Episode) separated by smaller divider dots */
@@ -2524,8 +2885,8 @@ export const ShowCard: React.FC<ShowCardProps> = ({
               })()}
             </div>
 
-            {/* Progress bar between poster and below section on hover (skipped in immersive_fade pure 16:9 card) */}
-            {popoutStyle !== 'immersive_fade' && isContinueWatching && watchProgress && watchProgress.progressPercent > 0 && (
+            {/* Progress bar between poster and below section on hover (skipped in immersive_fade pure 16:9 card; hidden immediately on classic collapse) */}
+            {popoutStyle !== 'immersive_fade' && !(popoutStyle === 'classic' && isClosingPopout) && isContinueWatching && watchProgress && watchProgress.progressPercent > 0 && (
               <div
                 className="w-full h-1 bg-zinc-600/70 overflow-hidden z-30 transition-opacity duration-100"
                 style={{ opacity: isClosingPopout ? 0 : 1 }}
@@ -2549,16 +2910,7 @@ export const ShowCard: React.FC<ShowCardProps> = ({
                     style={{ width: `${Math.round(popoutWidth * 0.4)}px` }}
                     className="relative aspect-[2.5/1] overflow-hidden shrink-0 flex items-end"
                   >
-                    {show.titleLogoUrl ? (
-                      <img
-                        src={show.titleLogoUrl}
-                        alt={show.title}
-                        referrerPolicy="no-referrer"
-                        className="absolute inset-0 block w-full h-full max-w-full max-h-full object-contain object-bottom-left drop-shadow-[0_2px_10px_rgba(0,0,0,0.85)]"
-                      />
-                    ) : (
-                      <ShowTitleLogo show={show} isSmall={true} fillContainer={true} align="left" />
-                    )}
+                    <ShowTitleLogo show={show} isSmall={true} fillContainer={true} align="left" fallbackSize="xs" />
                   </div>
 
                   <div className="flex items-center gap-1.5 shrink-0">
@@ -2569,7 +2921,7 @@ export const ShowCard: React.FC<ShowCardProps> = ({
                       aria-label={`Play ${show.title}`}
                     >
                       <svg className="w-4 h-4 ml-0.5 fill-current" viewBox="0 0 24 24">
-                        <path d="M7.05 3.6A1.5 1.5 0 0 0 4.75 4.9v14.2a1.5 1.5 0 0 0 2.3 1.3l12.1-7.1a1.5 1.5 0 0 0 0-2.6L7.05 3.6z" />
+                        <path d="M6.4 4.18A0.7 0.7 0 0 0 5.35 4.79v14.42a0.7 0.7 0 0 0 1.05 0.61l12.5-7.21a0.7 0.7 0 0 0 0-1.22L6.4 4.18Z" />
                       </svg>
                     </button>
 
@@ -2614,28 +2966,27 @@ export const ShowCard: React.FC<ShowCardProps> = ({
               </div>
             )}
 
-            {popoutStyle === 'classic' && (
+            {popoutStyle === 'classic' && !isClosingPopout && (
               <div
-                className="p-3.5 bg-[#181818] space-y-2.5 border-0 transition-opacity duration-100"
-                style={{ opacity: isClosingPopout ? 0 : 1 }}
+                className="p-3.5 bg-[#181818] space-y-2.5 border-0"
               >
                 {/* Action Row */}
                 <div className="flex items-center justify-between">
                   <div className="flex items-center gap-2">
-                    {watchProgress && watchProgress.progressPercent > 0 ? (
+                    {playbackState.mode === 'next_episode' || playbackState.mode === 'resume' ? (
                       <button
                         onClick={handlePlayClick}
                         tabIndex={0}
-                        className="h-8.5 px-3.5 rounded-full bg-white hover:bg-zinc-200 text-black flex items-center gap-1.5 transition-colors shadow cursor-pointer border-0 focus-visible:ring-2 focus-visible:ring-red-500 focus-visible:outline-none"
-                        aria-label={`Resume ${show.title}`}
+                        className="h-8.5 px-3.5 rounded-full bg-white hover:bg-zinc-200 text-black flex items-center gap-0.5 transition-colors shadow cursor-pointer border-0 focus-visible:ring-2 focus-visible:ring-red-500 focus-visible:outline-none"
+                        aria-label={`${playbackState.fullButtonText} ${show.title}`}
                       >
                         <svg className="w-3.5 h-3.5 fill-current shrink-0" viewBox="0 0 24 24">
-                          <path d="M7.05 3.6A1.5 1.5 0 0 0 4.75 4.9v14.2a1.5 1.5 0 0 0 2.3 1.3l12.1-7.1a1.5 1.5 0 0 0 0-2.6L7.05 3.6z" />
+                          <path d="M6.4 4.18A0.7 0.7 0 0 0 5.35 4.79v14.42a0.7 0.7 0 0 0 1.05 0.61l12.5-7.21a0.7 0.7 0 0 0 0-1.22L6.4 4.18Z" />
                         </svg>
-                        <span className="text-xs font-bold">
-                          {show.type === 'series' || (show.seasons && show.seasons.length > 0)
-                            ? `Resume S${watchProgress.seasonNumber || 1} E${watchProgress.episodeNumber || 1}`
-                            : 'Resume'}
+                        <span className="text-xs font-bold whitespace-nowrap">
+                          {playbackState.mode === 'next_episode'
+                            ? 'Next Episode'
+                            : playbackState.fullButtonText}
                         </span>
                       </button>
                     ) : (
@@ -2646,7 +2997,7 @@ export const ShowCard: React.FC<ShowCardProps> = ({
                         aria-label={`Play ${show.title}`}
                       >
                         <svg className="w-4 h-4 ml-0.5 fill-current shrink-0" viewBox="0 0 24 24">
-                          <path d="M7.05 3.6A1.5 1.5 0 0 0 4.75 4.9v14.2a1.5 1.5 0 0 0 2.3 1.3l12.1-7.1a1.5 1.5 0 0 0 0-2.6L7.05 3.6z" />
+                          <path d="M6.4 4.18A0.7 0.7 0 0 0 5.35 4.79v14.42a0.7 0.7 0 0 0 1.05 0.61l12.5-7.21a0.7 0.7 0 0 0 0-1.22L6.4 4.18Z" />
                         </svg>
                       </button>
                     )}

@@ -16,7 +16,8 @@ import {
   Share2,
   Link,
   Copy,
-  Shuffle
+  Shuffle,
+  Tv
 } from 'lucide-react';
 
 interface AdminArtworkManagerProps {
@@ -40,7 +41,7 @@ export const AdminArtworkManager: React.FC<AdminArtworkManagerProps> = ({
   formData,
   setFormData
 }) => {
-  const [activeSection, setActiveSection] = useState<'desktop' | 'mobile' | 'social' | 'categories' | 'logo'>('desktop');
+  const [activeSection, setActiveSection] = useState<'desktop' | 'tv' | 'mobile' | 'social' | 'categories' | 'logo'>('desktop');
   const [copiedLink, setCopiedLink] = useState<boolean>(false);
 
   const updateField = (key: keyof Show, value: any) => {
@@ -335,6 +336,16 @@ export const AdminArtworkManager: React.FC<AdminArtworkManagerProps> = ({
             >
               <Monitor className="w-3.5 h-3.5" />
               <span>Desktop Layout</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => setActiveSection('tv')}
+              className={`px-3 py-1.5 rounded-md text-xs font-semibold flex items-center gap-1.5 transition-colors cursor-pointer ${
+                activeSection === 'tv' ? 'bg-red-600 text-white shadow' : 'text-zinc-400 hover:text-white'
+              }`}
+            >
+              <Tv className="w-3.5 h-3.5" />
+              <span>TV Layout</span>
             </button>
             <button
               type="button"
@@ -645,6 +656,48 @@ export const AdminArtworkManager: React.FC<AdminArtworkManagerProps> = ({
             ambianceValue: formData.stretchableFeedBackdropAmbiance || '#0d9488',
             onAmbianceChange: (val) => updateField('stretchableFeedBackdropAmbiance', val),
             placeholderText: 'https://images.unsplash.com/... (16:9 Clean Landscape Hover Backdrop)'
+          })}
+        </div>
+      )}
+
+      {/* ========================================================================= */}
+      {/* 1B. TV LAYOUT IMAGES                                                      */}
+      {/* ========================================================================= */}
+      {activeSection === 'tv' && (
+        <div className="space-y-5">
+          <div className="flex items-center gap-2 px-1">
+            <Tv className="w-4 h-4 text-red-500" />
+            <h4 className="text-xs font-bold text-white uppercase tracking-wider">
+              TV Layout Feed Cards &amp; Backdrops (/tv)
+            </h4>
+          </div>
+
+          {renderSingleArtworkField({
+            title: '1. TV Normal Feed Selected Card Backdrop (16:9 Landscape)',
+            aspectBadge: '16:9 TV Opened Card',
+            aspectRatioClass: 'aspect-video',
+            exactDimension: '16:9 (1920 × 1080 / 1280 × 720)',
+            description: 'Shown on the opened/selected card inside TV Layout feed rows before the preview video starts.',
+            ambianceUsage: 'Sets subtle atmospheric lighting around the TV selected feed card.',
+            urlValue: formData.tvFeedBackdropUrl || '',
+            onUrlChange: (val) => updateField('tvFeedBackdropUrl', val),
+            ambianceValue: formData.tvFeedBackdropAmbiance || formData.ambientColor || '#b45309',
+            onAmbianceChange: (val) => updateField('tvFeedBackdropAmbiance', val),
+            placeholderText: 'https://images.unsplash.com/... (16:9 TV Selected Card Backdrop)'
+          })}
+
+          {renderSingleArtworkField({
+            title: '2. TV Normal Feed Closed Card Poster (3:5 Vertical)',
+            aspectBadge: '3:5 TV Closed Card',
+            aspectRatioClass: 'aspect-[3/5]',
+            exactDimension: '3:5 (720 × 1200)',
+            description: 'Tall 3:5 portrait poster shown on closed cards in TV Layout feed rows and TV Search grid.',
+            ambianceUsage: 'Sets subtle background color harmony for the TV feed card.',
+            urlValue: formData.tvFeedPoster3x5Url || '',
+            onUrlChange: (val) => updateField('tvFeedPoster3x5Url', val),
+            ambianceValue: formData.tvFeedPoster3x5Ambiance || formData.ambientColor || '#b45309',
+            onAmbianceChange: (val) => updateField('tvFeedPoster3x5Ambiance', val),
+            placeholderText: 'https://images.unsplash.com/... (3:5 TV Closed Card Poster)'
           })}
         </div>
       )}

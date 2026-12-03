@@ -1,0 +1,13 @@
+name = "diziurdu-api-worker"
+main = "worker.ts"
+compatibility_date = "2025-01-01"
+
+[vars]
+FIREBASE_PROJECT_ID = "rosy-glazing-103js"
+ADMIN_EMAILS = "dawoodshahzad75@gmail.com"
+
+# After running `wrangler d1 create diziurdu-db`, paste your database_id below:
+[[d1_databases]]
+binding = "DB"
+database_name = "diziurdu-db"
+database_id = "REPLACE_WITH_YOUR_D1_DATABASE_ID"

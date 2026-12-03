@@ -1,0 +1,177 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // 1. Global default-deny safety net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // 2. Reusable security primitives
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isOwner(userId) {
+      return isSignedIn() && request.auth.uid == userId;
+    }
+
+    function isAdmin() {
+      return isSignedIn() && (
+        (request.auth.token.email == 'dawoodshahzad75@gmail.com' && request.auth.token.email_verified == true) ||
+        exists(/databases/$(database)/documents/admins/$(request.auth.uid))
+      );
+    }
+
+    function isValidUserDirectory(data, userId) {
+      return data.keys().hasAll(['uid', 'name', 'email', 'phone', 'handle', 'provider', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['uid', 'name', 'email', 'phone', 'handle', 'provider', 'createdAt', 'updatedAt'])
+        && data.uid is string && data.uid == userId && isValidId(data.uid)
+        && data.name is string && data.name.size() <= 120
+        && data.email is string && data.email.size() <= 254
+        && data.phone is string && data.phone.size() <= 40
+        && data.handle is string && data.handle.size() <= 80
+        && data.provider is string && data.provider.size() <= 32
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidContentRequest(data, requestId) {
+      return data.keys().hasAll(['id', 'uid', 'userName', 'userEmail', 'userHandle', 'message', 'status', 'platform', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['id', 'uid', 'userName', 'userEmail', 'userHandle', 'message', 'status', 'platform', 'createdAt', 'updatedAt'])
+        && data.id is string && data.id == requestId && isValidId(data.id)
+        && data.uid is string && isValidId(data.uid)
+        && data.userName is string && data.userName.size() <= 120
+        && data.userEmail is string && data.userEmail.size() <= 254
+        && data.userHandle is string && data.userHandle.size() <= 80
+        && data.message is string && data.message.size() >= 1 && data.message.size() <= 500
+        && data.status is string && data.status.size() <= 24 && data.status in ['pending', 'reviewed', 'added']
+        && data.platform is string && data.platform.size() <= 16 && data.platform in ['mobile', 'desktop']
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidSupportMessage(data, messageId) {
+      return data.keys().hasAll(['id', 'type', 'name', 'email', 'subject', 'url', 'message', 'uid', 'status', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['id', 'type', 'name', 'email', 'subject', 'url', 'message', 'uid', 'status', 'createdAt', 'updatedAt'])
+        && data.id is string && data.id == messageId && isValidId(data.id)
+        && data.type is string && data.type.size() <= 16 && data.type in ['dmca', 'contact']
+        && data.name is string && data.name.size() >= 1 && data.name.size() <= 120
+        && data.email is string && data.email.size() >= 3 && data.email.size() <= 254
+        && data.subject is string && data.subject.size() <= 180
+        && data.url is string && data.url.size() <= 500
+        && data.message is string && data.message.size() >= 1 && data.message.size() <= 2000
+        && data.uid is string && data.uid.size() <= 128
+        && data.status is string && data.status.size() <= 24 && data.status in ['pending', 'reviewed', 'resolved']
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    // Read-only SDK connectivity check
+    match /test/connection {
+      allow get: if true;
+      allow list, create, update, delete: if false;
+    }
+
+    // User directory (PII isolated: owner can read/write/delete own doc; only verified admin can list all users)
+    match /users/{userId} {
+      allow get: if isValidId(userId) && (isOwner(userId) || isAdmin());
+      allow list: if isSignedIn()
+        && request.auth.token.email == 'dawoodshahzad75@gmail.com'
+        && request.auth.token.email_verified == true;
+
+      allow create: if isSignedIn()
+        && isValidId(userId)
+        && isOwner(userId)
+        && isValidUserDirectory(incoming(), userId)
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+
+      allow update: if isSignedIn()
+        && isValidId(userId)
+        && isValidUserDirectory(incoming(), userId)
+        && incoming().uid == existing().uid
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          isAdmin() ||
+          (
+            isOwner(userId)
+            && incoming().diff(existing()).affectedKeys().hasOnly(['name', 'email', 'phone', 'handle', 'provider', 'updatedAt'])
+          )
+        );
+
+      allow delete: if isValidId(userId) && (isOwner(userId) || isAdmin());
+    }
+
+    // Content requests (signed-in users submit their own pending requests; verified admin lists, reviews, updates status, or deletes)
+    match /contentRequests/{requestId} {
+      allow get: if isValidId(requestId) && (isAdmin() || (isSignedIn() && existing().uid == request.auth.uid));
+      allow list: if isSignedIn()
+        && request.auth.token.email == 'dawoodshahzad75@gmail.com'
+        && request.auth.token.email_verified == true;
+
+      allow create: if isSignedIn()
+        && isValidId(requestId)
+        && isValidContentRequest(incoming(), requestId)
+        && incoming().uid == request.auth.uid
+        && incoming().status == 'pending'
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+
+      allow update: if isSignedIn()
+        && isValidId(requestId)
+        && isValidContentRequest(incoming(), requestId)
+        && incoming().id == existing().id
+        && incoming().uid == existing().uid
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && isAdmin()
+        && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt']);
+
+      allow delete: if isValidId(requestId) && isAdmin();
+    }
+
+    // DMCA Takedown & Contact Us submissions (anyone can submit a validated pending message; only verified admin can read, list, update status, or delete)
+    match /supportMessages/{messageId} {
+      allow get: if isValidId(messageId) && isAdmin();
+      allow list: if isSignedIn()
+        && request.auth.token.email == 'dawoodshahzad75@gmail.com'
+        && request.auth.token.email_verified == true;
+
+      allow create: if isValidId(messageId)
+        && isValidSupportMessage(incoming(), messageId)
+        && incoming().status == 'pending'
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && (
+          incoming().uid == '' ||
+          (isSignedIn() && incoming().uid == request.auth.uid && isValidId(incoming().uid))
+        );
+
+      allow update: if isSignedIn()
+        && isValidId(messageId)
+        && isValidSupportMessage(incoming(), messageId)
+        && incoming().id == existing().id
+        && incoming().type == existing().type
+        && incoming().uid == existing().uid
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && isAdmin()
+        && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt']);
+
+      allow delete: if isValidId(messageId) && isAdmin();
+    }
+  }
+}

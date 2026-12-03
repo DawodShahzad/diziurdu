@@ -1,7 +1,9 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { ChevronLeft, ChevronRight } from 'lucide-react';
+import { ChevronLeft, ChevronRight, MoreVertical } from 'lucide-react';
 import { Episode, Show, DetailsOriginMeta } from '../types';
 import { ShowCard } from './ShowCard';
+import { MediaImage } from './MediaImage';
+import { ShowTitleLogo } from './ShowTitleLogo';
 import { useDeviceLayout } from '../utils/deviceLayout';
 
 interface StartFromFirstEpisodeRowProps {
@@ -9,6 +11,7 @@ interface StartFromFirstEpisodeRowProps {
   selectedShowIds?: string[];
   onPlayEpisode: (show: Show, episode: Episode) => void;
   onOpenDetails?: (show: Show, originMeta?: DetailsOriginMeta) => void;
+  onOpenPosterActionSheet?: (show: Show) => void;
   watchlist?: string[];
   onToggleWatchlist?: (showId: string) => void;
   onIncrementPoints?: (showId: string) => void;
@@ -46,8 +49,10 @@ const cachedStartEp1Indices = new Set<number>([0, 1, 2, 3, 4]);
 
 export const StartFromFirstEpisodeRow: React.FC<StartFromFirstEpisodeRowProps> = ({
   shows,
+  selectedShowIds,
   onPlayEpisode,
   onOpenDetails,
+  onOpenPosterActionSheet,
   watchlist = [],
   onToggleWatchlist,
   onIncrementPoints,
@@ -56,17 +61,19 @@ export const StartFromFirstEpisodeRow: React.FC<StartFromFirstEpisodeRowProps> =
 }) => {
   const rowRef = useRef<HTMLDivElement>(null);
   const scrollRef = useRef<HTMLDivElement>(null);
-  const { isMobile } = useDeviceLayout();
+  const { isMobile, isLandscape } = useDeviceLayout();
+  const isMobileLandscape = isMobile && isLandscape;
   const [canScrollLeft, setCanScrollLeft] = useState(false);
   const [canScrollRight, setCanScrollRight] = useState(true);
   const [navBox, setNavBox] = useState<{ top: number; height: number } | null>(null);
   const [isRowInViewport, setIsRowInViewport] = useState(hasStartEp1RowLoaded || !deferInitialLoad);
   const [loadedIndices, setLoadedIndices] = useState<Set<number>>(() => new Set(cachedStartEp1Indices));
 
-  // Show 10 random series in shuffled order; refreshes with a new random 10 shuffle after 10 minutes on page refresh
+  // Respect admin-picked selectedShowIds when provided; otherwise show 10 random series shuffled every 10 min
   const items = useMemo(() => {
     const eligibleSeries = shows.filter((s) => {
       if (s.type !== 'series') return false;
+      if (s.isAvailable === false) return false;
       return Boolean(getFirstEpisode(s));
     });
 
@@ -75,32 +82,40 @@ export const StartFromFirstEpisodeRow: React.FC<StartFromFirstEpisodeRowProps> =
     const byId = new Map<string, Show>(eligibleSeries.map((s) => [s.id, s]));
     let selectedShows: Show[] = [];
 
-    try {
-      const raw = localStorage.getItem(FIRST_EP_SHUFFLE_STORAGE_KEY);
-      if (raw) {
-        const parsed = JSON.parse(raw) as { timestamp?: number; ids?: string[] };
-        if (
-          typeof parsed.timestamp === 'number' &&
-          Array.isArray(parsed.ids) &&
-          Date.now() - parsed.timestamp < TEN_MINUTES_MS
-        ) {
-          const validFromCache = parsed.ids
-            .map((id) => byId.get(id))
-            .filter((s): s is Show => Boolean(s));
-          if (validFromCache.length > 0) {
-            selectedShows = validFromCache.slice(0, 10);
-            if (selectedShows.length < 10 && eligibleSeries.length > selectedShows.length) {
-              const existingIds = new Set(selectedShows.map((s) => s.id));
-              const remaining = fisherYatesShuffle(
-                eligibleSeries.filter((s) => !existingIds.has(s.id))
-              );
-              selectedShows = [...selectedShows, ...remaining].slice(0, 10);
+    if (Array.isArray(selectedShowIds) && selectedShowIds.length > 0) {
+      selectedShows = selectedShowIds
+        .map((id) => byId.get(id))
+        .filter((s): s is Show => Boolean(s));
+    }
+
+    if (selectedShows.length === 0) {
+      try {
+        const raw = localStorage.getItem(FIRST_EP_SHUFFLE_STORAGE_KEY);
+        if (raw) {
+          const parsed = JSON.parse(raw) as { timestamp?: number; ids?: string[] };
+          if (
+            typeof parsed.timestamp === 'number' &&
+            Array.isArray(parsed.ids) &&
+            Date.now() - parsed.timestamp < TEN_MINUTES_MS
+          ) {
+            const validFromCache = parsed.ids
+              .map((id) => byId.get(id))
+              .filter((s): s is Show => Boolean(s));
+            if (validFromCache.length > 0) {
+              selectedShows = validFromCache.slice(0, 10);
+              if (selectedShows.length < 10 && eligibleSeries.length > selectedShows.length) {
+                const existingIds = new Set(selectedShows.map((s) => s.id));
+                const remaining = fisherYatesShuffle(
+                  eligibleSeries.filter((s) => !existingIds.has(s.id))
+                );
+                selectedShows = [...selectedShows, ...remaining].slice(0, 10);
+              }
             }
           }
         }
+      } catch {
+        // Ignore storage read errors
       }
-    } catch {
-      // Ignore storage read errors
     }
 
     if (selectedShows.length === 0) {
@@ -125,7 +140,7 @@ export const StartFromFirstEpisodeRow: React.FC<StartFromFirstEpisodeRowProps> =
         return { show, episode: ep };
       })
       .filter((item): item is { show: Show; episode: Episode } => Boolean(item));
-  }, [shows]);
+  }, [shows, selectedShowIds]);
 
   // Feed-by-feed vertical gating (cached once loaded)
   useEffect(() => {
@@ -215,15 +230,14 @@ export const StartFromFirstEpisodeRow: React.FC<StartFromFirstEpisodeRowProps> =
     if (!el) return () => cancelAnimationFrame(rafId);
 
     const handleWheel = (e: WheelEvent) => {
+      if (isMobile) return;
+      if (Math.abs(e.deltaX) <= Math.abs(e.deltaY)) return;
       const firstCard = (el.querySelector('[data-card-thumb="true"]') || el.querySelector('[data-show-card="true"]')) as HTMLElement | null;
       if (!firstCard) return;
       const cardRect = firstCard.getBoundingClientRect();
       const y = e.clientY;
       if (y < cardRect.top || y > cardRect.bottom) {
         e.preventDefault();
-        if (Math.abs(e.deltaY) > 0) {
-          window.scrollBy({ top: e.deltaY, left: 0, behavior: 'auto' });
-        }
       }
     };
 
@@ -241,7 +255,7 @@ export const StartFromFirstEpisodeRow: React.FC<StartFromFirstEpisodeRowProps> =
       el.removeEventListener('wheel', handleWheel);
       window.removeEventListener('resize', checkScroll);
     };
-  }, [items.length, isRowInViewport]);
+  }, [items.length, isRowInViewport, isMobile]);
 
   const handleScroll = (dir: 'left' | 'right') => {
     const el = scrollRef.current;
@@ -250,40 +264,159 @@ export const StartFromFirstEpisodeRow: React.FC<StartFromFirstEpisodeRowProps> =
     el.scrollBy({ left: dir === 'left' ? -step : step, behavior: 'smooth' });
   };
 
-  if (isMobile || items.length === 0) return null;
+  if (items.length === 0) return null;
 
   return (
     <section
       ref={rowRef}
       data-feed-strip="true"
-      className="relative group/epstrip w-full select-none my-2 sm:my-3 z-0"
+      className={`relative group/epstrip w-full select-none z-0 ${
+        isMobileLandscape ? 'my-1.5' : 'my-2 sm:my-3'
+      }`}
     >
       {/* Title tightly above row */}
       <div className="relative z-20 w-full pl-2.5 sm:pl-4 md:pl-8 xl:pl-12 pr-2.5 sm:pr-4 md:pr-8 xl:pr-12 mb-1 sm:mb-1.5">
         {!isRowInViewport ? (
           <div className="w-52 h-5 sm:h-6 rounded skeleton-wave" />
         ) : (
-          <h3 className="text-[15px] sm:text-base md:text-[17px] font-semibold text-white/95 tracking-tight">
+          <h3
+            className={
+              isMobileLandscape
+                ? 'text-[13.5px] font-normal text-white/95 tracking-tight'
+                : 'text-[15px] sm:text-base md:text-[17px] font-semibold text-white/95 tracking-tight'
+            }
+          >
             Start from the 1st Episode
           </h3>
         )}
       </div>
 
       {!isRowInViewport ? (
-        <div className="flex items-start gap-2 sm:gap-2.5 md:gap-3 lg:gap-4 overflow-hidden pl-2.5 sm:pl-4 md:pl-8 xl:pl-12 pr-3.5 sm:pr-4 md:pr-8 xl:pr-12 py-1">
-          {Array.from({ length: 5 }).map((_, i) => (
+        <div className="flex items-start gap-2.5 sm:gap-2.5 md:gap-3 lg:gap-4 overflow-hidden pl-2.5 sm:pl-4 md:pl-8 xl:pl-12 pr-3.5 sm:pr-4 md:pr-8 xl:pr-12 py-1">
+          {Array.from({ length: isMobile ? 3 : 5 }).map((_, i) => (
             <div
               key={`ep-skel-${i}`}
-              className="shrink-0 w-[calc((100vw-20px)/2.12)] sm:w-[265px] md:w-[290px] lg:w-[calc((100vw-112px)/4.05)] max-w-[340px]"
+              className={`shrink-0 ${
+                isMobile
+                  ? isMobileLandscape
+                    ? 'w-[240px]'
+                    : 'w-[calc((100vw-24px)/1.6)]'
+                  : 'w-[calc((100vw-20px)/2.12)] sm:w-[265px] md:w-[290px] lg:w-[calc((100vw-112px)/4.05)] max-w-[340px]'
+              }`}
             >
               <div
-                className="w-full aspect-video rounded-[6px] md:rounded-[10px] skeleton-wave"
+                className="w-full aspect-video rounded-[8px] md:rounded-[10px] skeleton-wave"
                 style={{ animationDelay: `${i * 150}ms` }}
               />
             </div>
           ))}
         </div>
+      ) : isMobile ? (
+        /* MOBILE LAYOUT:
+           - 16:9 card sized to show 1 full card + 60% of 2nd card on screen (portrait)
+           - Crisp unboxed white episode time in bottom-right with reduced bottom padding
+           - Below card: show PNG logo in fixed 2.5:1 frame at 80% card width + three dots on right
+           - Clicking card directly plays Episode 1 */
+        <div className="relative w-full">
+          <div
+            ref={scrollRef}
+            className="flex items-start gap-2.5 overflow-x-auto no-scrollbar pl-2.5 pr-4 py-1"
+          >
+            {items.map(({ show, episode }, index) => {
+              const epThumb = episode.thumbnailUrl || show.posterLandscapeUrl || show.backdropUrl || '';
+              const epDuration = episode.duration || '48m';
+              const deferImage = !loadedIndices.has(index);
+
+              return (
+                <div
+                  key={`mobile-ep1-${show.id}-${episode.id}`}
+                  data-ep-card-index={index}
+                  className={`shrink-0 flex flex-col ${
+                    isMobileLandscape ? 'w-[250px]' : 'w-[calc((100vw-24px)/1.6)]'
+                  }`}
+                >
+                  {/* 16:9 Episode Thumbnail Card -> Direct Play Episode 1 */}
+                  <div
+                    data-card-thumb="true"
+                    role="button"
+                    tabIndex={0}
+                    onClick={() => {
+                      onIncrementPoints?.(show.id);
+                      onPlayEpisode(show, episode);
+                    }}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter' || e.key === ' ') {
+                        e.preventDefault();
+                        onIncrementPoints?.(show.id);
+                        onPlayEpisode(show, episode);
+                      }
+                    }}
+                    className="relative w-full aspect-video rounded-[8px] overflow-hidden bg-[#181818] cursor-pointer active:scale-[0.98] transition-transform"
+                  >
+                    <MediaImage
+                      src={epThumb}
+                      fallbackTitle={show.title}
+                      deferLoad={deferImage}
+                      skeletonDelayMs={index * 120}
+                      className="w-full h-full object-cover"
+                    />
+                    {/* Subtle bottom edge vignette so white duration stays readable without a box */}
+                    <div
+                      className="absolute inset-x-0 bottom-0 h-10 pointer-events-none z-10"
+                      style={{
+                        background:
+                          'linear-gradient(to top, rgba(0,0,0,0.58) 0%, rgba(0,0,0,0.16) 55%, transparent 100%)'
+                      }}
+                    />
+                    {/* Episode Duration bottom-right without any background color */}
+                    <span className="absolute bottom-1 right-2 z-20 pointer-events-none text-[13px] font-semibold text-white leading-none tracking-tight drop-shadow-[0_1px_4px_rgba(0,0,0,0.95)]">
+                      {epDuration}
+                    </span>
+                  </div>
+
+                  {/* Below Card: Show Logo Frame (+15% width, -15% height, non-2.5:1, zero left spacing, equal top & bottom spacing) + Three Dots on Right */}
+                  <div className="flex items-center justify-between gap-1.5 py-1.5 pl-0 pr-0">
+                    <div
+                      onClick={() => {
+                        onIncrementPoints?.(show.id);
+                        onPlayEpisode(show, episode);
+                      }}
+                      className="relative flex-1 min-w-0 max-w-[92%] h-[50px] overflow-hidden flex items-center justify-start cursor-pointer"
+                    >
+                      <ShowTitleLogo
+                        show={show}
+                        fillContainer={true}
+                        align="left"
+                        verticalAlign="center"
+                        noShadow={true}
+                        isSmall={true}
+                        fallbackSize="xs"
+                      />
+                    </div>
+
+                    <button
+                      type="button"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        if (onOpenPosterActionSheet) {
+                          onOpenPosterActionSheet(show);
+                        } else if (onOpenDetails) {
+                          onOpenDetails(show);
+                        }
+                      }}
+                      className="p-1.5 -mr-1.5 text-zinc-400 hover:text-white active:scale-90 transition-all cursor-pointer shrink-0"
+                      aria-label={`More options for ${show.title}`}
+                    >
+                      <MoreVertical className="w-4.5 h-4.5" />
+                    </button>
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        </div>
       ) : (
+        /* DESKTOP & TABLET LAYOUT: clicking card directly plays Episode 1 */
         <div className="relative w-full">
           {canScrollLeft && (
             <button
@@ -321,7 +454,7 @@ export const StartFromFirstEpisodeRow: React.FC<StartFromFirstEpisodeRowProps> =
           >
             {items.map(({ show, episode }, index) => {
               const epThumb = episode.thumbnailUrl || show.posterLandscapeUrl || show.backdropUrl || '';
-              const epDuration = episode.duration || '45m';
+              const epDuration = episode.duration || '48m';
               const deferImage = !loadedIndices.has(index);
 
               return (
@@ -345,7 +478,9 @@ export const StartFromFirstEpisodeRow: React.FC<StartFromFirstEpisodeRowProps> =
                     }}
                     onPlay={(s) => onPlayEpisode(s, episode)}
                     onIncrementPoints={(id) => onIncrementPoints?.(id)}
-                    disableVideoPreview={true}
+                    customPopoutPreviewUrl={show.firstEpisodeTrailerUrl}
+                    disableVideoPreview={!show.firstEpisodeTrailerUrl?.trim()}
+                    directPlayOnClick={true}
                     popoutStyle={desktopPopoutStyle}
                     customPosterUrl={epThumb}
                     durationChip={epDuration}

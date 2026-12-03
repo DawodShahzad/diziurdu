@@ -13,8 +13,377 @@ import {
   HardDrive,
   Trash2,
   RotateCcw,
-  ChevronLeft
+  ChevronLeft,
+  Mail,
+  MessageCircle,
+  Globe,
+  ExternalLink,
+  ChevronDown
 } from 'lucide-react';
+import { AdminSettings, SettingsSheetLinkItem } from '../types';
+import {
+  SubtitleAppearanceSettings,
+  DEFAULT_SUBTITLE_APPEARANCE,
+  SUBTITLE_TEXT_SIZES,
+  SUBTITLE_FONTS,
+  SUBTITLE_SHADOWS,
+  SUBTITLE_SWATCH_COLORS,
+  SUBTITLE_BOX_COLORS,
+  SubtitleTextSize,
+  SubtitleFontFamily,
+  SubtitleShadowStyle,
+  SubtitleBoxColor,
+  loadSubtitleAppearance,
+  saveSubtitleAppearance,
+  getSubtitlePreviewStyles
+} from '../utils/subtitleAppearance';
+
+const ColorSwatchDropdown: React.FC<{
+  value: string;
+  onChange: (hex: string) => void;
+  ariaLabel: string;
+}> = ({ value, onChange, ariaLabel }) => {
+  const [open, setOpen] = useState(false);
+
+  return (
+    <div className="relative">
+      <button
+        type="button"
+        onClick={() => setOpen((o) => !o)}
+        aria-label={ariaLabel}
+        className="h-10 px-2.5 rounded-lg bg-[#121318] border border-white/15 hover:border-white/30 flex items-center gap-1.5 cursor-pointer transition-colors"
+      >
+        <span
+          className="w-4 h-4 rounded-[3px] border border-white/30 shrink-0"
+          style={{ backgroundColor: value }}
+        />
+        <ChevronDown className="w-3.5 h-3.5 text-zinc-400" />
+      </button>
+
+      {open && (
+        <>
+          <div className="fixed inset-0 z-40" onClick={() => setOpen(false)} />
+          <div className="absolute right-0 mt-1.5 z-50 bg-[#1a1b22] border border-white/15 rounded-xl p-2 shadow-2xl grid grid-cols-4 gap-1.5 w-36">
+            {SUBTITLE_SWATCH_COLORS.map((c) => (
+              <button
+                key={c.hex}
+                type="button"
+                title={c.label}
+                onClick={() => {
+                  onChange(c.hex);
+                  setOpen(false);
+                }}
+                className={`w-7 h-7 rounded-md border flex items-center justify-center cursor-pointer transition-transform hover:scale-110 ${
+                  value.toLowerCase() === c.hex.toLowerCase()
+                    ? 'border-red-500 ring-2 ring-red-500/40'
+                    : 'border-white/25'
+                }`}
+                style={{ backgroundColor: c.hex }}
+              >
+                {value.toLowerCase() === c.hex.toLowerCase() && (
+                  <Check
+                    className={`w-3.5 h-3.5 stroke-[3] ${
+                      c.hex === '#FFFFFF' || c.hex === '#FACC15' ? 'text-black' : 'text-white'
+                    }`}
+                  />
+                )}
+              </button>
+            ))}
+          </div>
+        </>
+      )}
+    </div>
+  );
+};
+
+const BoxColorDropdown: React.FC<{
+  value: SubtitleBoxColor;
+  onChange: (val: SubtitleBoxColor) => void;
+  ariaLabel: string;
+}> = ({ value, onChange, ariaLabel }) => {
+  const [open, setOpen] = useState(false);
+  const current = SUBTITLE_BOX_COLORS.find((c) => c.id === value) || SUBTITLE_BOX_COLORS[0];
+
+  const renderSwatch = (id: SubtitleBoxColor, swatchColor: string) =>
+    id === 'None' ? (
+      <span className="relative w-4 h-4 rounded-[3px] border border-white/40 bg-zinc-900 overflow-hidden shrink-0">
+        <span className="absolute inset-0 before:content-[''] before:absolute before:top-1/2 before:left-[-25%] before:w-[150%] before:h-[1.5px] before:bg-zinc-200 before:-rotate-45" />
+      </span>
+    ) : (
+      <span
+        className="w-4 h-4 rounded-[3px] border border-white/30 shrink-0"
+        style={{ backgroundColor: swatchColor }}
+      />
+    );
+
+  return (
+    <div className="relative">
+      <button
+        type="button"
+        onClick={() => setOpen((o) => !o)}
+        aria-label={ariaLabel}
+        className="w-full h-10 px-3 rounded-lg bg-[#121318] border border-white/15 hover:border-white/30 flex items-center justify-between gap-2 text-xs text-white cursor-pointer transition-colors"
+      >
+        <span className="flex items-center gap-2 min-w-0">
+          {renderSwatch(current.id, current.swatchColor)}
+          <span className="truncate">{current.label}</span>
+        </span>
+        <ChevronDown className="w-3.5 h-3.5 text-zinc-400 shrink-0" />
+      </button>
+
+      {open && (
+        <>
+          <div className="fixed inset-0 z-40" onClick={() => setOpen(false)} />
+          <div className="absolute left-0 right-0 mt-1.5 z-50 bg-[#1a1b22] border border-white/15 rounded-xl p-1.5 shadow-2xl max-h-52 overflow-y-auto no-scrollbar space-y-0.5">
+            {SUBTITLE_BOX_COLORS.map((c) => (
+              <button
+                key={c.id}
+                type="button"
+                onClick={() => {
+                  onChange(c.id);
+                  setOpen(false);
+                }}
+                className={`w-full px-2.5 py-2 rounded-lg text-left text-xs flex items-center justify-between gap-2 cursor-pointer transition-colors ${
+                  value === c.id
+                    ? 'bg-white/15 text-white font-semibold'
+                    : 'text-zinc-300 hover:bg-white/10 hover:text-white'
+                }`}
+              >
+                <span className="flex items-center gap-2 min-w-0">
+                  {renderSwatch(c.id, c.swatchColor)}
+                  <span className="truncate">{c.label}</span>
+                </span>
+                {value === c.id && <Check className="w-3.5 h-3.5 text-red-500 shrink-0" />}
+              </button>
+            ))}
+          </div>
+        </>
+      )}
+    </div>
+  );
+};
+
+const SubtitleAppearanceEditor: React.FC<{ compact?: boolean }> = ({ compact = false }) => {
+  const [saved, setSaved] = useState<SubtitleAppearanceSettings>(() => loadSubtitleAppearance());
+  const [draft, setDraft] = useState<SubtitleAppearanceSettings>(() => loadSubtitleAppearance());
+  const [saveFeedback, setSaveFeedback] = useState<string | null>(null);
+
+  const isDirty = JSON.stringify(draft) !== JSON.stringify(saved);
+  const { windowStyle, textStyle } = getSubtitlePreviewStyles(draft);
+
+  const handleSave = () => {
+    saveSubtitleAppearance(draft);
+    setSaved(draft);
+    setSaveFeedback('Subtitle appearance saved');
+    window.setTimeout(() => setSaveFeedback(null), 2200);
+  };
+
+  const handleReset = () => {
+    const resetVal = { ...DEFAULT_SUBTITLE_APPEARANCE };
+    setDraft(resetVal);
+    saveSubtitleAppearance(resetVal);
+    setSaved(resetVal);
+    setSaveFeedback('Reset to default');
+    window.setTimeout(() => setSaveFeedback(null), 2200);
+  };
+
+  return (
+    <div className={compact ? 'space-y-4' : 'p-4 rounded-xl bg-[#181920] border border-white/5 space-y-4'}>
+      <div>
+        <h4 className="font-bold text-white text-sm">Subtitle Appearance</h4>
+        <p className="text-[11px] text-zinc-400 mt-0.5">
+          Change the way subtitles appear on all supported devices.
+        </p>
+      </div>
+
+      {/* Preview Box matching reference multi-band vibrant vertical gradient */}
+      <div className="space-y-1.5">
+        <span className="text-xs font-semibold text-zinc-300 block">Preview</span>
+        <div
+          className="relative w-full aspect-[16/9] sm:aspect-[21/10] rounded-lg overflow-hidden border border-white/15 flex items-end justify-center px-3 pb-3 text-center select-none"
+          style={{
+            background:
+              'linear-gradient(90deg, #a832ff 0%, #c026d3 8%, #581c87 16%, #e11d98 25%, #6b114d 34%, #881337 42%, #09090b 48%, #020203 55%, #1d28c2 61%, #091345 68%, #6d187e 77%, #c03399 84%, #5c3a85 91%, #b82994 100%)'
+          }}
+        >
+          <div style={windowStyle}>
+            <span style={textStyle}>
+              These settings affect subtitles on all supported devices.
+            </span>
+          </div>
+        </div>
+      </div>
+
+      {/* Text Size */}
+      <div className="space-y-1.5">
+        <label className="text-xs font-semibold text-zinc-300 block">Text Size</label>
+        <div className="relative w-1/2 pr-1.5">
+          <select
+            value={draft.textSize}
+            onChange={(e) => setDraft({ ...draft, textSize: e.target.value as SubtitleTextSize })}
+            className="w-full h-10 appearance-none rounded-lg bg-[#121318] border border-white/15 hover:border-white/30 px-3 pr-8 text-xs text-white outline-none focus:border-red-500 cursor-pointer"
+          >
+            {SUBTITLE_TEXT_SIZES.map((sz) => (
+              <option key={sz} value={sz} className="bg-[#14151a] text-white">
+                {sz}
+              </option>
+            ))}
+          </select>
+          <ChevronDown className="w-3.5 h-3.5 text-zinc-400 pointer-events-none absolute right-4 top-1/2 -translate-y-1/2" />
+        </div>
+      </div>
+
+      {/* Font + Font Color Swatch */}
+      <div className="space-y-1.5">
+        <label className="text-xs font-semibold text-zinc-300 block">Font</label>
+        <div className="flex items-center gap-2">
+          <div className="relative flex-1">
+            <select
+              value={draft.font}
+              onChange={(e) => setDraft({ ...draft, font: e.target.value as SubtitleFontFamily })}
+              className="w-full h-10 appearance-none rounded-lg bg-[#121318] border border-white/15 hover:border-white/30 px-3 pr-8 text-xs text-white outline-none focus:border-red-500 cursor-pointer"
+            >
+              {SUBTITLE_FONTS.map((f) => (
+                <option key={f} value={f} className="bg-[#14151a] text-white">
+                  {f}
+                </option>
+              ))}
+            </select>
+            <ChevronDown className="w-3.5 h-3.5 text-zinc-400 pointer-events-none absolute right-2.5 top-1/2 -translate-y-1/2" />
+          </div>
+          <ColorSwatchDropdown
+            value={draft.fontColor}
+            onChange={(hex) => setDraft({ ...draft, fontColor: hex })}
+            ariaLabel="Font Color"
+          />
+        </div>
+      </div>
+
+      {/* Shadow + Shadow Color Swatch */}
+      <div className="space-y-1.5">
+        <label className="text-xs font-semibold text-zinc-300 block">Shadow</label>
+        <div className="flex items-center gap-2">
+          <div className="relative flex-1">
+            <select
+              value={draft.shadow}
+              onChange={(e) => setDraft({ ...draft, shadow: e.target.value as SubtitleShadowStyle })}
+              className="w-full h-10 appearance-none rounded-lg bg-[#121318] border border-white/15 hover:border-white/30 px-3 pr-8 text-xs text-white outline-none focus:border-red-500 cursor-pointer"
+            >
+              {SUBTITLE_SHADOWS.map((sh) => (
+                <option key={sh} value={sh} className="bg-[#14151a] text-white">
+                  {sh}
+                </option>
+              ))}
+            </select>
+            <ChevronDown className="w-3.5 h-3.5 text-zinc-400 pointer-events-none absolute right-2.5 top-1/2 -translate-y-1/2" />
+          </div>
+          <ColorSwatchDropdown
+            value={draft.shadowColor}
+            onChange={(hex) => setDraft({ ...draft, shadowColor: hex })}
+            ariaLabel="Shadow Color"
+          />
+        </div>
+      </div>
+
+      {/* Background & Window Side-by-Side */}
+      <div className="grid grid-cols-2 gap-3">
+        <div className="space-y-1.5">
+          <label className="text-xs font-semibold text-zinc-300 block">Background</label>
+          <BoxColorDropdown
+            value={draft.background}
+            onChange={(val) => setDraft({ ...draft, background: val })}
+            ariaLabel="Subtitle Background Color"
+          />
+        </div>
+        <div className="space-y-1.5">
+          <label className="text-xs font-semibold text-zinc-300 block">Window</label>
+          <BoxColorDropdown
+            value={draft.window}
+            onChange={(val) => setDraft({ ...draft, window: val })}
+            ariaLabel="Subtitle Window Color"
+          />
+        </div>
+      </div>
+
+      {saveFeedback && (
+        <div className="text-[11px] font-semibold text-emerald-400 flex items-center gap-1.5">
+          <Check className="w-3.5 h-3.5 shrink-0" />
+          <span>{saveFeedback}</span>
+        </div>
+      )}
+
+      {/* Save & Reset to Default */}
+      <div className="pt-1 space-y-2">
+        <button
+          type="button"
+          onClick={handleSave}
+          disabled={!isDirty}
+          className={`w-full py-2.5 rounded-lg text-xs font-bold transition-colors ${
+            isDirty
+              ? 'bg-white text-black hover:bg-zinc-200 cursor-pointer'
+              : 'bg-white/10 text-zinc-500 cursor-not-allowed'
+          }`}
+        >
+          Save
+        </button>
+        <button
+          type="button"
+          onClick={handleReset}
+          className="w-full py-2.5 rounded-lg bg-white/10 hover:bg-white/15 text-white text-xs font-bold transition-colors cursor-pointer"
+        >
+          Reset to Default
+        </button>
+      </div>
+    </div>
+  );
+};
+
+export const getDefaultHelpCenterItems = (platformName: string): SettingsSheetLinkItem[] => {
+  const slug = (platformName || 'diziurdu').toLowerCase().replace(/[^a-z0-9]/g, '') || 'diziurdu';
+  return [
+    {
+      id: 'default-whatsapp',
+      title: 'WhatsApp',
+      subtitle: 'Chat with us instantly',
+      url: 'https://wa.me/',
+      iconUrl: ''
+    },
+    {
+      id: 'default-email',
+      title: 'Email',
+      subtitle: `support@${slug}.com`,
+      url: `mailto:support@${slug}.com`,
+      iconUrl: ''
+    }
+  ];
+};
+
+export const getDefaultAboutSocialItems = (platformName: string): SettingsSheetLinkItem[] => {
+  const slug = (platformName || 'diziurdu').toLowerCase().replace(/[^a-z0-9]/g, '') || 'diziurdu';
+  return [
+    {
+      id: 'default-instagram',
+      title: 'Instagram',
+      subtitle: `@${slug}`,
+      url: `https://instagram.com/${slug}`,
+      iconUrl: ''
+    },
+    {
+      id: 'default-website',
+      title: 'Website',
+      subtitle: `${slug}.com`,
+      url: `https://${slug}.com`,
+      iconUrl: ''
+    },
+    {
+      id: 'default-youtube',
+      title: 'YouTube',
+      subtitle: `youtube.com/@${slug}`,
+      url: `https://youtube.com/@${slug}`,
+      iconUrl: ''
+    }
+  ];
+};
 
 interface AppSettingsModalProps {
   isOpen: boolean;
@@ -22,6 +391,8 @@ interface AppSettingsModalProps {
   onClearWatchlist?: () => void;
   onClearWatchHistory?: () => void;
   platformName?: string;
+  adminSettings?: AdminSettings;
+  onOpenRequestContent?: () => void;
   enableBiggerCards?: boolean;
   onToggleBiggerCards?: (enabled: boolean) => void;
   isAppInstalled?: boolean;
@@ -36,6 +407,8 @@ export const AppSettingsModal: React.FC<AppSettingsModalProps> = ({
   onClearWatchlist,
   onClearWatchHistory,
   platformName = 'Dizi Urdu',
+  adminSettings,
+  onOpenRequestContent,
   enableBiggerCards: propBiggerCards,
   onToggleBiggerCards,
   isAppInstalled = false,
@@ -66,6 +439,21 @@ export const AppSettingsModal: React.FC<AppSettingsModalProps> = ({
   const [videoQuality, setVideoQuality] = useState<'low' | 'medium' | 'high'>('high');
   const [autoplayNext, setAutoplayNext] = useState<boolean>(true);
   const [autoplayPreviews, setAutoplayPreviews] = useState<boolean>(true);
+  const [enableMiniScreen, setEnableMiniScreen] = useState<boolean>(() => {
+    try {
+      return localStorage.getItem('dizi_enable_mini_screen') === 'true';
+    } catch {
+      return false;
+    }
+  });
+  const handleToggleMiniScreen = () => {
+    const next = !enableMiniScreen;
+    setEnableMiniScreen(next);
+    try {
+      localStorage.setItem('dizi_enable_mini_screen', String(next));
+      window.dispatchEvent(new Event('dizi-mini-screen-setting-change'));
+    } catch {}
+  };
   const [wifiOnlyDownloads, setWifiOnlyDownloads] = useState<boolean>(true);
   const [smartDownloads, setSmartDownloads] = useState<boolean>(true);
   const [downloadQuality, setDownloadQuality] = useState<'standard' | 'high'>('high');
@@ -77,6 +465,86 @@ export const AppSettingsModal: React.FC<AppSettingsModalProps> = ({
   const [actionFeedback, setActionFeedback] = useState<string | null>(null);
 
   if (!isOpen) return null;
+
+  const helpCenterItems: SettingsSheetLinkItem[] =
+    adminSettings?.helpCenterItems && adminSettings.helpCenterItems.length > 0
+      ? adminSettings.helpCenterItems
+      : getDefaultHelpCenterItems(platformName);
+
+  const aboutSocialItems: SettingsSheetLinkItem[] =
+    adminSettings?.aboutSocialItems && adminSettings.aboutSocialItems.length > 0
+      ? adminSettings.aboutSocialItems
+      : getDefaultAboutSocialItems(platformName);
+
+  const aboutSheetHeadingSubtitle =
+    adminSettings?.aboutSheetHeadingSubtitle || 'Find us across the web.';
+
+  const normalizeHref = (rawUrl: string): string => {
+    const trimmed = (rawUrl || '').trim();
+    if (!trimmed) return '#';
+    if (/^(https?:|mailto:|tel:)/i.test(trimmed)) return trimmed;
+    return `https://${trimmed}`;
+  };
+
+  const renderLinkIcon = (item: SettingsSheetLinkItem, variant: 'help' | 'about') => {
+    if (item.iconUrl && item.iconUrl.trim()) {
+      return (
+        <img
+          src={item.iconUrl.trim()}
+          alt={item.title}
+          referrerPolicy="no-referrer"
+          className="w-10 h-10 object-contain shrink-0 rounded-xl"
+        />
+      );
+    }
+    const lower = `${item.title} ${item.url}`.toLowerCase();
+    if (lower.includes('whatsapp') || lower.includes('wa.me')) {
+      return (
+        <div className="w-10 h-10 rounded-full bg-gradient-to-br from-emerald-400 to-green-600 flex items-center justify-center shrink-0 shadow-md">
+          <MessageCircle className="w-5 h-5 text-white fill-white/20" />
+        </div>
+      );
+    }
+    if (lower.includes('mail') || lower.includes('email')) {
+      return (
+        <div className="w-10 h-10 rounded-xl bg-gradient-to-br from-zinc-100 to-zinc-300 flex items-center justify-center shrink-0 shadow-md">
+          <Mail className="w-5 h-5 text-zinc-900" />
+        </div>
+      );
+    }
+    if (lower.includes('instagram')) {
+      return (
+        <div className="w-10 h-10 rounded-xl bg-gradient-to-tr from-amber-400 via-pink-500 to-purple-600 flex items-center justify-center shrink-0 shadow-md">
+          <span className="text-white font-black text-xs tracking-tighter">IG</span>
+        </div>
+      );
+    }
+    if (lower.includes('linkedin')) {
+      return (
+        <div className="w-10 h-10 rounded-xl bg-[#0a66c2] flex items-center justify-center shrink-0 shadow-md">
+          <span className="text-white font-black text-sm">in</span>
+        </div>
+      );
+    }
+    if (lower.includes('youtube')) {
+      return (
+        <div className="w-10 h-10 rounded-xl bg-[#e50914] flex items-center justify-center shrink-0 shadow-md">
+          <span className="text-white font-black text-xs">YT</span>
+        </div>
+      );
+    }
+    return (
+      <div
+        className={`w-10 h-10 rounded-xl flex items-center justify-center shrink-0 shadow-md ${
+          variant === 'help'
+            ? 'bg-gradient-to-br from-sky-500 to-blue-600'
+            : 'bg-gradient-to-br from-rose-500 to-red-600'
+        }`}
+      >
+        <Globe className="w-5 h-5 text-white" />
+      </div>
+    );
+  };
 
   const handleTestNetwork = () => {
     setIsTestingNetwork(true);
@@ -131,7 +599,7 @@ export const AppSettingsModal: React.FC<AppSettingsModalProps> = ({
         )}
 
         {/* Vertically Grouped Android Settings List */}
-        <div className="flex-1 overflow-y-auto custom-scrollbar divide-y divide-white/[0.08] pb-[max(env(safe-area-inset-bottom),48px)]">
+        <div className="flex-1 overflow-y-auto no-scrollbar divide-y divide-white/[0.08] pb-[max(env(safe-area-inset-bottom),48px)]">
           {/* PWA Install / Download App Row (Hidden automatically once installed) */}
           {!isAppInstalled && onInstallApp && (
             <div className="py-2">
@@ -286,6 +754,10 @@ export const AppSettingsModal: React.FC<AppSettingsModalProps> = ({
                 ))}
               </div>
             </div>
+
+            <div className="px-5 py-3 border-t border-white/5 mt-1">
+              <SubtitleAppearanceEditor compact={true} />
+            </div>
           </div>
 
           {/* Section 4: Data & History */}
@@ -333,10 +805,10 @@ export const AppSettingsModal: React.FC<AppSettingsModalProps> = ({
             )}
           </div>
 
-          {/* Section 5: Diagnostics & About */}
+          {/* Section 5: Diagnostics & Network */}
           <div className="py-2">
             <h3 className="px-5 pt-3 pb-1 text-xs font-bold text-[#3ea6ff] uppercase tracking-wider">
-              About & Network
+              Diagnostics & Network
             </h3>
 
             <div className="px-5 py-3 flex items-center justify-between">
@@ -364,6 +836,7 @@ export const AppSettingsModal: React.FC<AppSettingsModalProps> = ({
             </div>
           </div>
         </div>
+
       </div>
 
       {/* ===================== DESKTOP & TABLET LAYOUT (PRESERVED MODAL) ===================== */}
@@ -445,7 +918,7 @@ export const AppSettingsModal: React.FC<AppSettingsModalProps> = ({
         </div>
 
         {/* Settings Body */}
-        <div className="overflow-y-auto flex-1 p-6 space-y-6 custom-scrollbar text-xs">
+        <div className="overflow-y-auto flex-1 p-6 space-y-6 no-scrollbar text-xs">
           {/* TAB 1: VIDEO PLAYBACK */}
           {activeTab === 'playback' && (
             <div className="space-y-6">
@@ -556,6 +1029,27 @@ export const AppSettingsModal: React.FC<AppSettingsModalProps> = ({
                     <div
                       className={`w-4 h-4 rounded-full bg-white absolute top-1 transition-transform ${
                         autoplayPreviews ? 'left-6' : 'left-1'
+                      }`}
+                    />
+                  </button>
+                </div>
+
+                <div className="flex items-center justify-between p-3 rounded-xl bg-[#181920] border border-white/5">
+                  <div>
+                    <span className="font-bold text-white block">Mini Screen (Picture-in-Picture)</span>
+                    <span className="text-zinc-400 text-[11px]">
+                      Show the floating mini screen button in the desktop video player
+                    </span>
+                  </div>
+                  <button
+                    onClick={handleToggleMiniScreen}
+                    className={`w-11 h-6 rounded-full transition-colors relative cursor-pointer ${
+                      enableMiniScreen ? 'bg-red-600' : 'bg-zinc-700'
+                    }`}
+                  >
+                    <div
+                      className={`w-4 h-4 rounded-full bg-white absolute top-1 transition-transform ${
+                        enableMiniScreen ? 'left-6' : 'left-1'
                       }`}
                     />
                   </button>
@@ -732,15 +1226,8 @@ export const AppSettingsModal: React.FC<AppSettingsModalProps> = ({
                 </div>
               </div>
 
-              {/* Subtitle Appearance Preview */}
-              <div className="p-4 rounded-xl bg-[#181920] border border-white/5 space-y-2">
-                <span className="font-bold text-white block">Subtitle Display Preview</span>
-                <div className="relative aspect-[21/9] bg-zinc-950 rounded-lg overflow-hidden flex items-end justify-center p-4 border border-white/10">
-                  <div className="text-center bg-black/60 px-4 py-1.5 rounded text-white font-medium text-xs drop-shadow-md">
-                    “The truth is the sword of justice, Ertuğrul.”
-                  </div>
-                </div>
-              </div>
+              {/* Subtitle Appearance Customization */}
+              <SubtitleAppearanceEditor />
             </div>
           )}
 
@@ -827,6 +1314,57 @@ export const AppSettingsModal: React.FC<AppSettingsModalProps> = ({
                   <Wifi className="w-4 h-4" />
                   <span>{isTestingNetwork ? 'Testing...' : 'Test Now'}</span>
                 </button>
+              </div>
+
+              {/* Contact Support & Social Links (Admin configured) */}
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div className="p-3.5 rounded-xl bg-[#181920] border border-white/5 space-y-2">
+                  <span className="font-bold text-white block text-xs">Contact Support</span>
+                  <div className="space-y-1.5">
+                    {helpCenterItems.map((item) => (
+                      <a
+                        key={`desk-help-${item.id}`}
+                        href={normalizeHref(item.url)}
+                        target={/^https?:/i.test(normalizeHref(item.url)) ? '_blank' : undefined}
+                        rel="noopener noreferrer"
+                        className="flex items-center justify-between gap-2.5 p-2 rounded-lg hover:bg-white/[0.06] transition-colors"
+                      >
+                        <div className="flex items-center gap-2.5 min-w-0">
+                          {renderLinkIcon(item, 'help')}
+                          <div className="min-w-0">
+                            <p className="text-xs font-semibold text-white truncate">{item.title}</p>
+                            <p className="text-[11px] text-zinc-400 truncate">{item.subtitle}</p>
+                          </div>
+                        </div>
+                        <ExternalLink className="w-3.5 h-3.5 text-zinc-500 shrink-0" />
+                      </a>
+                    ))}
+                  </div>
+                </div>
+
+                <div className="p-3.5 rounded-xl bg-[#181920] border border-white/5 space-y-2">
+                  <span className="font-bold text-white block text-xs">About {platformName}</span>
+                  <div className="space-y-1.5">
+                    {aboutSocialItems.map((item) => (
+                      <a
+                        key={`desk-about-${item.id}`}
+                        href={normalizeHref(item.url)}
+                        target={/^https?:/i.test(normalizeHref(item.url)) ? '_blank' : undefined}
+                        rel="noopener noreferrer"
+                        className="flex items-center justify-between gap-2.5 p-2 rounded-lg hover:bg-white/[0.06] transition-colors"
+                      >
+                        <div className="flex items-center gap-2.5 min-w-0">
+                          {renderLinkIcon(item, 'about')}
+                          <div className="min-w-0">
+                            <p className="text-xs font-semibold text-white truncate">{item.title}</p>
+                            <p className="text-[11px] text-zinc-400 truncate">{item.subtitle}</p>
+                          </div>
+                        </div>
+                        <ExternalLink className="w-3.5 h-3.5 text-zinc-500 shrink-0" />
+                      </a>
+                    ))}
+                  </div>
+                </div>
               </div>
 
               {/* Software Details */}

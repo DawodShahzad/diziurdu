@@ -1,4 +1,4 @@
-import React, { useRef } from 'react';
+import React, { useRef, useState, useEffect } from 'react';
 import { Search, Bell } from 'lucide-react';
 import { useDeviceLayout } from '../utils/deviceLayout';
 import { DiziLogo } from './DiziLogo';
@@ -44,6 +44,31 @@ export const MobileBottomNav: React.FC<MobileBottomNavProps> = ({
   hideProfileAvatar = false
 }) => {
   const { isMobile, isLandscape } = useDeviceLayout();
+  const [keyboardOffset, setKeyboardOffset] = useState<number>(0);
+
+  useEffect(() => {
+    if (!isMobile || isLandscape || typeof window === 'undefined' || !window.visualViewport) {
+      setKeyboardOffset(0);
+      return;
+    }
+
+    const vv = window.visualViewport;
+    const updateKeyboardOffset = () => {
+      const rawOffset = Math.max(0, Math.round(window.innerHeight - vv.height - vv.offsetTop));
+      setKeyboardOffset(rawOffset > 90 ? rawOffset : 0);
+    };
+
+    updateKeyboardOffset();
+    vv.addEventListener('resize', updateKeyboardOffset);
+    vv.addEventListener('scroll', updateKeyboardOffset);
+    window.addEventListener('resize', updateKeyboardOffset);
+    return () => {
+      vv.removeEventListener('resize', updateKeyboardOffset);
+      vv.removeEventListener('scroll', updateKeyboardOffset);
+      window.removeEventListener('resize', updateKeyboardOffset);
+    };
+  }, [isMobile, isLandscape]);
+
   if (!isMobile) return null;
 
   const isBottomFixed = navbarStyle === 'bottom_fixed';
@@ -223,15 +248,20 @@ export const MobileBottomNav: React.FC<MobileBottomNavProps> = ({
   if (isBottomFixed) {
     return (
       <div
-        style={isTransparentBlur ? frostedBottomBarStyle : { border: 'none' }}
-        className={`fixed bottom-0 left-0 right-0 z-[120] w-full transition-opacity duration-500 border-0 ${
+        style={{
+          ...(isTransparentBlur ? frostedBottomBarStyle : { border: 'none' }),
+          bottom: keyboardOffset > 0 ? `${keyboardOffset}px` : '0px'
+        }}
+        className={`fixed left-0 right-0 z-[120] w-full transition-[opacity,bottom] duration-200 border-0 ${
           isHiddenBehindLock ? 'opacity-0 pointer-events-none' : 'opacity-100 pointer-events-auto'
         } ${
           isTransparentBlur
             ? ''
             : 'bg-[#0a0a0a] shadow-[0_-2px_12px_rgba(0,0,0,0.85)]'
         } ${
-          showLabels
+          keyboardOffset > 0
+            ? 'pb-1 pt-1'
+            : showLabels
             ? 'pb-[max(env(safe-area-inset-bottom),8px)] pt-1'
             : 'pb-[max(env(safe-area-inset-bottom),4px)] pt-0.5'
         }`}
@@ -318,11 +348,26 @@ export const MobileBottomNav: React.FC<MobileBottomNavProps> = ({
   }
 
   return (
-    <div
-      className={`fixed bottom-[max(env(safe-area-inset-bottom),16px)] left-1/2 -translate-x-1/2 z-[120] transition-opacity duration-500 ${
-        isHiddenBehindLock ? 'opacity-0 pointer-events-none' : 'opacity-100 pointer-events-auto'
-      }`}
-    >
+    <>
+      {/* Broad soft edge-to-edge bottom glare behind floating mobile pill navbar */}
+      <div
+        aria-hidden="true"
+        className={`fixed bottom-0 inset-x-0 h-[116px] pointer-events-none z-[115] transition-opacity duration-200 ${
+          isHiddenBehindLock || keyboardOffset > 0 ? 'opacity-0' : 'opacity-100'
+        }`}
+        style={{
+          background:
+            'linear-gradient(to top, rgba(0,0,0,0.50) 0%, rgba(0,0,0,0.28) 38%, rgba(0,0,0,0.10) 70%, transparent 100%)'
+        }}
+      />
+      <div
+        style={{
+          bottom: keyboardOffset > 0 ? `${keyboardOffset + 8}px` : 'max(env(safe-area-inset-bottom), 16px)'
+        }}
+        className={`fixed left-1/2 -translate-x-1/2 z-[120] transition-[opacity,bottom] duration-200 ${
+          isHiddenBehindLock ? 'opacity-0 pointer-events-none' : 'opacity-100 pointer-events-auto'
+        }`}
+      >
       {/* Floating Nav Pill: Solid Dark or Translucent Dark Frosted Blur */}
       <nav
         data-mobile-bottom-navbar={isHiddenBehindLock ? undefined : 'true'}
@@ -409,6 +454,7 @@ export const MobileBottomNav: React.FC<MobileBottomNavProps> = ({
           )}
         </button>
       </nav>
-    </div>
+      </div>
+    </>
   );
 };

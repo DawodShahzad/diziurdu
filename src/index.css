@@ -3,7 +3,7 @@
 @layer base {
   html {
     font-size: 17px;
-    overscroll-behavior-y: contain;
+    background-color: #141414;
     -webkit-tap-highlight-color: transparent;
   }
   @media (max-width: 640px) {
@@ -14,7 +14,7 @@
 
   @media (max-width: 767px) {
     html, body {
-      background-color: #09090b !important;
+      background-color: #000000 !important;
       touch-action: pan-x pan-y;
       -ms-touch-action: pan-x pan-y;
       overscroll-behavior-x: none;
@@ -28,7 +28,6 @@
     background-color: #141414;
     color: #e5e7eb;
     letter-spacing: -0.01em;
-    overscroll-behavior-y: contain;
     -webkit-tap-highlight-color: transparent;
     -webkit-user-select: none;
     user-select: none;
@@ -81,6 +80,29 @@
 * {
   scrollbar-width: thin;
   scrollbar-color: #2a2a2e #000000;
+}
+
+@media (min-width: 768px) {
+  html {
+    scrollbar-gutter: stable;
+  }
+  html[data-scroll-locked="true"] header.fixed {
+    padding-right: var(--scroll-lock-comp, 0px) !important;
+  }
+}
+
+@media (max-width: 767px) {
+  ::-webkit-scrollbar,
+  .custom-scrollbar::-webkit-scrollbar {
+    display: none;
+    width: 0;
+    height: 0;
+  }
+  *,
+  .custom-scrollbar {
+    scrollbar-width: none;
+    -ms-overflow-style: none;
+  }
 }
 
 /* Custom scrollbars for horizontal Netflix strip carousels and hidden modal bars */

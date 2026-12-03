@@ -16,9 +16,18 @@ import { ShareArrowIcon } from './ShareArrowIcon';
 import { ShareModal } from './ShareModal';
 import { WatchProgressItem } from '../utils/watchProgress';
 import { MediaImage } from './MediaImage';
+import { ShowTitleLogo } from './ShowTitleLogo';
 import { AdTileBanner } from './AdTileBanner';
 import { Footer } from './Footer';
-import { notifyPreviewStarted } from '../utils/previewResumeTracker';
+import {
+  notifyPreviewStarted,
+  getMoreInfoPreviewKey,
+  recordMoreInfoPreviewTime,
+  getResumableMoreInfoPreviewTime,
+  clearMoreInfoPreviewTime
+} from '../utils/previewResumeTracker';
+import { resolveShowPlaybackState } from '../utils/episodeLabel';
+import { acquireScrollLock, releaseScrollLock } from '../utils/scrollLock';
 
 interface ShareTitleDesktopPageProps {
   show: Show;
@@ -40,6 +49,7 @@ interface ShareTitleDesktopPageProps {
   onToggleLike?: (showId: string) => void;
   originMeta?: DetailsOriginMeta | null;
   isFullPlayerOpen?: boolean;
+  isPaused?: boolean;
   onClosingStateChange?: (closing: boolean) => void;
   currentAdLayout?: AdDeviceLayout;
   onNavigateInternal?: (path: string) => void;
@@ -65,10 +75,13 @@ export const ShareTitleDesktopPage: React.FC<ShareTitleDesktopPageProps> = ({
   onToggleLike,
   originMeta,
   isFullPlayerOpen = false,
+  isPaused = false,
   onClosingStateChange,
   currentAdLayout = 'desktop',
   onNavigateInternal
 }) => {
+  const isPausedRef = useRef<boolean>(isPaused);
+  isPausedRef.current = isPaused;
   const rootRef = useRef<HTMLDivElement>(null);
   const [pageAnimStyle, setPageAnimStyle] = useState<{
     transform: string;
@@ -150,8 +163,13 @@ export const ShareTitleDesktopPage: React.FC<ShareTitleDesktopPageProps> = ({
     const capturedY = typeof window !== 'undefined' ? window.scrollY : 0;
     setIsClosingPage(true);
     onClosingStateChange?.(true);
-    if (videoRef.current && !videoRef.current.paused) {
-      videoRef.current.pause();
+    if (videoRef.current) {
+      if (videoRef.current.currentTime > 0.25 && !videoRef.current.ended) {
+        recordMoreInfoPreviewTime(show.id, videoRef.current.currentTime);
+      }
+      if (!videoRef.current.paused) {
+        videoRef.current.pause();
+      }
     }
     // Hold exact visual vertical offset at frame 0 while App switches container to fixed transparent overlay,
     // then smoothly and slowly slide down + fade out on GPU compositor
@@ -199,7 +217,21 @@ export const ShareTitleDesktopPage: React.FC<ShareTitleDesktopPageProps> = ({
       window.removeEventListener('dizi-share-ui-back', onUiBack);
     };
   });
-  const [selectedSeasonNumber, setSelectedSeasonNumber] = useState<number>(1);
+  const watchedSeasonNumber = useMemo(() => {
+    const validSeasons = show.seasons || [];
+    if (watchProgress && validSeasons.length > 0) {
+      const resolved = resolveShowPlaybackState(show, watchProgress);
+      if (resolved.seasonNumber && validSeasons.some((s) => s.seasonNumber === resolved.seasonNumber)) {
+        return resolved.seasonNumber;
+      }
+      if (watchProgress.seasonNumber && validSeasons.some((s) => s.seasonNumber === watchProgress.seasonNumber)) {
+        return watchProgress.seasonNumber;
+      }
+    }
+    return validSeasons[0]?.seasonNumber || 1;
+  }, [show, watchProgress]);
+
+  const [selectedSeasonNumber, setSelectedSeasonNumber] = useState<number>(watchedSeasonNumber);
   const [localLiked, setLocalLiked] = useState<boolean>(() => {
     try {
       return localStorage.getItem(`dizi_liked_${show.id}`) === 'true';
@@ -229,12 +261,11 @@ export const ShareTitleDesktopPage: React.FC<ShareTitleDesktopPageProps> = ({
     if (!isAboutModalOpen) return;
     const scroller = getOverlayScroller();
     const prevScrollerOverflow = scroller ? scroller.style.overflowY : '';
-    const prevBodyOverflow = document.body.style.overflow;
     if (scroller) scroller.style.overflowY = 'hidden';
-    document.body.style.overflow = 'hidden';
+    acquireScrollLock();
     return () => {
       if (scroller) scroller.style.overflowY = prevScrollerOverflow;
-      document.body.style.overflow = prevBodyOverflow;
+      releaseScrollLock();
     };
   }, [isAboutModalOpen]);
 
@@ -243,9 +274,14 @@ export const ShareTitleDesktopPage: React.FC<ShareTitleDesktopPageProps> = ({
     return scroller ? scroller.scrollTop : window.scrollY;
   };
 
+  // Sync selected season whenever user returns from watching an episode of another season
+  useEffect(() => {
+    setSelectedSeasonNumber(watchedSeasonNumber);
+  }, [show.id, watchedSeasonNumber]);
+
   // Reset season / modal / preview state when navigating to a different show
   useEffect(() => {
-    setSelectedSeasonNumber(1);
+    setSelectedSeasonNumber(watchedSeasonNumber);
     setIsSeasonDropdownOpen(false);
     setIsAboutModalOpen(false);
     setShouldStartPreview(false);
@@ -268,6 +304,7 @@ export const ShareTitleDesktopPage: React.FC<ShareTitleDesktopPageProps> = ({
     }
     setIsInactive(false);
     setIsScrolledDown(false);
+    setLogoScrollProgress(0);
     const scroller = getOverlayScroller();
     if (scroller) {
       scroller.scrollTo({ top: 0, behavior: 'instant' });
@@ -287,6 +324,7 @@ export const ShareTitleDesktopPage: React.FC<ShareTitleDesktopPageProps> = ({
   const [previewToggleFlash, setPreviewToggleFlash] = useState<'play' | 'pause' | null>(null);
   const [isInactive, setIsInactive] = useState<boolean>(false);
   const [isScrolledDown, setIsScrolledDown] = useState<boolean>(false);
+  const [logoScrollProgress, setLogoScrollProgress] = useState<number>(0);
   const [isMuted, setIsMuted] = useState<boolean>(isGlobalMuted);
   const videoRef = useRef<HTMLVideoElement>(null);
   const inactivityTimerRef = useRef<number | null>(null);
@@ -295,6 +333,9 @@ export const ShareTitleDesktopPage: React.FC<ShareTitleDesktopPageProps> = ({
   const isPausedByScrollRef = useRef<boolean>(false);
   const isUserPausedPreviewRef = useRef<boolean>(false);
   const isPreviewEndedRef = useRef<boolean>(false);
+  const pendingResumeTimeRef = useRef<number>(getResumableMoreInfoPreviewTime(show.id));
+  const prevFullPlayerOpenRef = useRef<boolean>(isFullPlayerOpen);
+  const pausedByFullPlayerRef = useRef<boolean>(false);
 
   const episodesRowRef = useRef<HTMLDivElement>(null);
   const [canScrollLeft, setCanScrollLeft] = useState<boolean>(false);
@@ -387,19 +428,125 @@ export const ShareTitleDesktopPage: React.FC<ShareTitleDesktopPageProps> = ({
     show.synopsis?.trim() ||
     `${platformName.toUpperCase()} EXCLUSIVE`;
 
-  // Start loading preview after 4 seconds stay on backdrop page; poster stays up until onPlaying fires
+  // Start loading preview after stay on backdrop page (faster when resuming saved position);
+  // poster stays up until onPlaying fires
   useEffect(() => {
-    if (!previewVideoUrl || isPreviewEndedRef.current) return;
+    const resumable = getResumableMoreInfoPreviewTime(show.id);
+    pendingResumeTimeRef.current = resumable;
+
+    if (!previewVideoUrl || isPreviewEndedRef.current || isPaused || isFullPlayerOpen) return;
+    const delayMs = resumable > 0.25 ? 600 : 4000;
     const previewTimer = window.setTimeout(() => {
-      if (!isPreviewEndedRef.current && getScrollTop() <= 150) {
+      if (!isPreviewEndedRef.current && !isFullPlayerOpen && !isPausedRef.current && !document.hidden && getScrollTop() <= 4) {
         setShouldStartPreview(true);
       }
-    }, 4000);
+    }, delayMs);
 
     return () => {
       window.clearTimeout(previewTimer);
     };
-  }, [previewVideoUrl, show.id]);
+  }, [previewVideoUrl, show.id, isPaused, isFullPlayerOpen]);
+
+  const pausedByExternalOverlayRef = useRef<boolean>(false);
+  useEffect(() => {
+    if (isPaused) {
+      const v = videoRef.current;
+      if (v) {
+        if (v.currentTime > 0.25 && !v.ended) {
+          recordMoreInfoPreviewTime(show.id, v.currentTime);
+          pendingResumeTimeRef.current = v.currentTime;
+        }
+        if (!v.paused) {
+          pausedByExternalOverlayRef.current = true;
+          v.pause();
+        }
+      }
+      setIsVideoPlaying(false);
+      setIsInactive(false);
+    } else if (pausedByExternalOverlayRef.current && !isFullPlayerOpen && !document.hidden) {
+      pausedByExternalOverlayRef.current = false;
+      if (
+        shouldStartPreview &&
+        !isUserPausedPreviewRef.current &&
+        !isPreviewEndedRef.current &&
+        !isPausedByScrollRef.current &&
+        getScrollTop() <= 4
+      ) {
+        videoRef.current?.play().catch(() => {});
+      }
+    }
+  }, [isPaused, isFullPlayerOpen, shouldStartPreview, show.id]);
+
+  // Save current preview timestamp on unmount (e.g., browser back / navigation)
+  useEffect(() => {
+    const currentShowId = show.id;
+    return () => {
+      const v = videoRef.current;
+      if (v && v.currentTime > 0.25 && !v.ended && !isPreviewEndedRef.current) {
+        recordMoreInfoPreviewTime(currentShowId, v.currentTime);
+      }
+    };
+  }, [show.id]);
+
+  // Pause preview when user opens episode/movie full player; resume from exact saved time on return
+  useEffect(() => {
+    if (isFullPlayerOpen) {
+      const v = videoRef.current;
+      if (v) {
+        if (v.currentTime > 0.25 && !v.ended) {
+          recordMoreInfoPreviewTime(show.id, v.currentTime);
+          pendingResumeTimeRef.current = v.currentTime;
+        }
+        if (!v.paused) {
+          pausedByFullPlayerRef.current = true;
+          v.pause();
+        }
+      }
+      setIsVideoPlaying(false);
+      setIsInactive(false);
+    } else if (prevFullPlayerOpenRef.current && !isFullPlayerOpen) {
+      const savedSec = getResumableMoreInfoPreviewTime(show.id);
+      const shouldResume =
+        (pausedByFullPlayerRef.current || savedSec > 0.25) &&
+        !isUserPausedPreviewRef.current &&
+        !isPreviewEndedRef.current &&
+        Boolean(previewVideoUrl);
+      pausedByFullPlayerRef.current = false;
+
+      if (shouldResume) {
+        if (savedSec > 0.25) {
+          pendingResumeTimeRef.current = savedSec;
+        }
+        if (getScrollTop() <= 4) {
+          isPausedByScrollRef.current = false;
+          setIsPausedByScroll(false);
+          if (videoRef.current && shouldStartPreview) {
+            try {
+              if (
+                pendingResumeTimeRef.current > 0.25 &&
+                Math.abs(videoRef.current.currentTime - pendingResumeTimeRef.current) > 0.5
+              ) {
+                const dur = videoRef.current.duration;
+                videoRef.current.currentTime =
+                  Number.isFinite(dur) && dur > 1
+                    ? Math.min(pendingResumeTimeRef.current, Math.max(0, dur - 0.5))
+                    : pendingResumeTimeRef.current;
+              }
+              pendingResumeTimeRef.current = 0;
+            } catch {}
+            videoRef.current.play().catch(() => {});
+          } else {
+            setShouldStartPreview(true);
+          }
+        } else {
+          // User returned while scrolled down: keep paused until scrolled all the way to full top
+          isPausedByScrollRef.current = true;
+          setIsPausedByScroll(true);
+        }
+      }
+    }
+    prevFullPlayerOpenRef.current = isFullPlayerOpen;
+  }, [isFullPlayerOpen, show.id, previewVideoUrl, shouldStartPreview]);
 
   // Handle user activity / cursor pointer movement:
   // Inactivity countdown ONLY runs while preview video is actively playing at top of page!
@@ -408,7 +555,7 @@ export const ShareTitleDesktopPage: React.FC<ShareTitleDesktopPageProps> = ({
       isVideoPlaying &&
       !isPausedByScrollRef.current &&
       !isPreviewEndedRef.current &&
-      getScrollTop() <= 150 &&
+      getScrollTop() <= 4 &&
       Boolean(videoRef.current && !videoRef.current.paused && !videoRef.current.ended);
 
     if (!canSettleNow) {
@@ -431,7 +578,7 @@ export const ShareTitleDesktopPage: React.FC<ShareTitleDesktopPageProps> = ({
           !videoRef.current.ended &&
           !isPausedByScrollRef.current &&
           !isPreviewEndedRef.current &&
-          getScrollTop() <= 150
+          getScrollTop() <= 4
       );
       if (stillActivelyPlaying) {
         setIsInactive(true);
@@ -442,7 +589,7 @@ export const ShareTitleDesktopPage: React.FC<ShareTitleDesktopPageProps> = ({
   };
 
   useEffect(() => {
-    if (isVideoPlaying && !isPausedByScroll && !isPreviewEnded && getScrollTop() <= 150) {
+    if (isVideoPlaying && !isPausedByScroll && !isPreviewEnded && getScrollTop() <= 4) {
       if (inactivityTimerRef.current) {
         window.clearTimeout(inactivityTimerRef.current);
       }
@@ -453,7 +600,7 @@ export const ShareTitleDesktopPage: React.FC<ShareTitleDesktopPageProps> = ({
             !videoRef.current.ended &&
             !isPausedByScrollRef.current &&
             !isPreviewEndedRef.current &&
-            getScrollTop() <= 150
+            getScrollTop() <= 4
         );
         if (stillActivelyPlaying) {
           setIsInactive(true);
@@ -474,24 +621,52 @@ export const ShareTitleDesktopPage: React.FC<ShareTitleDesktopPageProps> = ({
     };
   }, [isVideoPlaying, isPausedByScroll, isPreviewEnded]);
 
-  // Pause preview when user scrolls down; dissolve infos & action buttons on scroll while keeping title logo & season selector visible
+  // Pause preview & finish settling hero logo at the exact scroll height where the first episode card's full height is visible on screen;
+  // ONLY resume preview when user scrolls back to full top (scrollTop <= 4)
   useEffect(() => {
     const handleScroll = () => {
       const currentTop = getScrollTop();
-      setIsScrolledDown(currentTop > 28);
-      if (currentTop > 150) {
+      const vh = window.innerHeight || document.documentElement.clientHeight;
+      const firstEpEl =
+        (episodesRowRef.current?.querySelector('[data-episode-card="true"]') as HTMLElement | null) || null;
+
+      const scrolledDownNow = currentTop > 28;
+      let shouldPausePreviewNow = scrolledDownNow;
+
+      if (firstEpEl) {
+        const epRect = firstEpEl.getBoundingClientRect();
+        shouldPausePreviewNow = epRect.bottom <= vh + 2;
+      } else {
+        const fallbackDistance = 150;
+        shouldPausePreviewNow = currentTop >= fallbackDistance;
+      }
+
+      if (scrolledDownNow) {
+        setIsInactive(false);
+        if (inactivityTimerRef.current) {
+          window.clearTimeout(inactivityTimerRef.current);
+        }
+      }
+
+      setLogoScrollProgress(scrolledDownNow ? 1 : 0);
+      setIsScrolledDown(scrolledDownNow);
+
+      if (shouldPausePreviewNow) {
         setIsInactive(false);
         if (inactivityTimerRef.current) {
           window.clearTimeout(inactivityTimerRef.current);
         }
         if (videoRef.current && !videoRef.current.paused) {
+          if (videoRef.current.currentTime > 0.25 && !videoRef.current.ended) {
+            recordMoreInfoPreviewTime(show.id, videoRef.current.currentTime);
+          }
           isPausedByScrollRef.current = true;
           setIsPausedByScroll(true);
           videoRef.current.pause();
           setIsVideoPlaying(false);
         }
-      } else {
-        // Scrolling back up: clear settled state; only resume if paused by scroll & preview hasn't ended
+      } else if (currentTop <= 4) {
+        // Reached exact full top of page: resume if paused by scroll & preview hasn't ended
         setIsInactive(false);
         if (inactivityTimerRef.current) {
           window.clearTimeout(inactivityTimerRef.current);
@@ -499,14 +674,17 @@ export const ShareTitleDesktopPage: React.FC<ShareTitleDesktopPageProps> = ({
         if (
           isPausedByScrollRef.current &&
           !isUserPausedPreviewRef.current &&
-          videoRef.current &&
-          videoRef.current.paused &&
-          shouldStartPreview &&
+          !isFullPlayerOpen &&
+          !isPausedRef.current &&
           !isPreviewEndedRef.current
         ) {
           isPausedByScrollRef.current = false;
           setIsPausedByScroll(false);
-          videoRef.current.play().catch(() => {});
+          if (videoRef.current && shouldStartPreview) {
+            videoRef.current.play().catch(() => {});
+          } else if (previewVideoUrl) {
+            setShouldStartPreview(true);
+          }
         }
       }
     };
@@ -517,12 +695,15 @@ export const ShareTitleDesktopPage: React.FC<ShareTitleDesktopPageProps> = ({
       scroller?.removeEventListener('scroll', handleScroll);
       window.removeEventListener('scroll', handleScroll);
     };
-  }, [shouldStartPreview]);
+  }, [shouldStartPreview, isFullPlayerOpen, previewVideoUrl, show.id]);
 
   // Pause preview when tab or document is hidden
   useEffect(() => {
     const handleVisibility = () => {
       if (document.hidden) {
+        if (videoRef.current && videoRef.current.currentTime > 0.25 && !videoRef.current.ended) {
+          recordMoreInfoPreviewTime(show.id, videoRef.current.currentTime);
+        }
         videoRef.current?.pause();
         setIsVideoPlaying(false);
         setIsInactive(false);
@@ -531,14 +712,16 @@ export const ShareTitleDesktopPage: React.FC<ShareTitleDesktopPageProps> = ({
         !isPreviewEndedRef.current &&
         !isPausedByScrollRef.current &&
         !isUserPausedPreviewRef.current &&
-        getScrollTop() <= 150
+        !isFullPlayerOpen &&
+        !isPausedRef.current &&
+        getScrollTop() <= 4
       ) {
         videoRef.current?.play().catch(() => {});
       }
     };
     document.addEventListener('visibilitychange', handleVisibility);
     return () => document.removeEventListener('visibilitychange', handleVisibility);
-  }, [shouldStartPreview]);
+  }, [shouldStartPreview, isFullPlayerOpen, show.id]);
 
   const triggerPreviewFlash = (mode: 'play' | 'pause') => {
     setPreviewToggleFlash(mode);
@@ -766,10 +949,12 @@ export const ShareTitleDesktopPage: React.FC<ShareTitleDesktopPageProps> = ({
   const ratingScore = show.imdbRating || (show as any).rating || '8.9';
   const reviewVotesText = show.imdbVotes ? `${show.imdbVotes} reviews` : '142K reviews';
 
-  // Watch progress for Resume button and episode progress lines
-  const hasWatchProgress = Boolean(
-    watchProgress && (watchProgress.progressPercent > 0 || watchProgress.isNextEpisodePrompt)
+  // Unified playback state: handles Play S1 E1 / Episode 1, Resume, and >=90% Next Episode
+  const playbackState = useMemo(
+    () => resolveShowPlaybackState(show, watchProgress),
+    [show, watchProgress]
   );
+  const hasWatchProgress = playbackState.mode === 'resume' || playbackState.mode === 'next_episode';
 
   // Info, announcement, and season selector hide ONLY when preview is actively playing AND cursor is inactive
   const shouldHideInfo = isVideoPlaying && !isPausedByScroll && !isPreviewEnded && isInactive;
@@ -897,9 +1082,7 @@ export const ShareTitleDesktopPage: React.FC<ShareTitleDesktopPageProps> = ({
                   <MediaImage
                     src={backdropSrc}
                     fallbackTitle={show.title}
-                    fallbackClassName="w-full h-full bg-black flex items-center justify-center p-6 text-center select-none"
-                    fallbackTextClassName="text-white/80 font-bold text-xl sm:text-2xl font-sans"
-                    hideFallback={shouldRevealVideoLayer}
+                    hideFallback={true}
                     className="w-full h-full object-cover object-center"
                   />
                 </div>
@@ -907,15 +1090,13 @@ export const ShareTitleDesktopPage: React.FC<ShareTitleDesktopPageProps> = ({
                 <MediaImage
                   src={backdropSrc}
                   fallbackTitle={show.title}
-                  fallbackClassName="w-full h-full bg-black flex items-center justify-center p-6 text-center select-none"
-                  fallbackTextClassName="text-white/80 font-bold text-xl sm:text-2xl font-sans"
-                  hideFallback={shouldRevealVideoLayer}
+                  hideFallback={true}
                   className="w-full h-full object-cover object-center"
                 />
               )}
             </div>
 
-            {/* 4-Second Preview Video: Hidden underneath poster while buffering, fades in onPlaying & holds paused frame for 2s */}
+            {/* Preview Video: Hidden underneath poster while buffering, fades in onPlaying & resumes from saved timestamp */}
             {previewVideoUrl && shouldStartPreview && !isPreviewEnded && (
               <div
                 className={`absolute inset-0 w-full h-full pointer-events-none z-[2] transition-opacity duration-700 ${
@@ -943,20 +1124,51 @@ export const ShareTitleDesktopPage: React.FC<ShareTitleDesktopPageProps> = ({
                   <video
                     ref={videoRef}
                     src={previewVideoUrl}
-                    autoPlay
+                    autoPlay={!isPaused && !isFullPlayerOpen}
                     playsInline
                     loop={false}
-                    onPlaying={() => {
-                      notifyPreviewStarted(`share-desktop::${show.id}`);
+                    onLoadedMetadata={(e) => {
+                      const v = e.currentTarget;
+                      const resumeAt = pendingResumeTimeRef.current;
+                      if (resumeAt > 0.25) {
+                        try {
+                          const dur = v.duration;
+                          v.currentTime =
+                            Number.isFinite(dur) && dur > 1
+                              ? Math.min(resumeAt, Math.max(0, dur - 0.5))
+                              : resumeAt;
+                        } catch {}
+                        pendingResumeTimeRef.current = 0;
+                      }
+                    }}
+                    onTimeUpdate={(e) => {
+                      const v = e.currentTarget;
+                      if (v.currentTime > 0.25 && !v.ended) {
+                        recordMoreInfoPreviewTime(show.id, v.currentTime);
+                      }
+                    }}
+                    onPlaying={(e) => {
+                      if (isPausedRef.current || isFullPlayerOpen || document.hidden) {
+                        e.currentTarget.pause();
+                        setIsVideoPlaying(false);
+                        return;
+                      }
+                      notifyPreviewStarted(getMoreInfoPreviewKey(show.id));
                       if (!isPausedByScrollRef.current && !isPreviewEndedRef.current) {
                         setIsVideoPlaying(true);
                       }
                     }}
-                    onPause={() => {
+                    onPause={(e) => {
+                      const v = e.currentTarget;
+                      if (v.currentTime > 0.25 && !v.ended) {
+                        recordMoreInfoPreviewTime(show.id, v.currentTime);
+                      }
                       setIsVideoPlaying(false);
                       setIsInactive(false);
                     }}
                     onEnded={() => {
+                      clearMoreInfoPreviewTime(show.id);
+                      pendingResumeTimeRef.current = 0;
                       isPreviewEndedRef.current = true;
                       isPausedByScrollRef.current = false;
                       isUserPausedPreviewRef.current = false;
@@ -987,6 +1199,28 @@ export const ShareTitleDesktopPage: React.FC<ShareTitleDesktopPageProps> = ({
                 role="button"
                 aria-label={isUserPausedPreview ? 'Resume preview' : 'Pause preview'}
                 className="absolute left-1/2 top-[42%] -translate-x-1/2 -translate-y-1/2 w-[34%] min-w-[220px] max-w-[460px] h-[34%] min-h-[150px] z-[25] cursor-pointer"
+              />
+            )}
+
+            {/* Very light, clean bottom-left readability scrim when Fixed Width is turned OFF:
+                Masked smoothly at top and bottom so it NEVER doubles down on the existing top navbar scrim or bottom black merge band */}
+            {!(shouldRevealVideoLayer
+              ? Boolean(show.fullSizeMoreInfoFixedWidthVideo)
+              : Boolean(show.fullSizeMoreInfoFixedWidthPoster)) && (
+              <div
+                className="absolute inset-0 pointer-events-none z-[12] transition-opacity duration-500"
+                style={{
+                  backgroundImage:
+                    'linear-gradient(24deg, rgba(0,0,0,0.34) 0%, rgba(0,0,0,0.12) 28%, rgba(0,0,0,0) 54%)',
+                  maskImage:
+                    adminSettings?.desktopNavbarStyle === 'floating_glass'
+                      ? 'linear-gradient(to bottom, transparent 0%, rgba(0,0,0,0.25) 10%, black 22%, black 76%, rgba(0,0,0,0.3) 89%, transparent 100%)'
+                      : 'linear-gradient(to bottom, black 0%, black 76%, rgba(0,0,0,0.3) 89%, transparent 100%)',
+                  WebkitMaskImage:
+                    adminSettings?.desktopNavbarStyle === 'floating_glass'
+                      ? 'linear-gradient(to bottom, transparent 0%, rgba(0,0,0,0.25) 10%, black 22%, black 76%, rgba(0,0,0,0.3) 89%, transparent 100%)'
+                      : 'linear-gradient(to bottom, black 0%, black 76%, rgba(0,0,0,0.3) 89%, transparent 100%)'
+                }}
               />
             )}
 
@@ -1071,26 +1305,22 @@ export const ShareTitleDesktopPage: React.FC<ShareTitleDesktopPageProps> = ({
               >
                 <div
                   style={{
-                    transform: shouldDissolveForScroll
-                      ? `translate3d(0, ${logoScrollSettlePx}px, 0)`
-                      : shouldHideInfo
-                      ? 'translate3d(0, 28px, 0)'
-                      : 'translate3d(0, 0, 0)'
+                    transform:
+                      isScrolledDown || logoScrollProgress >= 1
+                        ? `translate3d(0, ${logoScrollSettlePx}px, 0)`
+                        : shouldHideInfo
+                        ? 'translate3d(0, 28px, 0)'
+                        : 'translate3d(0, 0, 0)'
                   }}
-                  className="relative w-full h-full overflow-hidden flex items-end bg-transparent transition-transform duration-500 ease-out"
+                  className="relative w-full h-full overflow-hidden flex items-end bg-transparent transition-transform duration-300 ease-out"
                 >
-                  {show.titleLogoUrl ? (
-                    <img
-                      src={show.titleLogoUrl}
-                      alt={show.title}
-                      referrerPolicy="no-referrer"
-                      className="absolute inset-0 block w-full h-full max-w-full max-h-full object-contain object-bottom-left bg-transparent"
-                    />
-                  ) : (
-                    <h1 className="text-3xl sm:text-4xl lg:text-5xl font-black text-white tracking-tight font-display">
-                      {show.title}
-                    </h1>
-                  )}
+                  <ShowTitleLogo
+                    show={show}
+                    fillContainer={true}
+                    align="left"
+                    noShadow={true}
+                    fallbackSize="lg"
+                  />
                 </div>
               </div>
 
@@ -1104,24 +1334,31 @@ export const ShareTitleDesktopPage: React.FC<ShareTitleDesktopPageProps> = ({
                     : 'opacity-100 pointer-events-auto translate-y-0'
                 }`}
               >
-                {/* Main Play / Resume Button: calls onPlayShow(show) so it resumes correctly */}
+                {/* Main Play / Resume / Next Episode Button */}
                 <button
-                  onClick={() => onPlayShow(show)}
-                  className="relative px-4.5 py-1.5 sm:px-5 sm:py-2 rounded-full bg-white hover:bg-white/90 text-black font-bold text-sm sm:text-[15px] flex items-center gap-1.5 shadow-md cursor-pointer tracking-wide transition-colors overflow-hidden select-none"
-                  aria-label={hasWatchProgress ? 'Resume' : 'Play'}
+                  onClick={() =>
+                    playbackState.mode === 'next_episode' && playbackState.targetEpisode
+                      ? onPlayShow(show, playbackState.targetEpisode)
+                      : onPlayShow(show)
+                  }
+                  className="relative px-4.5 py-1.5 sm:px-5 sm:py-2 rounded-full bg-white hover:bg-white/90 text-black font-bold text-sm sm:text-[15px] flex items-center gap-0.5 shadow-md cursor-pointer tracking-wide transition-colors overflow-hidden select-none"
+                  aria-label={playbackState.fullButtonText}
                 >
-                  <svg className="w-5 h-5 shrink-0 fill-current" viewBox="0 0 24 24">
-                    <path d="M7.05 3.6A1.5 1.5 0 0 0 4.75 4.9v14.2a1.5 1.5 0 0 0 2.3 1.3l12.1-7.1a1.5 1.5 0 0 0 0-2.6L7.05 3.6z" />
+                  <svg className="w-6 h-6 -my-1 -mr-0.5 shrink-0 fill-current" viewBox="0 0 24 24">
+                    <path d="M6.4 4.18A0.7 0.7 0 0 0 5.35 4.79v14.42a0.7 0.7 0 0 0 1.05 0.61l12.5-7.21a0.7 0.7 0 0 0 0-1.22L6.4 4.18Z" />
                   </svg>
-                  <span>{hasWatchProgress ? 'Resume' : 'Play'}</span>
+                  <span className="whitespace-nowrap">{playbackState.fullButtonText}</span>
 
-                  {/* Progress bar inside Resume button matching normal more info */}
-                  {hasWatchProgress && watchProgress && watchProgress.progressPercent > 0 && (
-                    <div className="absolute bottom-0 left-0 right-0 h-0.5 bg-black/20">
+                  {/* Edge-to-edge bottom progress bar clipped cleanly by pill corners, with visible-span progress mapping */}
+                  {playbackState.mode === 'resume' && playbackState.progressPercent > 0 && (
+                    <div className="absolute bottom-0 inset-x-0 h-[3px] bg-black/20 overflow-hidden pointer-events-none">
                       <div
-                        className="h-full bg-[#e50914]"
+                        className="h-full bg-[#e50914] rounded-r-full"
                         style={{
-                          width: `${Math.min(100, Math.max(0, watchProgress.progressPercent))}%`
+                          width:
+                            playbackState.progressPercent >= 100
+                              ? '100%'
+                              : `calc(12px + (100% - 24px) * ${(Math.min(100, Math.max(0, playbackState.progressPercent)) / 100).toFixed(4)})`
                         }}
                       />
                     </div>
@@ -1152,9 +1389,16 @@ export const ShareTitleDesktopPage: React.FC<ShareTitleDesktopPageProps> = ({
                   <ThumbsUp className={`w-4 h-4 text-white ${isLiked ? 'fill-white' : ''}`} />
                 </button>
 
-                {/* Circular Share Button */}
+                {/* Circular Share Button (pauses preview video immediately) */}
                 <button
-                  onClick={() => setIsShareModalOpen(true)}
+                  onClick={() => {
+                    if (videoRef.current && !videoRef.current.paused) {
+                      videoRef.current.pause();
+                      setIsVideoPlaying(false);
+                      setIsUserPausedPreview(true);
+                    }
+                    setIsShareModalOpen(true);
+                  }}
                   className="w-9 h-9 md:w-9.5 md:h-9.5 rounded-full border-2 border-white/40 hover:border-white bg-black/25 hover:bg-black/45 text-white flex items-center justify-center transition-colors cursor-pointer select-none"
                   aria-label="Share"
                   title="Share"
@@ -1222,7 +1466,7 @@ export const ShareTitleDesktopPage: React.FC<ShareTitleDesktopPageProps> = ({
       <div
         ref={heroLowerSectionRef}
         className={`relative z-20 w-full pl-6 sm:pl-8 lg:pl-12 pr-0 pb-6 space-y-10 ${
-          isSeries && episodes.length > 0 ? '-mt-[192px]' : '-mt-[168px]'
+          isSeries && show.isAvailable !== false && episodes.length > 0 ? '-mt-[192px]' : '-mt-[168px]'
         }`}
       >
         {(() => {
@@ -1230,8 +1474,8 @@ export const ShareTitleDesktopPage: React.FC<ShareTitleDesktopPageProps> = ({
           return heroAdNode ? <div data-hero-more-info-ad="true">{heroAdNode}</div> : null;
         })()}
 
-        {/* SECTION 1: EPISODES (Season selector ONLY shown when > 1 season; spacer keeps exact episode row vertical placement when 1 season) */}
-        {isSeries && episodes.length > 0 && (
+        {/* SECTION 1: EPISODES (Hidden when title is unavailable; Season selector ONLY shown when > 1 season) */}
+        {isSeries && show.isAvailable !== false && episodes.length > 0 && (
           <section className="space-y-3">
             {hasMultipleSeasons ? (
               <div
@@ -1374,17 +1618,17 @@ export const ShareTitleDesktopPage: React.FC<ShareTitleDesktopPageProps> = ({
                                 background: 'linear-gradient(to top, rgba(0,0,0,0.65) 0%, rgba(0,0,0,0.18) 65%, transparent 100%)'
                               }}
                             />
-                            {/* Episode Number bottom-left (lighter weight) & Duration bottom-right matching More Like This */}
-                            <span className="absolute bottom-2 left-3 z-20 pointer-events-none text-3xl sm:text-[34px] font-semibold text-white leading-none tracking-tight drop-shadow-[0_2px_6px_rgba(0,0,0,0.85)]">
+                            {/* Episode Number bottom-left & Duration bottom-right with tighter bottom padding */}
+                            <span className="absolute bottom-1 left-2.5 z-20 pointer-events-none text-3xl sm:text-[34px] font-semibold text-white leading-none tracking-tight drop-shadow-[0_2px_6px_rgba(0,0,0,0.85)]">
                               {ep.episodeNumber}
                             </span>
-                            <span className="absolute bottom-2.5 right-2.5 z-20 pointer-events-none text-sm sm:text-[14.5px] font-medium text-white drop-shadow-[0_2px_4px_rgba(0,0,0,0.95)]">
+                            <span className="absolute bottom-1 right-2.5 z-20 pointer-events-none text-sm sm:text-[14.5px] font-medium text-white leading-tight drop-shadow-[0_2px_4px_rgba(0,0,0,0.95)]">
                               {ep.duration || '48m'}
                             </span>
                           </>
                         ) : (
                           <>
-                            <div className="absolute bottom-2.5 left-2.5 z-20 pointer-events-none flex items-center justify-center">
+                            <div className="absolute bottom-1.5 left-2.5 z-20 pointer-events-none flex items-center justify-center">
                               <svg
                                 className="w-4 h-4 fill-white text-white drop-shadow-[0_2px_4px_rgba(0,0,0,0.95)]"
                                 viewBox="0 0 24 24"
@@ -1392,7 +1636,7 @@ export const ShareTitleDesktopPage: React.FC<ShareTitleDesktopPageProps> = ({
                                 <polygon points="6,4 20,12 6,20" />
                               </svg>
                             </div>
-                            <span className="absolute bottom-2.5 right-2.5 z-20 pointer-events-none text-sm sm:text-[14.5px] font-medium text-white drop-shadow-[0_2px_4px_rgba(0,0,0,0.95)]">
+                            <span className="absolute bottom-1 right-2.5 z-20 pointer-events-none text-sm sm:text-[14.5px] font-medium text-white leading-tight drop-shadow-[0_2px_4px_rgba(0,0,0,0.95)]">
                               {ep.duration || '48m'}
                             </span>
                           </>
@@ -1527,6 +1771,67 @@ export const ShareTitleDesktopPage: React.FC<ShareTitleDesktopPageProps> = ({
         {/* More Info Ad Tile (Beneath Trailers & More) */}
         {renderMoreInfoAd('trailers')}
 
+        {/* For unavailable titles: render Where to Watch directly below Trailers & More */}
+        {show.isAvailable === false && whereToWatchItems.length > 0 && (
+          <>
+            <section className="space-y-4 pr-6 sm:pr-8 lg:pr-12">
+              <h2 className="text-lg sm:text-xl font-bold text-white tracking-tight">
+                Where to Watch
+              </h2>
+
+              <div className="flex flex-wrap items-center gap-4">
+                {whereToWatchItems.map((item, idx) => {
+                  const labelText =
+                    item.textAfter !== undefined && item.textAfter.trim() !== ''
+                      ? item.textAfter
+                      : item.name || item.provider || 'Source';
+                  const squareLogo = item.squareLogoUrl || item.logoUrl;
+
+                  return (
+                    <a
+                      key={idx}
+                      href={item.url || '#'}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="bg-[#262628] hover:bg-[#323236] rounded-2xl p-3.5 pr-7 flex items-center gap-4 transition-colors min-w-[260px] max-w-[360px] cursor-pointer shadow-lg select-none"
+                    >
+                      <div
+                        className="w-14 h-14 sm:w-16 sm:h-16 rounded-xl overflow-hidden shrink-0 flex items-center justify-center bg-black"
+                        style={!squareLogo && item.bgColor ? { backgroundColor: item.bgColor } : undefined}
+                      >
+                        {squareLogo ? (
+                          <img
+                            src={squareLogo}
+                            alt={item.name || 'Provider'}
+                            referrerPolicy="no-referrer"
+                            className="w-full h-full object-cover"
+                          />
+                        ) : (
+                          <span className="text-base font-black text-white">
+                            {getInitials(item.name || item.provider || 'TV')}
+                          </span>
+                        )}
+                      </div>
+
+                      <div className="min-w-0">
+                        <p className="text-sm sm:text-base font-bold text-white truncate">
+                          {labelText}
+                        </p>
+                        {item.freeOrSub && (
+                          <p className="text-xs text-zinc-400 font-medium mt-0.5 truncate">
+                            {item.freeOrSub}
+                          </p>
+                        )}
+                      </div>
+                    </a>
+                  );
+                })}
+              </div>
+            </section>
+            {renderMoreInfoAd('where_to_watch')}
+          </>
+        )}
+
         {/* SECTION 3: MORE LIKE THIS (Restored clean distance from edges + transparent buttons outside the row) */}
         {similarShows.length > 0 && (
           <section className="space-y-4 pr-6 sm:pr-8 lg:pr-12">
@@ -1609,70 +1914,66 @@ export const ShareTitleDesktopPage: React.FC<ShareTitleDesktopPageProps> = ({
         {/* More Info Ad Tile (Beneath More Like This) */}
         {renderMoreInfoAd('more_like_this')}
 
-        {/* SECTION 4: WHERE TO WATCH (Square Logo Card Style matching image_16b38785.png) */}
-        {whereToWatchItems.length > 0 && (
-          <section className="space-y-4 pr-6 sm:pr-8 lg:pr-12">
-            <h2 className="text-lg sm:text-xl font-bold text-white tracking-tight">
-              Where to Watch
-            </h2>
+        {/* SECTION 4: WHERE TO WATCH for available titles (Full size page uses ONLY text after image) */}
+        {show.isAvailable !== false && whereToWatchItems.length > 0 && (
+          <>
+            <section className="space-y-4 pr-6 sm:pr-8 lg:pr-12">
+              <h2 className="text-lg sm:text-xl font-bold text-white tracking-tight">
+                Where to Watch
+              </h2>
 
-            <div className="flex flex-wrap items-center gap-4">
-              {whereToWatchItems.map((item, idx) => {
-                const prefix = item.textBefore !== undefined ? item.textBefore : 'Watch on';
-                const suffix =
-                  item.textAfter !== undefined
-                    ? item.textAfter
-                    : item.name || item.provider || 'Source';
-                const labelText = [prefix, suffix].filter(Boolean).join(' ');
-                const squareLogo = item.squareLogoUrl || item.logoUrl;
+              <div className="flex flex-wrap items-center gap-4">
+                {whereToWatchItems.map((item, idx) => {
+                  const labelText =
+                    item.textAfter !== undefined && item.textAfter.trim() !== ''
+                      ? item.textAfter
+                      : item.name || item.provider || 'Source';
+                  const squareLogo = item.squareLogoUrl || item.logoUrl;
 
-                return (
-                  <a
-                    key={idx}
-                    href={item.url || '#'}
-                    target="_blank"
-                    rel="noopener noreferrer"
-                    className="bg-[#262628] hover:bg-[#323236] rounded-2xl p-3.5 pr-7 flex items-center gap-4 transition-colors min-w-[260px] max-w-[360px] cursor-pointer shadow-lg select-none"
-                  >
-                    {/* Square Logo on Left matching image_16b38785.png */}
-                    <div
-                      className="w-14 h-14 sm:w-16 sm:h-16 rounded-xl overflow-hidden shrink-0 flex items-center justify-center bg-black"
-                      style={!squareLogo && item.bgColor ? { backgroundColor: item.bgColor } : undefined}
+                  return (
+                    <a
+                      key={idx}
+                      href={item.url || '#'}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="bg-[#262628] hover:bg-[#323236] rounded-2xl p-3.5 pr-7 flex items-center gap-4 transition-colors min-w-[260px] max-w-[360px] cursor-pointer shadow-lg select-none"
                     >
-                      {squareLogo ? (
-                        <img
-                          src={squareLogo}
-                          alt={item.name || 'Provider'}
-                          referrerPolicy="no-referrer"
-                          className="w-full h-full object-cover"
-                        />
-                      ) : (
-                        <span className="text-base font-black text-white">
-                          {getInitials(item.name || item.provider || 'TV')}
-                        </span>
-                      )}
-                    </div>
+                      <div
+                        className="w-14 h-14 sm:w-16 sm:h-16 rounded-xl overflow-hidden shrink-0 flex items-center justify-center bg-black"
+                        style={!squareLogo && item.bgColor ? { backgroundColor: item.bgColor } : undefined}
+                      >
+                        {squareLogo ? (
+                          <img
+                            src={squareLogo}
+                            alt={item.name || 'Provider'}
+                            referrerPolicy="no-referrer"
+                            className="w-full h-full object-cover"
+                          />
+                        ) : (
+                          <span className="text-base font-black text-white">
+                            {getInitials(item.name || item.provider || 'TV')}
+                          </span>
+                        )}
+                      </div>
 
-                    {/* Text & Subscription/Access Subtext */}
-                    <div className="min-w-0">
-                      <p className="text-sm sm:text-base font-bold text-white truncate">
-                        {labelText}
-                      </p>
-                      {item.freeOrSub && (
-                        <p className="text-xs text-zinc-400 font-medium mt-0.5 truncate">
-                          {item.freeOrSub}
+                      <div className="min-w-0">
+                        <p className="text-sm sm:text-base font-bold text-white truncate">
+                          {labelText}
                         </p>
-                      )}
-                    </div>
-                  </a>
-                );
-              })}
-            </div>
-          </section>
+                        {item.freeOrSub && (
+                          <p className="text-xs text-zinc-400 font-medium mt-0.5 truncate">
+                            {item.freeOrSub}
+                          </p>
+                        )}
+                      </div>
+                    </a>
+                  );
+                })}
+              </div>
+            </section>
+            {renderMoreInfoAd('where_to_watch')}
+          </>
         )}
-
-        {/* More Info Ad Tile (Beneath Where to Watch) */}
-        {renderMoreInfoAd('where_to_watch')}
 
         {/* SECTION 5: CAST & CREW HORIZONTAL ROW + ABOUT & INFORMATION SECTION */}
         <section className="space-y-10 pt-2">
@@ -1885,7 +2186,7 @@ export const ShareTitleDesktopPage: React.FC<ShareTitleDesktopPageProps> = ({
                 </p>
               </div>
 
-              <p className="text-sm sm:text-base text-zinc-200 leading-relaxed max-h-[60vh] overflow-y-auto pr-1">
+              <p className="text-sm sm:text-base text-zinc-200 leading-relaxed max-h-[60vh] overflow-y-auto no-scrollbar pr-1">
                 {show.synopsis || show.description || show.shortDescription}
               </p>
             </div>

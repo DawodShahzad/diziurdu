@@ -2,6 +2,7 @@ import React, { useState, useEffect, useRef } from 'react';
 import { Show } from '../types';
 import { X, Link2, Check, MessageCircle, Send, Mail, MoreHorizontal, ChevronLeft, ChevronRight } from 'lucide-react';
 import { MediaImage } from './MediaImage';
+import { ShowTitleLogo } from './ShowTitleLogo';
 import { resolveShowShareMeta, hexToRgbTuple } from '../utils/shareMeta';
 import { detectIsMobileDevice } from '../utils/deviceLayout';
 
@@ -240,7 +241,7 @@ export const ShareModal: React.FC<ShareModalProps> = ({
           <MediaImage
             src={displayBackdrop}
             fallbackTitle={show.title}
-            fallbackClassName="w-full h-full bg-[#15161c] flex items-center justify-center p-6 text-center"
+            hideFallback={true}
             className="w-full h-full object-cover object-center"
           />
 
@@ -263,18 +264,12 @@ export const ShareModal: React.FC<ShareModalProps> = ({
 
           {/* Title PNG Logo & Compact Info Overlaid at Bottom Left */}
           <div className="absolute bottom-3.5 left-4 right-4 z-20 flex flex-col items-start gap-1.5 pointer-events-none">
-            {show.titleLogoUrl ? (
-              <img
-                src={show.titleLogoUrl}
-                alt={show.title}
-                referrerPolicy="no-referrer"
-                className="max-h-12 sm:max-h-14 max-w-[230px] sm:max-w-[260px] w-auto object-contain object-left drop-shadow-[0_2px_10px_rgba(0,0,0,0.85)]"
-              />
-            ) : (
-              <h3 className="text-xl sm:text-2xl font-extrabold text-white tracking-tight leading-tight drop-shadow-[0_2px_8px_rgba(0,0,0,0.9)] line-clamp-1">
-                {show.title}
-              </h3>
-            )}
+            <ShowTitleLogo
+              show={show}
+              align="left"
+              fallbackSize="sm"
+              className="max-h-12 sm:max-h-14 max-w-[230px] sm:max-w-[260px]"
+            />
 
             {compactInfoItems.length > 0 && (
               <div className="flex items-center gap-1.5 flex-wrap text-xs sm:text-[13px] font-medium text-zinc-200 drop-shadow-[0_1px_4px_rgba(0,0,0,0.9)]">

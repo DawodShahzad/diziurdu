@@ -9,7 +9,13 @@ import { attachHlsVideo } from '../utils/hlsHelper';
 import { MediaImage } from './MediaImage';
 import { AdTileBanner } from './AdTileBanner';
 import { detectIsMobileDevice, useDeviceLayout } from '../utils/deviceLayout';
-import { notifyPreviewStarted } from '../utils/previewResumeTracker';
+import {
+  notifyPreviewStarted,
+  getMoreInfoPreviewKey,
+  recordMoreInfoPreviewTime,
+  getResumableMoreInfoPreviewTime,
+  clearMoreInfoPreviewTime
+} from '../utils/previewResumeTracker';
 import { shareShowNative } from '../utils/haptics';
 import {
   X,
@@ -34,8 +40,16 @@ import {
   Info
 } from 'lucide-react';
 
-import { WatchProgressItem, formatProgressTime } from '../utils/watchProgress';
+import {
+  WatchProgressItem,
+  formatProgressTime,
+  isWatchedToCompletion,
+  getEpisodeNextAppearOffsetSec
+} from '../utils/watchProgress';
 import { parseTimeToSeconds } from './EmbedPlayerModal';
+import { resolveShowPlaybackState } from '../utils/episodeLabel';
+import { getLogoShrunkScale } from '../utils/logoShrink';
+import { acquireScrollLock, releaseScrollLock } from '../utils/scrollLock';
 
 interface DetailModalProps {
   show: Show | null;
@@ -61,6 +75,7 @@ interface DetailModalProps {
   isGlobalMuted?: boolean;
   onToggleGlobalMute?: () => void;
   isFullPlayerOpen?: boolean;
+  isPaused?: boolean;
   onMobileSeasonSheetChange?: (isOpen: boolean) => void;
   onMobileInfoSheetChange?: (isOpen: boolean) => void;
   likedShowIds?: string[];
@@ -94,6 +109,7 @@ export const DetailModal: React.FC<DetailModalProps> = ({
   isGlobalMuted = false,
   onToggleGlobalMute,
   isFullPlayerOpen = false,
+  isPaused = false,
   onMobileSeasonSheetChange,
   onMobileInfoSheetChange,
   likedShowIds,
@@ -104,6 +120,8 @@ export const DetailModal: React.FC<DetailModalProps> = ({
 }) => {
   if (!show) return null;
 
+  const isExternalPausedRef = useRef<boolean>(isPaused);
+  isExternalPausedRef.current = isPaused;
   const scrollContainerRef = useRef<HTMLDivElement>(null);
 
   const renderMoreInfoAdForSection = (section: MoreInfoAdSection) => {
@@ -165,20 +183,47 @@ export const DetailModal: React.FC<DetailModalProps> = ({
     return show.seasons && show.seasons[0]?.episodes[0] ? show.seasons[0].episodes[0] : null;
   }, [show, initialEpisodeId]);
 
-  const [selectedSeasonNumber, setSelectedSeasonNumber] = useState<number>(
-    initialFoundEpisode?.seasonNumber || 1
-  );
+  const defaultSeasonNumber = useMemo(() => {
+    const validSeasons = show.seasons || [];
+    if (initialEpisodeId && initialFoundEpisode?.seasonNumber) {
+      return initialFoundEpisode.seasonNumber;
+    }
+    if (watchProgress && validSeasons.length > 0) {
+      const resolved = resolveShowPlaybackState(show, watchProgress);
+      if (resolved.seasonNumber && validSeasons.some((s) => s.seasonNumber === resolved.seasonNumber)) {
+        return resolved.seasonNumber;
+      }
+      if (watchProgress.seasonNumber && validSeasons.some((s) => s.seasonNumber === watchProgress.seasonNumber)) {
+        return watchProgress.seasonNumber;
+      }
+    }
+    return initialFoundEpisode?.seasonNumber || validSeasons[0]?.seasonNumber || 1;
+  }, [show, initialEpisodeId, initialFoundEpisode, watchProgress]);
+
+  const [selectedSeasonNumber, setSelectedSeasonNumber] = useState<number>(defaultSeasonNumber);
   const [selectedEpisode, setSelectedEpisode] = useState<Episode | null>(initialFoundEpisode);
+
+  useEffect(() => {
+    setSelectedSeasonNumber(defaultSeasonNumber);
+  }, [show.id, defaultSeasonNumber]);
   const [activePlaybackSource, setActivePlaybackSource] = useState<'trailer' | 'episode' | 'clip'>(
     initialVideoMode === 'episode' && initialFoundEpisode ? 'episode' : 'trailer'
   );
 
   // Mobile layout detection: preserves Mobile Layout in portrait AND landscape on phones
   const [isMobileLayout, setIsMobileLayout] = useState<boolean>(() => detectIsMobileDevice());
+  const [viewportSize, setViewportSize] = useState<{ w: number; h: number }>(() => ({
+    w: typeof window !== 'undefined' ? window.innerWidth : 1280,
+    h: typeof window !== 'undefined' ? window.innerHeight : 720
+  }));
 
   useEffect(() => {
     const handleResize = () => {
       setIsMobileLayout(detectIsMobileDevice());
+      setViewportSize({
+        w: window.innerWidth,
+        h: window.innerHeight
+      });
     };
     handleResize();
     window.addEventListener('resize', handleResize);
@@ -216,14 +261,18 @@ export const DetailModal: React.FC<DetailModalProps> = ({
   const [copyFeedback, setCopyFeedback] = useState<boolean>(false);
   const [isSeasonDropdownOpen, setIsSeasonDropdownOpen] = useState<boolean>(false);
   const [isTitleShrunk, setIsTitleShrunk] = useState<boolean>(false);
+  const [desktopLogoShrunkScale, setDesktopLogoShrunkScale] = useState<number>(0.88);
+  const desktopLogoNaturalSizeRef = useRef<{ w: number; h: number } | null>(null);
   const desktopBackdrop = show.moreInfoBackdropUrl || show.backdropUrl || show.posterLandscapeUrl || '';
   const mobileBackdrop = show.mobileMoreInfoBackdropUrl || show.moreInfoBackdropUrl || show.backdropUrl || show.posterLandscapeUrl || '';
   const [modalBackdropSrc, setModalBackdropSrc] = useState<string>(
     isMobileLayout ? mobileBackdrop : desktopBackdrop
   );
+  const [backdropImgError, setBackdropImgError] = useState<boolean>(false);
 
   useEffect(() => {
     setModalBackdropSrc(isMobileLayout ? mobileBackdrop : desktopBackdrop);
+    setBackdropImgError(false);
   }, [isMobileLayout, mobileBackdrop, desktopBackdrop]);
 
   const [shouldLoadPreview, setShouldLoadPreview] = useState<boolean>(false);
@@ -233,6 +282,54 @@ export const DetailModal: React.FC<DetailModalProps> = ({
   const [isPausedByScroll, setIsPausedByScroll] = useState<boolean>(false);
   const isPausedByScrollRef = useRef<boolean>(false);
   const isPreviewEndedRef = useRef<boolean>(false);
+
+  // Unified playback state (handles Play / Resume / >=90% Next Episode and single-season E1 rule)
+  const playbackState = useMemo(
+    () => resolveShowPlaybackState(show, watchProgress),
+    [show, watchProgress]
+  );
+
+  // Mobile scroll-linked back button vertical offset (0 = top resting position, -60 = scrolled away)
+  const [mobileBackBtnOffsetY, setMobileBackBtnOffsetY] = useState<number>(0);
+  const mobileLastScrollTopRef = useRef<number>(0);
+  const [mobileTrailerAspect, setMobileTrailerAspect] = useState<number>(16 / 9);
+
+  useEffect(() => {
+    setMobileBackBtnOffsetY(0);
+    mobileLastScrollTopRef.current = 0;
+    setMobileTrailerAspect(16 / 9);
+  }, [show.id, isMobileLayout]);
+
+  useEffect(() => {
+    if (!isMobileLayout) return;
+    const sc = scrollContainerRef.current;
+    if (!sc) return;
+
+    mobileLastScrollTopRef.current = sc.scrollTop;
+
+    const handleMobileScroll = () => {
+      const currentTop = sc.scrollTop;
+      const delta = currentTop - mobileLastScrollTopRef.current;
+      mobileLastScrollTopRef.current = currentTop;
+
+      if (currentTop <= 2) {
+        setMobileBackBtnOffsetY(0);
+        return;
+      }
+
+      if (Math.abs(delta) < 0.5) return;
+
+      setMobileBackBtnOffsetY((prev) => {
+        const next = prev - delta;
+        return Math.max(-60, Math.min(0, next));
+      });
+    };
+
+    sc.addEventListener('scroll', handleMobileScroll, { passive: true });
+    return () => {
+      sc.removeEventListener('scroll', handleMobileScroll);
+    };
+  }, [isMobileLayout, show.id]);
 
   // More Like This expanded state (matches Netflix circular dropdown button in screenshot)
   const [isMoreLikeThisExpanded, setIsMoreLikeThisExpanded] = useState<boolean>(false);
@@ -269,7 +366,7 @@ export const DetailModal: React.FC<DetailModalProps> = ({
   // Mobile layout state & controls
   const hasEpisodes =
     show.type === 'series' &&
-    show.hasEpisodicContent !== false &&
+    show.isAvailable !== false &&
     seasons.length > 0 &&
     seasons[0].episodes.length > 0;
 
@@ -326,7 +423,7 @@ export const DetailModal: React.FC<DetailModalProps> = ({
     };
   }, [isMobileInfoPageOpen, onMobileInfoSheetChange]);
 
-  // Mobile trailer player state: does NOT autoplay; bottom-right small Play/Pause/Reload button controls playback
+  // Mobile trailer player state: preloads immediately; autoplays at 2s if loaded, otherwise at 5s; shows loading spinner in play button while loading
   const [hasStartedTrailer, setHasStartedTrailer] = useState<boolean>(false);
   const [isMobileTrailerPlaying, setIsMobileTrailerPlaying] = useState<boolean>(false);
   const [isMobileTrailerLoading, setIsMobileTrailerLoading] = useState<boolean>(false);
@@ -338,10 +435,27 @@ export const DetailModal: React.FC<DetailModalProps> = ({
   const [showPosterAfterPause, setShowPosterAfterPause] = useState<boolean>(false);
   const [hasMobileVideoFrame, setHasMobileVideoFrame] = useState<boolean>(false);
   const mobileVideoRef = useRef<HTMLVideoElement>(null);
-  const mobileSavedTimeRef = useRef<number>(0);
+  const mobileSavedTimeRef = useRef<number>(getResumableMoreInfoPreviewTime(show.id));
+  const pendingDesktopResumeTimeRef = useRef<number>(getResumableMoreInfoPreviewTime(show.id));
+  const mobilePausedByFullPlayerRef = useRef<boolean>(false);
+  const mobilePreviewReadyRef = useRef<boolean>(false);
+  const mobileAutoplayCanceledRef = useRef<boolean>(false);
+  const mobileAutoplay2sTimerRef = useRef<number | null>(null);
+  const mobileAutoplay5sTimerRef = useRef<number | null>(null);
 
   const mobileControlsTimerRef = useRef<number | null>(null);
   const mobilePausePosterTimerRef = useRef<number | null>(null);
+
+  const clearMobileAutoplayTimers = () => {
+    if (mobileAutoplay2sTimerRef.current) {
+      window.clearTimeout(mobileAutoplay2sTimerRef.current);
+      mobileAutoplay2sTimerRef.current = null;
+    }
+    if (mobileAutoplay5sTimerRef.current) {
+      window.clearTimeout(mobileAutoplay5sTimerRef.current);
+      mobileAutoplay5sTimerRef.current = null;
+    }
+  };
 
   const clearMobileControlsTimer = () => {
     if (mobileControlsTimerRef.current) {
@@ -359,6 +473,7 @@ export const DetailModal: React.FC<DetailModalProps> = ({
 
   useEffect(() => {
     return () => {
+      clearMobileAutoplayTimers();
       clearMobileControlsTimer();
       clearMobilePausePosterTimer();
     };
@@ -382,13 +497,26 @@ export const DetailModal: React.FC<DetailModalProps> = ({
     opacity: number;
     borderRadius: string;
     cardPosterUrl: string;
+    fallbackBaseUrl?: string;
     bannerPosterUrl: string;
     showBannerLayer: boolean;
     transitionMs: number;
+    glareMode?: 'mobile' | 'desktop' | 'none';
+    gpuTransform?: {
+      transform: string;
+      clipPath: string;
+    };
   } | null>(null);
-  const [isMobileOpeningHidingContent, setIsMobileOpeningHidingContent] = useState<boolean>(() =>
-    Boolean(detectIsMobileDevice() && originMeta?.sourceFeedType === 'normal' && originMeta.element?.isConnected)
-  );
+  const [isMobileOpeningHidingContent, setIsMobileOpeningHidingContent] = useState<boolean>(() => {
+    const isPortraitNow =
+      typeof window === 'undefined' ? true : window.innerHeight >= window.innerWidth;
+    return Boolean(
+      detectIsMobileDevice() &&
+        isPortraitNow &&
+        originMeta?.sourceFeedType === 'normal' &&
+        originMeta.element?.isConnected
+    );
+  });
   const [mobileLowerContentStyle, setMobileLowerContentStyle] = useState<{
     opacity: number;
     transform: string;
@@ -399,8 +527,10 @@ export const DetailModal: React.FC<DetailModalProps> = ({
     opacity: number;
     transition: string;
     borderRadius?: string;
+    transformOrigin?: string;
   } | null>(null);
   const [isClosingDesktop, setIsClosingDesktop] = useState<boolean>(false);
+  const [isDesktopScrimVisible, setIsDesktopScrimVisible] = useState<boolean>(false);
   const desktopCardRef = useRef<HTMLDivElement>(null);
   const mobileTouchStartPosRef = useRef<{ x: number; y: number; locked: 'x' | 'y' | null } | null>(null);
   const mobileTouchSamplesRef = useRef<Array<{ y: number; t: number }>>([]);
@@ -410,8 +540,30 @@ export const DetailModal: React.FC<DetailModalProps> = ({
   const mobileDragYRef = useRef<number>(0);
   const isNormalFeedOrigin = originMeta?.sourceFeedType === 'normal' && Boolean(originMeta.element?.isConnected);
 
+  // Compute GPU-composited transform + clip-path mapping a card rect onto a fixed hero box (zero layout reflow & zero aspect distortion)
+  const computeCardClipTransform = (
+    cardRect: { left: number; top: number; width: number; height: number },
+    heroBox: { left: number; top: number; width: number; height: number },
+    cardRadius = 8
+  ) => {
+    const safeHeroW = Math.max(1, heroBox.width);
+    const safeHeroH = Math.max(1, heroBox.height);
+    const s = Math.max(cardRect.width / safeHeroW, cardRect.height / safeHeroH);
+    const scaledW = safeHeroW * s;
+    const scaledH = safeHeroH * s;
+    const tx = cardRect.left - (scaledW - cardRect.width) / 2 - heroBox.left;
+    const ty = cardRect.top - (scaledH - cardRect.height) / 2 - heroBox.top;
+    const cropX = Math.max(0, (scaledW - cardRect.width) / (2 * Math.max(s, 0.001)));
+    const cropY = Math.max(0, (scaledH - cardRect.height) / (2 * Math.max(s, 0.001)));
+    const r = Math.min(28, cardRadius / Math.max(s, 0.05));
+    return {
+      transform: `translate3d(${tx.toFixed(2)}px, ${ty.toFixed(2)}px, 0) scale(${s.toFixed(5)})`,
+      clipPath: `inset(${cropY.toFixed(2)}px ${cropX.toFixed(2)}px ${cropY.toFixed(2)}px ${cropX.toFixed(2)}px round ${r.toFixed(2)}px)`
+    };
+  };
+
   // Mobile Opening Animation:
-  // Normal feed: card leaves exact slot -> glides to top 16:9 hero banner while crossfading midway -> lower content enters seamlessly.
+  // Normal feed: card leaves exact slot -> glides to top 16:9 hero banner via pure GPU transform + clip-path -> lower content enters seamlessly.
   // Non-normal feed: clean slide/rise over transparent background.
   useLayoutEffect(() => {
     isClosingMobileRef.current = false;
@@ -427,12 +579,17 @@ export const DetailModal: React.FC<DetailModalProps> = ({
     }
 
     const vw = typeof window !== 'undefined' ? window.innerWidth : 390;
+    const vh = typeof window !== 'undefined' ? window.innerHeight : 844;
+    const isLandscapeNow = vw > vh;
     const targetH = Math.round(vw * (9 / 16));
     const bannerSrc = mobileBackdrop || desktopBackdrop;
 
-    if (isNormalFeedOrigin && originMeta?.element) {
+    // In mobile landscape, never run portrait full-width fly-in so left black space & glare are visible from frame 0
+    if (!isLandscapeNow && isNormalFeedOrigin && originMeta?.element) {
       const originRect = originMeta.element.getBoundingClientRect();
       if (originRect.width > 12 && originRect.height > 12) {
+        const heroBox = { left: 0, top: 0, width: vw, height: targetH };
+        const startGpu = computeCardClipTransform(originRect, heroBox, 7);
         setIsMobileOpeningHidingContent(true);
         setMobileLowerContentStyle({
           opacity: 0,
@@ -440,20 +597,23 @@ export const DetailModal: React.FC<DetailModalProps> = ({
           transition: 'none'
         });
         setFlyingPosterState({
-          left: originRect.left,
-          top: originRect.top,
-          width: originRect.width,
-          height: originRect.height,
+          left: 0,
+          top: 0,
+          width: vw,
+          height: targetH,
           opacity: 1,
-          borderRadius: '7px',
+          borderRadius: '0px',
           cardPosterUrl: bannerSrc,
+          fallbackBaseUrl: originMeta?.posterUrl || show.posterLandscapeUrl || '',
           bannerPosterUrl: '',
           showBannerLayer: false,
-          transitionMs: 300
+          transitionMs: 0,
+          glareMode: 'mobile',
+          gpuTransform: startGpu
         });
 
         let innerRaf = 0;
-        let handoffRaf = 0;
+        let revealTimer: number | null = null;
         let midTimer: number | null = null;
         let doneTimer: number | null = null;
 
@@ -463,37 +623,41 @@ export const DetailModal: React.FC<DetailModalProps> = ({
               prev
                 ? {
                     ...prev,
-                    left: 0,
-                    top: 0,
-                    width: vw,
-                    height: targetH,
-                    borderRadius: '0px',
-                    transitionMs: 300
+                    transitionMs: 280,
+                    gpuTransform: {
+                      transform: 'translate3d(0px, 0px, 0) scale(1)',
+                      clipPath: 'inset(0px 0px 0px 0px round 20px 20px 0px 0px)'
+                    }
                   }
                 : null
             );
             setMobileLowerContentStyle({
               opacity: 1,
               transform: 'translate3d(0, 0, 0)',
-              transition: 'opacity 180ms ease-out 130ms, transform 240ms cubic-bezier(0.22, 1, 0.36, 1) 110ms'
+              transition: 'opacity 180ms ease-out 110ms, transform 240ms cubic-bezier(0.22, 1, 0.36, 1) 95ms'
             });
           });
         });
 
-        midTimer = window.setTimeout(() => {
+        // Paint real hero backdrop underneath BEFORE flying overlay dissolves so it never disappears for even a frame
+        revealTimer = window.setTimeout(() => {
           setIsMobileOpeningHidingContent(false);
-          handoffRaf = requestAnimationFrame(() => {
-            doneTimer = window.setTimeout(() => {
-              setFlyingPosterState(null);
-              setMobileLowerContentStyle(null);
-            }, 32);
-          });
-        }, 305);
+        }, 230);
+
+        midTimer = window.setTimeout(() => {
+          setFlyingPosterState((prev) =>
+            prev ? { ...prev, opacity: 0, transitionMs: 65 } : null
+          );
+          doneTimer = window.setTimeout(() => {
+            setFlyingPosterState(null);
+            setMobileLowerContentStyle(null);
+          }, 70);
+        }, 295);
 
         return () => {
           cancelAnimationFrame(outerRaf);
           cancelAnimationFrame(innerRaf);
-          cancelAnimationFrame(handoffRaf);
+          if (revealTimer) window.clearTimeout(revealTimer);
           if (midTimer) window.clearTimeout(midTimer);
           if (doneTimer) window.clearTimeout(doneTimer);
         };
@@ -527,110 +691,145 @@ export const DetailModal: React.FC<DetailModalProps> = ({
     };
   }, [show.id, isMobileLayout, isNormalFeedOrigin]);
 
-  // Desktop: Shared-element flying poster from clicked card for normal feeds (matching mobile normal card animation); subtle slide/fade for other feeds
+  // Desktop Normal Modal More Info:
+  // Opens from clicked 16:9 normal feed card using pure GPU transform + clip-path with the top hero banner image (zero jitter/reflow).
   useLayoutEffect(() => {
     if (isMobileLayout) return;
     setIsClosingDesktop(false);
+    setIsDesktopScrimVisible(false);
+    setFlyingPosterState(null);
     const cardEl = desktopCardRef.current;
-    const bannerEl = heroBannerRef.current;
     if (!cardEl) return;
 
-    if (isNormalFeedOrigin && originMeta?.element && bannerEl) {
-      const originRect = originMeta.element.getBoundingClientRect();
-      const targetBannerRect = bannerEl.getBoundingClientRect();
-      const bannerSrc = desktopBackdrop || mobileBackdrop;
-
-      if (
+    const clickedEl = originMeta?.element;
+    const originRect =
+      clickedEl && clickedEl.isConnected ? clickedEl.getBoundingClientRect() : null;
+    const isLandscapeCardRect = Boolean(
+      originRect &&
         originRect.width > 12 &&
         originRect.height > 12 &&
-        targetBannerRect.width > 12 &&
-        targetBannerRect.height > 12
-      ) {
-        setDesktopModalTransform({
-          transform: 'translate3d(0, 14px, 0) scale(0.985)',
-          opacity: 0,
-          transition: 'none'
-        });
-        setFlyingPosterState({
-          left: originRect.left,
-          top: originRect.top,
-          width: originRect.width,
-          height: originRect.height,
-          opacity: 0.92,
-          borderRadius: '10px',
-          cardPosterUrl: bannerSrc,
-          bannerPosterUrl: bannerSrc,
-          showBannerLayer: true,
-          transitionMs: 280
-        });
+        originRect.width / originRect.height >= 1.35
+    );
+    const canAnimateFromOrigin = Boolean(
+      originMeta?.sourceFeedType === 'normal' &&
+        isLandscapeCardRect &&
+        !isCastViewOpen &&
+        !isBlogViewOpen
+    );
 
-        let innerRaf = 0;
-        let settleFadeTimer: number | null = null;
-        let doneTimer: number | null = null;
-        const outerRaf = requestAnimationFrame(() => {
-          innerRaf = requestAnimationFrame(() => {
-            setFlyingPosterState((prev) =>
-              prev
-                ? {
-                    ...prev,
-                    left: targetBannerRect.left,
-                    top: targetBannerRect.top,
-                    width: targetBannerRect.width,
-                    height: targetBannerRect.height,
-                    opacity: 1,
-                    borderRadius: '16px 16px 0px 0px',
-                    showBannerLayer: true,
-                    transitionMs: 280
+    if (canAnimateFromOrigin && originRect) {
+      const vw = typeof window !== 'undefined' ? window.innerWidth : 1280;
+      // Measure un-transformed heroBannerRef rect synchronously before hiding desktopCardRef
+      const heroRect = heroBannerRef.current?.getBoundingClientRect();
+      const fallbackModalW = Math.min(780, Math.max(320, vw - 32));
+      const heroBox = {
+        left: heroRect && heroRect.width > 20 ? heroRect.left : Math.round((vw - fallbackModalW) / 2),
+        top: heroRect && heroRect.height > 20 ? heroRect.top : 32,
+        width: heroRect && heroRect.width > 20 ? heroRect.width : fallbackModalW,
+        height: heroRect && heroRect.height > 20 ? heroRect.height : Math.round(fallbackModalW * (9 / 16))
+      };
+      const topBannerSrc = desktopBackdrop;
+      const startGpu = computeCardClipTransform(originRect, heroBox, 8);
+
+      // Keep desktop card at exact final position (no translate/scale shift) and only fade opacity underneath
+      setDesktopModalTransform({
+        transform: 'none',
+        opacity: 0,
+        transition: 'none'
+      });
+      setFlyingPosterState({
+        left: heroBox.left,
+        top: heroBox.top,
+        width: heroBox.width,
+        height: heroBox.height,
+        opacity: 1,
+        borderRadius: '0px',
+        cardPosterUrl: topBannerSrc,
+        fallbackBaseUrl: originMeta?.posterUrl || show.posterLandscapeUrl || '',
+        bannerPosterUrl: '',
+        showBannerLayer: false,
+        transitionMs: 0,
+        glareMode: 'desktop',
+        gpuTransform: startGpu
+      });
+
+      let innerRaf = 0;
+      let fadeOutTimer: number | null = null;
+      let finishTimer: number | null = null;
+
+      const outerRaf = requestAnimationFrame(() => {
+        innerRaf = requestAnimationFrame(() => {
+          setIsDesktopScrimVisible(true);
+          setFlyingPosterState((prev) =>
+            prev
+              ? {
+                  ...prev,
+                  transitionMs: 280,
+                  gpuTransform: {
+                    transform: 'translate3d(0px, 0px, 0) scale(1)',
+                    clipPath: 'inset(0px 0px 0px 0px round 16px 16px 0px 0px)'
                   }
-                : null
-            );
-            setDesktopModalTransform({
-              transform: 'translate3d(0, 0, 0) scale(1)',
-              opacity: 1,
-              transition: 'opacity 220ms ease-out 60ms, transform 280ms cubic-bezier(0.22, 1, 0.36, 1)'
-            });
+                }
+              : null
+          );
+          // Bring desktopCardRef to full 100% solid opacity early (done by ~200ms) well before the flying overlay dissolves
+          setDesktopModalTransform({
+            transform: 'none',
+            opacity: 1,
+            transition: 'opacity 145ms ease-out 55ms'
           });
         });
+      });
 
-        settleFadeTimer = window.setTimeout(() => {
-          setFlyingPosterState((prev) =>
-            prev ? { ...prev, opacity: 0, transitionMs: 110 } : null
-          );
-        }, 285);
+      // Keep flying overlay at full opacity until flight finishes AND desktopCardRef is 100% solid, then reveal controls seamlessly
+      fadeOutTimer = window.setTimeout(() => {
+        setFlyingPosterState((prev) =>
+          prev ? { ...prev, opacity: 0, transitionMs: 60 } : null
+        );
+      }, 300);
 
-        doneTimer = window.setTimeout(() => {
-          setFlyingPosterState(null);
-        }, 405);
+      finishTimer = window.setTimeout(() => {
+        setFlyingPosterState(null);
+        setDesktopModalTransform(null);
+      }, 370);
 
-        return () => {
-          cancelAnimationFrame(outerRaf);
-          cancelAnimationFrame(innerRaf);
-          if (settleFadeTimer) window.clearTimeout(settleFadeTimer);
-          if (doneTimer) window.clearTimeout(doneTimer);
-        };
-      }
+      return () => {
+        cancelAnimationFrame(outerRaf);
+        cancelAnimationFrame(innerRaf);
+        if (fadeOutTimer) window.clearTimeout(fadeOutTimer);
+        if (finishTimer) window.clearTimeout(finishTimer);
+      };
     }
 
+    // Fallback when opened from non-16:9 / non-normal feeds (Stretchable, Special, Single Special, Hero, direct link, etc.)
     setDesktopModalTransform({
-      transform: 'translate3d(0, 28px, 0) scale(0.98)',
+      transform: 'translate3d(0, 18px, 0) scale(0.92)',
       opacity: 0,
+      transformOrigin: '50% 35%',
       transition: 'none'
     });
     let innerRaf = 0;
+    let settleTimer: number | null = null;
     const outerRaf = requestAnimationFrame(() => {
       innerRaf = requestAnimationFrame(() => {
+        setIsDesktopScrimVisible(true);
         setDesktopModalTransform({
           transform: 'translate3d(0, 0, 0) scale(1)',
           opacity: 1,
-          transition: 'transform 260ms cubic-bezier(0.22, 1, 0.36, 1), opacity 200ms ease-out'
+          transformOrigin: '50% 35%',
+          transition: 'transform 300ms cubic-bezier(0.16, 1, 0.3, 1), opacity 220ms ease-out'
         });
+        settleTimer = window.setTimeout(() => {
+          setDesktopModalTransform(null);
+        }, 320);
       });
     });
     return () => {
       cancelAnimationFrame(outerRaf);
       cancelAnimationFrame(innerRaf);
+      if (settleTimer) window.clearTimeout(settleTimer);
     };
-  }, [show.id, isMobileLayout, isNormalFeedOrigin]);
+  }, [show.id, isMobileLayout]);
 
   const triggerMobileClose = (
     mode: 'back_button' | 'swipe_off_bottom' | 'fast_swipe' | 'slow_swipe',
@@ -775,81 +974,123 @@ export const DetailModal: React.FC<DetailModalProps> = ({
       return;
     }
     setIsClosingDesktop(true);
+
     const clickedEl = originMeta?.element;
-    const bannerEl = heroBannerRef.current;
-    if (isNormalFeedOrigin && clickedEl && clickedEl.isConnected && bannerEl) {
-      const liveOriginRect = clickedEl.getBoundingClientRect();
-      const bannerRect = bannerEl.getBoundingClientRect();
-      const vw = window.innerWidth;
-      const vh = window.innerHeight;
-      if (
-        liveOriginRect.width > 12 &&
-        liveOriginRect.height > 12 &&
-        liveOriginRect.bottom > -80 &&
-        liveOriginRect.top < vh + 80 &&
-        liveOriginRect.right > -40 &&
-        liveOriginRect.left < vw + 40 &&
-        bannerRect.width > 12 &&
-        bannerRect.height > 12
-      ) {
-        const bannerSrc = desktopBackdrop || mobileBackdrop;
-        const posterUrl =
-          originMeta?.posterUrl ||
-          show.posterLandscapeUrl ||
-          show.backdropUrl ||
-          bannerSrc;
+    const targetRect =
+      clickedEl && clickedEl.isConnected ? clickedEl.getBoundingClientRect() : null;
+    const canCollapseToNormal16x9Origin = Boolean(
+      originMeta?.sourceFeedType === 'normal' &&
+        clickedEl &&
+        targetRect &&
+        targetRect.width > 12 &&
+        targetRect.height > 12 &&
+        targetRect.width / targetRect.height >= 1.35
+    );
 
-        setDesktopModalTransform({
-          transform: 'translate3d(0, 0, 0) scale(1)',
-          opacity: 0,
-          transition: 'opacity 130ms ease-out'
-        });
+    if (canCollapseToNormal16x9Origin && clickedEl && targetRect) {
+      const heroRect = heroBannerRef.current?.getBoundingClientRect();
+      const cardRect = desktopCardRef.current?.getBoundingClientRect();
+      const vw = typeof window !== 'undefined' ? window.innerWidth : 1280;
+      const fallbackW = Math.min(780, Math.max(320, vw - 32));
+      const useHeroRect = Boolean(heroRect && heroRect.width > 20 && heroRect.height > 20 && heroRect.bottom > 24);
+      const startLeft = useHeroRect
+        ? heroRect!.left
+        : cardRect && cardRect.width > 20
+        ? cardRect.left
+        : Math.round((vw - fallbackW) / 2);
+      const startTop = useHeroRect
+        ? heroRect!.top
+        : cardRect && cardRect.width > 20
+        ? Math.max(24, cardRect.top)
+        : 32;
+      const startW = useHeroRect
+        ? heroRect!.width
+        : cardRect && cardRect.width > 20
+        ? cardRect.width
+        : fallbackW;
+      const startH = useHeroRect ? heroRect!.height : Math.round(startW * (9 / 16));
 
-        setFlyingPosterState({
-          left: bannerRect.left,
-          top: bannerRect.top,
-          width: bannerRect.width,
-          height: bannerRect.height,
-          opacity: 1,
-          borderRadius: '16px 16px 0px 0px',
-          cardPosterUrl: posterUrl,
-          bannerPosterUrl: bannerSrc,
-          showBannerLayer: true,
-          transitionMs: 265
-        });
+      const heroBox = {
+        left: startLeft,
+        top: startTop,
+        width: startW,
+        height: startH
+      };
 
+      // Collapse back into origin card using pure GPU transform + clip-path with the exact clicked card image
+      const clickedCardSrc =
+        originMeta?.posterUrl ||
+        show.posterLandscapeUrl ||
+        show.posterVerticalUrl ||
+        show.posterUrl ||
+        modalBackdropSrc ||
+        desktopBackdrop;
+
+      setFlyingPosterState({
+        left: heroBox.left,
+        top: heroBox.top,
+        width: heroBox.width,
+        height: heroBox.height,
+        opacity: 1,
+        borderRadius: '0px',
+        cardPosterUrl: clickedCardSrc,
+        bannerPosterUrl: '',
+        showBannerLayer: false,
+        transitionMs: 0,
+        glareMode: 'none',
+        gpuTransform: {
+          transform: 'translate3d(0px, 0px, 0) scale(1)',
+          clipPath: 'inset(0px 0px 0px 0px round 16px 16px 0px 0px)'
+        }
+      });
+
+      setDesktopModalTransform({
+        transform: 'none',
+        opacity: 0,
+        transition: 'opacity 120ms ease-out'
+      });
+
+      requestAnimationFrame(() => {
         requestAnimationFrame(() => {
-          requestAnimationFrame(() => {
-            const targetRect = clickedEl.isConnected ? clickedEl.getBoundingClientRect() : liveOriginRect;
-            setFlyingPosterState((prev) =>
-              prev
-                ? {
-                    ...prev,
-                    left: targetRect.left,
-                    top: targetRect.top,
-                    width: targetRect.width,
-                    height: targetRect.height,
-                    opacity: 0.96,
-                    borderRadius: '10px',
-                    showBannerLayer: false,
-                    transitionMs: 265
-                  }
-                : null
-            );
-          });
+          const liveRect = clickedEl.isConnected ? clickedEl.getBoundingClientRect() : targetRect;
+          const endGpu = computeCardClipTransform(liveRect, heroBox, 8);
+          setFlyingPosterState((prev) =>
+            prev
+              ? {
+                  ...prev,
+                  opacity: 0.98,
+                  transitionMs: 285,
+                  gpuTransform: endGpu
+                }
+              : null
+          );
         });
+      });
 
-        window.setTimeout(() => onClose(skipHistoryPush), 275);
-        return;
-      }
+      window.setTimeout(() => onClose(skipHistoryPush), 295);
+      return;
     }
 
+    setFlyingPosterState(null);
     setDesktopModalTransform({
-      transform: 'translate3d(0, 36px, 0) scale(0.97)',
-      opacity: 0,
-      transition: 'transform 200ms cubic-bezier(0.22, 1, 0.36, 1), opacity 180ms ease-in'
+      transform: 'translate3d(0, 0, 0) scale(1)',
+      opacity: 1,
+      transformOrigin: '50% 35%',
+      transition: 'none'
     });
-    window.setTimeout(() => onClose(skipHistoryPush), 205);
+
+    requestAnimationFrame(() => {
+      requestAnimationFrame(() => {
+        setDesktopModalTransform({
+          transform: 'translate3d(0, 16px, 0) scale(0.88)',
+          opacity: 0,
+          transformOrigin: '50% 35%',
+          transition: 'transform 240ms cubic-bezier(0.32, 0, 0.24, 1), opacity 200ms ease-in'
+        });
+      });
+    });
+
+    window.setTimeout(() => onClose(skipHistoryPush), 245);
   };
 
   // Keyboard Escape and System Back (popstate) trigger exact animated collapse instead of instant unmount
@@ -988,17 +1229,23 @@ export const DetailModal: React.FC<DetailModalProps> = ({
     infoPageTouchStartYRef.current = null;
   };
 
-  const handleStartMobileTrailer = (e?: React.MouseEvent) => {
+  const handleStartMobileTrailer = (e?: React.MouseEvent, isAutoTriggered = false) => {
     e?.stopPropagation();
     if (!currentVideoSrc) return;
+    if (!isAutoTriggered) {
+      mobileAutoplayCanceledRef.current = true;
+      clearMobileAutoplayTimers();
+    }
     clearMobilePausePosterTimer();
     setShowPosterAfterPause(false);
     setHasStartedTrailer(true);
     setIsMobileTrailerEnded(false);
-    setIsMobileTrailerLoading(true);
     setIsMobileTrailerControlsVisible(true);
     const v = mobileVideoRef.current;
     if (v) {
+      if (v.readyState < 3) {
+        setIsMobileTrailerLoading(true);
+      }
       if (mobileSavedTimeRef.current > 0 && Math.abs(v.currentTime - mobileSavedTimeRef.current) > 0.25) {
         try {
           v.currentTime = mobileSavedTimeRef.current;
@@ -1025,6 +1272,8 @@ export const DetailModal: React.FC<DetailModalProps> = ({
   const handleToggleMobileTrailerPlay = (e?: React.MouseEvent) => {
     e?.stopPropagation();
     if (!currentVideoSrc) return;
+    mobileAutoplayCanceledRef.current = true;
+    clearMobileAutoplayTimers();
     const v = mobileVideoRef.current;
     if (!v) return;
     if (!hasStartedTrailer || isMobileTrailerEnded) {
@@ -1038,7 +1287,9 @@ export const DetailModal: React.FC<DetailModalProps> = ({
     if (v.paused) {
       clearMobilePausePosterTimer();
       setShowPosterAfterPause(false);
-      setIsMobileTrailerLoading(true);
+      if (v.readyState < 3) {
+        setIsMobileTrailerLoading(true);
+      }
       if (mobileSavedTimeRef.current > 0 && Math.abs(v.currentTime - mobileSavedTimeRef.current) > 0.25) {
         try {
           v.currentTime = mobileSavedTimeRef.current;
@@ -1070,6 +1321,8 @@ export const DetailModal: React.FC<DetailModalProps> = ({
   const handleMobileTrailerReplay = (e?: React.MouseEvent) => {
     e?.stopPropagation();
     if (!currentVideoSrc) return;
+    mobileAutoplayCanceledRef.current = true;
+    clearMobileAutoplayTimers();
     clearMobilePausePosterTimer();
     setShowPosterAfterPause(false);
     setHasMobileVideoFrame(false);
@@ -1203,17 +1456,15 @@ export const DetailModal: React.FC<DetailModalProps> = ({
   const directorProfileUrl = show.directorProfileUrl || (show.cast && show.cast[0] ? show.cast[0].profileUrl : 'https://images.unsplash.com/photo-1507003211169-0a1dd7228f2d?auto=format&fit=crop&w=150&q=80');
   const top10Rank = top10ShowIds.includes(show.id) ? top10ShowIds.indexOf(show.id) + 1 : null;
 
-  // Strictly lock background body scroll while modal is active
-  useEffect(() => {
-    document.body.style.overflow = 'hidden';
-    document.documentElement.style.overflow = 'hidden';
+  // Strictly lock background body scroll synchronously before paint so background page never shifts on open/close
+  useLayoutEffect(() => {
+    acquireScrollLock();
     document.body.setAttribute('data-modal-open', 'true');
     return () => {
-      document.body.style.overflow = '';
-      document.documentElement.style.overflow = '';
+      releaseScrollLock();
       document.body.removeAttribute('data-modal-open');
     };
-  }, [isFullPlayerOpen]);
+  }, []);
 
   // When cast view or blog view opens: ensure it opens from the very top and NO preview or video plays in the background
   useEffect(() => {
@@ -1339,28 +1590,104 @@ export const DetailModal: React.FC<DetailModalProps> = ({
   const prevFullPlayerOpenRef = useRef(isFullPlayerOpen);
   const isPausedByTabRef = useRef<boolean>(false);
 
-  // When fullscreen player opens, immediately stop video preview in background.
-  // When coming back from fullscreen player to more info page, again show the preview!
+  // Save current More Info preview timestamp on unmount (e.g., closing modal or navigating back)
+  useEffect(() => {
+    const currentShowId = show.id;
+    return () => {
+      const desktopV = videoRef.current;
+      if (desktopV && desktopV.currentTime > 0.25 && !desktopV.ended && !isPreviewEndedRef.current) {
+        recordMoreInfoPreviewTime(currentShowId, desktopV.currentTime);
+      }
+      const mobileV = mobileVideoRef.current;
+      if (mobileV && mobileV.currentTime > 0.25 && !mobileV.ended) {
+        recordMoreInfoPreviewTime(currentShowId, mobileV.currentTime);
+      } else if (mobileSavedTimeRef.current > 0.25) {
+        recordMoreInfoPreviewTime(currentShowId, mobileSavedTimeRef.current);
+      }
+    };
+  }, [show.id]);
+
+  // Reset Normal Modal scroll to top as soon as full player opens (behind player) AND right before paint on return
+  // so sliding down the player NEVER reveals a glimpse of lower scrolled sections
+  useLayoutEffect(() => {
+    if (isFullPlayerOpen || (prevFullPlayerOpenRef.current && !isFullPlayerOpen)) {
+      if (scrollContainerRef.current) {
+        scrollContainerRef.current.scrollTop = 0;
+        try {
+          scrollContainerRef.current.scrollTo({ top: 0, behavior: 'instant' });
+        } catch {}
+      }
+      isPausedByScrollRef.current = false;
+      setIsPausedByScroll(false);
+      mobileLastScrollTopRef.current = 0;
+      setMobileBackBtnOffsetY(0);
+    }
+  }, [isFullPlayerOpen]);
+
+  // When fullscreen player opens, immediately pause video preview and remember exact timestamp.
+  // When coming back from fullscreen player to More Info page, resume the preview from where it left off!
   useEffect(() => {
     if (isFullPlayerOpen) {
       if (videoRef.current) {
+        if (videoRef.current.currentTime > 0.25 && !videoRef.current.ended) {
+          recordMoreInfoPreviewTime(show.id, videoRef.current.currentTime);
+          pendingDesktopResumeTimeRef.current = videoRef.current.currentTime;
+        }
         videoRef.current.pause();
       }
       setIsVideoPlaying(false);
+
+      if (mobileVideoRef.current) {
+        if (mobileVideoRef.current.currentTime > 0.25 && !mobileVideoRef.current.ended) {
+          mobileSavedTimeRef.current = mobileVideoRef.current.currentTime;
+          recordMoreInfoPreviewTime(show.id, mobileVideoRef.current.currentTime);
+        }
+        if (!mobileVideoRef.current.paused) {
+          mobilePausedByFullPlayerRef.current = true;
+          mobileVideoRef.current.pause();
+          setIsMobileTrailerPlaying(false);
+        }
+      }
     } else if (prevFullPlayerOpenRef.current && !isFullPlayerOpen) {
-      // User clicked play and came back to more info page: show the preview again
-      setIsPreviewEnded(false);
-      isPreviewEndedRef.current = false;
-      setShouldLoadPreview(true);
-      if (videoRef.current) {
-        videoRef.current.currentTime = 0;
-        videoRef.current.play().then(() => {
-          setIsVideoPlaying(true);
-        }).catch(() => {});
+      // User watched episode/movie and returned to More Info: resume preview from saved position
+      const savedSec = getResumableMoreInfoPreviewTime(show.id);
+      if (isMobileLayout) {
+        if (savedSec > 0.25) {
+          mobileSavedTimeRef.current = savedSec;
+        }
+        if ((mobilePausedByFullPlayerRef.current || savedSec > 0.25) && !isMobileTrailerEnded && currentVideoSrc) {
+          mobilePausedByFullPlayerRef.current = false;
+          handleStartMobileTrailer(undefined, true);
+        } else {
+          mobilePausedByFullPlayerRef.current = false;
+        }
+      } else if (!isPreviewEndedRef.current) {
+        if (savedSec > 0.25) {
+          pendingDesktopResumeTimeRef.current = savedSec;
+        }
+        setShouldLoadPreview(true);
+        if (videoRef.current && !isPausedByScrollRef.current) {
+          try {
+            if (
+              pendingDesktopResumeTimeRef.current > 0.25 &&
+              Math.abs(videoRef.current.currentTime - pendingDesktopResumeTimeRef.current) > 0.5
+            ) {
+              const dur = videoRef.current.duration;
+              videoRef.current.currentTime =
+                Number.isFinite(dur) && dur > 1
+                  ? Math.min(pendingDesktopResumeTimeRef.current, Math.max(0, dur - 0.5))
+                  : pendingDesktopResumeTimeRef.current;
+            }
+            pendingDesktopResumeTimeRef.current = 0;
+          } catch {}
+          videoRef.current.play().then(() => {
+            setIsVideoPlaying(true);
+          }).catch(() => {});
+        }
       }
     }
     prevFullPlayerOpenRef.current = isFullPlayerOpen;
-  }, [isFullPlayerOpen]);
+  }, [isFullPlayerOpen, isMobileLayout, show.id]);
 
   // Sync mute state to video element
   useEffect(() => {
@@ -1368,6 +1695,45 @@ export const DetailModal: React.FC<DetailModalProps> = ({
       videoRef.current.muted = isMuted;
     }
   }, [isMuted]);
+
+  // Pause preview immediately whenever a foreground overlay (PIN lock, login, drawers, notifications, etc.) covers DetailModal
+  const pausedByExternalOverlayRef = useRef<boolean>(false);
+  useEffect(() => {
+    if (isPaused) {
+      if (previewTimerRef.current) {
+        window.clearTimeout(previewTimerRef.current);
+        previewTimerRef.current = null;
+      }
+      if (videoRef.current && !videoRef.current.paused) {
+        pausedByExternalOverlayRef.current = true;
+        if (videoRef.current.currentTime > 0.25 && !videoRef.current.ended) {
+          recordMoreInfoPreviewTime(show.id, videoRef.current.currentTime);
+          pendingDesktopResumeTimeRef.current = videoRef.current.currentTime;
+        }
+        videoRef.current.pause();
+      }
+      setIsVideoPlaying(false);
+      if (mobileVideoRef.current && !mobileVideoRef.current.paused) {
+        pausedByExternalOverlayRef.current = true;
+        if (mobileVideoRef.current.currentTime > 0.25 && !mobileVideoRef.current.ended) {
+          mobileSavedTimeRef.current = mobileVideoRef.current.currentTime;
+          recordMoreInfoPreviewTime(show.id, mobileVideoRef.current.currentTime);
+        }
+        mobileVideoRef.current.pause();
+        setIsMobileTrailerPlaying(false);
+      }
+    } else if (pausedByExternalOverlayRef.current && !isFullPlayerOpen && !document.hidden) {
+      pausedByExternalOverlayRef.current = false;
+      if (isMobileLayout) {
+        if (!isMobileTrailerEnded && !isMobileInfoPageOpen && currentVideoSrc) {
+          handleStartMobileTrailer(undefined, true);
+        }
+      } else if (!isPreviewEndedRef.current && !isPausedByScrollRef.current && !isCastViewOpen && !isBlogViewOpen) {
+        setShouldLoadPreview(true);
+        videoRef.current?.play().then(() => setIsVideoPlaying(true)).catch(() => {});
+      }
+    }
+  }, [isPaused, isFullPlayerOpen, isMobileLayout, isMobileInfoPageOpen, isMobileTrailerEnded, isCastViewOpen, isBlogViewOpen, show.id]);
 
   // When user switches tab in browser, pause more info preview video; when tab is reopened, resume where left off!
   useEffect(() => {
@@ -1379,7 +1745,14 @@ export const DetailModal: React.FC<DetailModalProps> = ({
           setIsVideoPlaying(false);
         }
       } else {
-        if (isPausedByTabRef.current && videoRef.current && !isPreviewEndedRef.current && !isFullPlayerOpen && !isPausedByScrollRef.current) {
+        if (
+          isPausedByTabRef.current &&
+          videoRef.current &&
+          !isPreviewEndedRef.current &&
+          !isFullPlayerOpen &&
+          !isExternalPausedRef.current &&
+          !isPausedByScrollRef.current
+        ) {
           isPausedByTabRef.current = false;
           videoRef.current.play().then(() => {
             setIsVideoPlaying(true);
@@ -1426,14 +1799,16 @@ export const DetailModal: React.FC<DetailModalProps> = ({
     }
     setSelectedSeasonNumber(1);
     setSelectedEpisode(show.seasons && show.seasons[0]?.episodes[0] ? show.seasons[0].episodes[0] : null);
-    setActivePlaybackSource(initialVideoMode === 'episode' ? 'episode' : 'trailer');
+    setActivePlaybackSource('trailer');
     setCustomVideoUrl(null);
     setIsCastViewOpen(false);
     setIsBlogViewOpen(false);
     setIsTitleShrunk(false);
+    desktopLogoNaturalSizeRef.current = null;
+    setDesktopLogoShrunkScale(0.88);
     hasTriggeredShrinkRef.current = false;
     setIsMoreLikeThisExpanded(false);
-    setModalBackdropSrc(show.backdropUrl || show.posterLandscapeUrl || '');
+    setModalBackdropSrc(isMobileLayout ? mobileBackdrop : desktopBackdrop);
     setIsVideoPlaying(false);
     setVideoError(false);
     setShouldLoadPreview(false);
@@ -1444,7 +1819,9 @@ export const DetailModal: React.FC<DetailModalProps> = ({
     clearMobilePausePosterTimer();
     setShowPosterAfterPause(false);
     setHasMobileVideoFrame(false);
-    mobileSavedTimeRef.current = 0;
+    const resumableTime = getResumableMoreInfoPreviewTime(show.id);
+    mobileSavedTimeRef.current = resumableTime;
+    pendingDesktopResumeTimeRef.current = resumableTime;
     setHasStartedTrailer(false);
     setIsMobileTrailerPlaying(false);
     setIsMobileTrailerEnded(false);
@@ -1459,26 +1836,32 @@ export const DetailModal: React.FC<DetailModalProps> = ({
       previewTimerRef.current = null;
     }
 
-    // On mobile: NEVER autoplay trailer or preview in background
+    // On mobile: trailer preloads & autoplays via dedicated mobile preview lifecycle
     if (isMobileLayout) {
       setShouldLoadPreview(false);
       setIsVideoPlaying(false);
       return;
     }
 
-    // Keep backdrop showing for 2 seconds before preview video loads on desktop
+    // Keep backdrop showing briefly before preview video loads on desktop (faster when resuming)
     setShouldLoadPreview(false);
     setIsVideoPlaying(false);
 
+    if (isPaused || isFullPlayerOpen) {
+      return;
+    }
+
     previewTimerRef.current = window.setTimeout(() => {
-      setShouldLoadPreview(true);
-    }, 2000);
+      if (!isExternalPausedRef.current && !document.hidden) {
+        setShouldLoadPreview(true);
+      }
+    }, resumableTime > 0.25 ? 550 : 2000);
 
     return () => {
       if (shrinkTimerRef.current) window.clearTimeout(shrinkTimerRef.current);
       if (previewTimerRef.current) window.clearTimeout(previewTimerRef.current);
     };
-  }, [show.id, show.backdropUrl, show.posterLandscapeUrl, initialVideoMode, isMobileLayout]);
+  }, [show.id, show.backdropUrl, show.posterLandscapeUrl, initialVideoMode, isMobileLayout, isPaused]);
 
   // When preview video autoplays: delay 2200ms, then shrink takes 300ms ease in out (only once!)
   const handleAutoplayStarted = () => {
@@ -1504,6 +1887,17 @@ export const DetailModal: React.FC<DetailModalProps> = ({
 
   const handleShare = async (e?: React.MouseEvent) => {
     e?.stopPropagation();
+    // Pause any active desktop or mobile preview video immediately when Share is clicked
+    if (videoRef.current && !videoRef.current.paused) {
+      videoRef.current.pause();
+      setIsVideoPlaying(false);
+    }
+    if (mobileVideoRef.current && !mobileVideoRef.current.paused) {
+      clearMobilePausePosterTimer();
+      mobileSavedTimeRef.current = mobileVideoRef.current.currentTime;
+      mobileVideoRef.current.pause();
+      setIsMobileTrailerPlaying(false);
+    }
     const handledNatively = await shareShowNative(
       show,
       adminSettings?.platformName || 'Dizi Urdu',
@@ -1519,49 +1913,75 @@ export const DetailModal: React.FC<DetailModalProps> = ({
     if (videoRef.current) {
       videoRef.current.pause();
     }
+    if (mobileVideoRef.current && !mobileVideoRef.current.paused) {
+      mobileVideoRef.current.pause();
+    }
+    mobileAutoplayCanceledRef.current = true;
+    clearMobileAutoplayTimers();
     setIsVideoPlaying(false);
+    setIsMobileTrailerPlaying(false);
 
-    // If watch progress exists (including next episode prompt after 90% watched), resume that episode
-    if (watchProgress && (watchProgress.progressPercent > 0 || watchProgress.isNextEpisodePrompt) && onWatchInFullPlayer) {
-      let resumeEp: Episode | null = null;
-      if (show.seasons && show.seasons.length > 0) {
-        for (const sea of show.seasons) {
-          const match = sea.episodes.find(
-            (e) =>
-              (watchProgress.episodeId && e.id === watchProgress.episodeId) ||
-              (watchProgress.episodeNumber && e.episodeNumber === watchProgress.episodeNumber && (!watchProgress.seasonNumber || sea.seasonNumber === watchProgress.seasonNumber))
-          );
-          if (match) {
-            resumeEp = match;
-            break;
-          }
-        }
+    // If title is marked Not Available in Admin Panel, always open official trailer playback
+    if (show.isAvailable === false) {
+      if (onPlayShow) {
+        onPlayShow(show);
+        return;
       }
+    }
+
+    // Next Episode prompt (>=90% watched): directly play the next episode from its beginning
+    if (playbackState.mode === 'next_episode' && playbackState.targetEpisode && onWatchInFullPlayer) {
+      const startSec = parseTimeToSeconds(playbackState.targetEpisode.startTime) || 0;
+      onWatchInFullPlayer(show, playbackState.targetEpisode, null, startSec);
+      return;
+    }
+
+    // If active watch progress exists, resume that episode or movie (or restart from beginning if within 1 min of Play Next / end)
+    if (playbackState.mode === 'resume' && watchProgress && onWatchInFullPlayer) {
+      const resumeEp = playbackState.targetEpisode;
       const startSec = parseTimeToSeconds(resumeEp?.startTime) || 0;
       const epKey = resumeEp?.id || (resumeEp?.episodeNumber !== undefined ? `s${resumeEp?.seasonNumber || 1}e${resumeEp?.episodeNumber}` : 'movie');
       const epProg = watchProgress.episodesProgress?.[epKey];
-      const seekPos =
-        epProg?.rawVideoTime !== undefined && epProg.rawVideoTime > 0
-          ? epProg.rawVideoTime
-          : watchProgress.rawVideoTime !== undefined && watchProgress.rawVideoTime > 0
-          ? watchProgress.rawVideoTime
-          : (epProg?.currentTime !== undefined ? startSec + epProg.currentTime : startSec + (watchProgress.currentTime || 0));
+      const nextAppearOffset = getEpisodeNextAppearOffsetSec(resumeEp?.nextEpisodeAppearTime, resumeEp?.startTime);
+      const isResumeEpCompleted = Boolean(
+        epProg?.completed ||
+          (epProg && isWatchedToCompletion(epProg.currentTime, epProg.duration, nextAppearOffset)) ||
+          (!resumeEp && (watchProgress.completed || isWatchedToCompletion(watchProgress.currentTime, watchProgress.duration)))
+      );
+      const seekPos = isResumeEpCompleted
+        ? startSec
+        : epProg?.rawVideoTime !== undefined && epProg.rawVideoTime > 0
+        ? epProg.rawVideoTime
+        : watchProgress.rawVideoTime !== undefined && watchProgress.rawVideoTime > 0
+        ? watchProgress.rawVideoTime
+        : epProg?.currentTime !== undefined
+        ? startSec + epProg.currentTime
+        : startSec + (watchProgress.currentTime || 0);
 
       onWatchInFullPlayer(show, resumeEp, null, seekPos);
       return;
     }
 
-    // If an episode other than episode 1 is explicitly selected, play that episode
+    // If an episode other than episode 1 is explicitly selected, play that episode (from beginning if completed)
     if (selectedEpisode && selectedEpisode.episodeNumber > 1 && onWatchInFullPlayer) {
       const epKey = selectedEpisode.id || `s${selectedEpisode.seasonNumber || 1}e${selectedEpisode.episodeNumber}`;
       const epProg = watchProgress?.episodesProgress?.[epKey];
       const startSec = parseTimeToSeconds(selectedEpisode.startTime) || 0;
-      const seek =
-        epProg?.rawVideoTime !== undefined && epProg.rawVideoTime > 0
-          ? epProg.rawVideoTime
-          : epProg?.currentTime !== undefined && epProg.currentTime > 0
-          ? startSec + epProg.currentTime
-          : startSec;
+      const nextAppearOffset = getEpisodeNextAppearOffsetSec(
+        selectedEpisode.nextEpisodeAppearTime,
+        selectedEpisode.startTime
+      );
+      const isSelectedEpCompleted = Boolean(
+        epProg?.completed ||
+          (epProg && isWatchedToCompletion(epProg.currentTime, epProg.duration, nextAppearOffset))
+      );
+      const seek = isSelectedEpCompleted
+        ? startSec
+        : epProg?.rawVideoTime !== undefined && epProg.rawVideoTime > 0
+        ? epProg.rawVideoTime
+        : epProg?.currentTime !== undefined && epProg.currentTime > 0
+        ? startSec + epProg.currentTime
+        : startSec;
       onWatchInFullPlayer(show, selectedEpisode, null, seek);
       return;
     }
@@ -1574,7 +1994,7 @@ export const DetailModal: React.FC<DetailModalProps> = ({
 
     const hasEpisodes =
       show.type === 'series' &&
-      show.hasEpisodicContent !== false &&
+      show.isAvailable !== false &&
       show.seasons &&
       show.seasons.length > 0 &&
       show.seasons[0].episodes.length > 0;
@@ -1620,21 +2040,19 @@ export const DetailModal: React.FC<DetailModalProps> = ({
       const epKey = ep.id || `s${ep.seasonNumber || 1}e${ep.episodeNumber}`;
       const epProg = watchProgress?.episodesProgress?.[epKey];
       const startSec = parseTimeToSeconds(ep.startTime) || 0;
-      const seek =
-        epProg?.rawVideoTime !== undefined && epProg.rawVideoTime > 0
-          ? epProg.rawVideoTime
-          : epProg?.currentTime !== undefined && epProg.currentTime > 0
-          ? startSec + epProg.currentTime
-          : startSec;
+      const nextAppearOffset = getEpisodeNextAppearOffsetSec(ep.nextEpisodeAppearTime, ep.startTime);
+      const isEpCompleted = Boolean(
+        epProg?.completed ||
+          (epProg && isWatchedToCompletion(epProg.currentTime, epProg.duration, nextAppearOffset))
+      );
+      const seek = isEpCompleted
+        ? startSec
+        : epProg?.rawVideoTime !== undefined && epProg.rawVideoTime > 0
+        ? epProg.rawVideoTime
+        : epProg?.currentTime !== undefined && epProg.currentTime > 0
+        ? startSec + epProg.currentTime
+        : startSec;
       onWatchInFullPlayer(show, ep, null, seek);
-    } else {
-      setActivePlaybackSource('episode');
-      setCustomVideoUrl(null);
-      setShouldLoadPreview(true);
-      if (videoRef.current) {
-        videoRef.current.currentTime = 0;
-        videoRef.current.play().catch(() => {});
-      }
     }
   };
 
@@ -1681,7 +2099,7 @@ export const DetailModal: React.FC<DetailModalProps> = ({
     }
     const hasEp =
       relShow.type === 'series' &&
-      relShow.hasEpisodicContent !== false &&
+      relShow.isAvailable !== false &&
       relShow.seasons &&
       relShow.seasons.length > 0 &&
       relShow.seasons[0].episodes &&
@@ -1704,27 +2122,29 @@ export const DetailModal: React.FC<DetailModalProps> = ({
   useEffect(() => {
     const hasEp =
       show.type === 'series' &&
-      show.hasEpisodicContent !== false &&
+      show.isAvailable !== false &&
       show.seasons &&
       show.seasons.length > 0 &&
       show.seasons[0].episodes &&
       show.seasons[0].episodes.length > 0;
     setMobileActiveTab(hasEp ? 'episodes' : 'trailers');
+    clearMobileAutoplayTimers();
+    mobileAutoplayCanceledRef.current = false;
+    mobilePreviewReadyRef.current = false;
+    mobileSavedTimeRef.current = getResumableMoreInfoPreviewTime(show.id);
     setHasStartedTrailer(false);
     setHasMobileVideoFrame(false);
     setIsMobileTrailerPlaying(false);
     setIsMobileTrailerLoading(false);
     setIsMobileTrailerEnded(false);
-    setMobileTrailerCurrentTime(0);
+    setMobileTrailerCurrentTime(mobileSavedTimeRef.current);
     setIsMobileInfoPageOpen(false);
   }, [show.id]);
 
   // Video URL to play in top hero preview:
-  // The preview of movies (and series) in more info page works the same as always regardless of movie source!
-  // Previews always play the official trailer / preview video (show.trailerUrl || show.hoverPreviewUrl).
+  // Previews MUST NEVER play an episode stream; always play official trailer / preview video only.
   const currentVideoSrc = useMemo(() => {
     if (customVideoUrl) return customVideoUrl;
-    if (activePlaybackSource === 'episode' && selectedEpisode) return selectedEpisode.videoUrl;
 
     const isValidDirectVideo = (url?: string) =>
       Boolean(
@@ -1738,21 +2158,21 @@ export const DetailModal: React.FC<DetailModalProps> = ({
     if (isValidDirectVideo(show.detailPreviewUrl)) {
       return show.detailPreviewUrl;
     }
+    if (isValidDirectVideo(show.popoutPreviewUrl)) {
+      return show.popoutPreviewUrl;
+    }
     if (isValidDirectVideo(show.trailerUrl)) {
       return show.trailerUrl;
     }
     if (isValidDirectVideo(show.hoverPreviewUrl)) {
       return show.hoverPreviewUrl;
     }
-    if (show.trailerUrl) {
-      return show.trailerUrl;
-    }
-    return 'https://vjs.zencdn.net/v/oceans.mp4';
-  }, [customVideoUrl, activePlaybackSource, selectedEpisode, show.detailPreviewUrl, show.trailerUrl, show.hoverPreviewUrl]);
+    return '';
+  }, [customVideoUrl, show.detailPreviewUrl, show.popoutPreviewUrl, show.trailerUrl, show.hoverPreviewUrl]);
 
   // Attach video stream (handles MP4, WebM, and .m3u8 HLS preview seamlessly)
   useEffect(() => {
-    if (!shouldLoadPreview || !currentVideoSrc || isPreviewEnded) {
+    if (!shouldLoadPreview || !currentVideoSrc || isPreviewEnded || isPaused || isFullPlayerOpen) {
       setIsVideoPlaying(false);
       return;
     }
@@ -1760,11 +2180,13 @@ export const DetailModal: React.FC<DetailModalProps> = ({
     if (!video) return;
 
     const cleanup = attachHlsVideo(video, currentVideoSrc, {
-      autoPlay: true,
+      autoPlay: !isExternalPausedRef.current,
       muted: isMuted,
       onLoaded: () => {
-        setIsVideoPlaying(true);
-        handleAutoplayStarted();
+        if (!isExternalPausedRef.current) {
+          setIsVideoPlaying(true);
+          handleAutoplayStarted();
+        }
       }
     });
 
@@ -1772,39 +2194,85 @@ export const DetailModal: React.FC<DetailModalProps> = ({
       setIsVideoPlaying(false);
       if (cleanup) cleanup();
     };
-  }, [shouldLoadPreview, currentVideoSrc, isPreviewEnded]);
+  }, [shouldLoadPreview, currentVideoSrc, isPreviewEnded, isPaused, isFullPlayerOpen]);
 
-  // Attach mobile video trailer stream (persists across pause/play, does NOT reset to beginning on pause)
+  // Mobile More Info Preview Preload & Autoplay:
+  // Preloads stream immediately; shows loading spinner in play button while buffering;
+  // starts playback at 2s if already loaded, otherwise waits and starts at 5s.
   useEffect(() => {
-    if (!hasStartedTrailer || !currentVideoSrc || isMobileTrailerEnded) {
+    if (!isMobileLayout || !currentVideoSrc || isPaused || isFullPlayerOpen) {
       return;
     }
     const video = mobileVideoRef.current;
     if (!video) return;
 
-    setIsMobileTrailerLoading(true);
+    clearMobileAutoplayTimers();
+    mobileAutoplayCanceledRef.current = false;
+    const initiallyReady = video.readyState >= 3;
+    mobilePreviewReadyRef.current = initiallyReady;
+    setIsMobileTrailerLoading(!initiallyReady);
 
-    const cleanup = attachHlsVideo(video, currentVideoSrc, {
-      autoPlay: true,
+    const markReady = () => {
+      mobilePreviewReadyRef.current = true;
+      setIsMobileTrailerLoading(false);
+    };
+
+    const handleCanPlay = () => {
+      markReady();
+    };
+
+    video.preload = 'auto';
+    video.addEventListener('canplay', handleCanPlay);
+    video.addEventListener('canplaythrough', handleCanPlay);
+    video.addEventListener('loadeddata', handleCanPlay);
+
+    const cleanupHls = attachHlsVideo(video, currentVideoSrc, {
+      autoPlay: false,
       muted: isMobileTrailerMuted,
       onLoaded: () => {
+        if (video.readyState >= 2) {
+          markReady();
+        }
+      },
+      onError: () => {
         setIsMobileTrailerLoading(false);
-        video.play().then(() => {
-          setIsMobileTrailerPlaying(true);
-        }).catch(() => {
-          video.muted = true;
-          setIsMobileTrailerMuted(true);
-          video.play().then(() => {
-            setIsMobileTrailerPlaying(true);
-          }).catch(() => {});
-        });
       }
     });
 
-    return () => {
-      if (cleanup) cleanup();
+    const triggerAutoplay = () => {
+      if (mobileAutoplayCanceledRef.current || isClosingMobileRef.current) return;
+      if (isFullPlayerOpen || isExternalPausedRef.current || isMobileInfoPageOpen || document.hidden) return;
+      const v = mobileVideoRef.current;
+      if (!v) return;
+      handleStartMobileTrailer(undefined, true);
     };
-  }, [hasStartedTrailer, currentVideoSrc, isMobileTrailerEnded]);
+
+    mobileAutoplay2sTimerRef.current = window.setTimeout(() => {
+      mobileAutoplay2sTimerRef.current = null;
+      const v = mobileVideoRef.current;
+      const isAlreadyLoaded = Boolean(mobilePreviewReadyRef.current || (v && v.readyState >= 3));
+      if (isAlreadyLoaded) {
+        if (mobileAutoplay5sTimerRef.current) {
+          window.clearTimeout(mobileAutoplay5sTimerRef.current);
+          mobileAutoplay5sTimerRef.current = null;
+        }
+        triggerAutoplay();
+      }
+    }, 2000);
+
+    mobileAutoplay5sTimerRef.current = window.setTimeout(() => {
+      mobileAutoplay5sTimerRef.current = null;
+      triggerAutoplay();
+    }, 5000);
+
+    return () => {
+      clearMobileAutoplayTimers();
+      video.removeEventListener('canplay', handleCanPlay);
+      video.removeEventListener('canplaythrough', handleCanPlay);
+      video.removeEventListener('loadeddata', handleCanPlay);
+      if (cleanupHls) cleanupHls();
+    };
+  }, [isMobileLayout, isDetailMobileLandscape, currentVideoSrc, show.id]);
 
   // Is this show in top 10? (Only shows or movies that are ranking in top 10 have top 10 badge)
   const isTop10 = (adminSettings.showTop10Badges !== false) && top10ShowIds.includes(show.id);
@@ -2006,14 +2474,16 @@ export const DetailModal: React.FC<DetailModalProps> = ({
                   ? 'none'
                   : 'background-color 230ms cubic-bezier(0.22, 1, 0.36, 1)'
               }
-            : undefined
+            : {
+                backgroundColor:
+                  isClosingDesktop || !isDesktopScrimVisible
+                    ? 'rgba(0, 0, 0, 0)'
+                    : 'rgba(0, 0, 0, 0.35)',
+                transition: 'background-color 240ms ease-out'
+              }
         }
-        className={`fixed top-0 right-0 bottom-0 ${isDetailMobileLandscape ? 'left-14' : 'left-0'} z-50 overflow-y-auto overflow-x-hidden custom-scrollbar outline-none transition-colors duration-250 ${
-          isMobileLayout
-            ? ''
-            : isClosingDesktop
-            ? 'bg-black/0'
-            : 'bg-black/35 animate-modal-backdrop'
+        className={`fixed top-0 right-0 bottom-0 ${isDetailMobileLandscape ? 'left-14' : 'left-0'} z-50 overflow-y-auto overflow-x-hidden no-scrollbar outline-none ${
+          isFullPlayerOpen ? 'pointer-events-none' : ''
         }`}
         onClick={(e) => {
           if (e.target === e.currentTarget) triggerDesktopClose(false);
@@ -2037,7 +2507,10 @@ export const DetailModal: React.FC<DetailModalProps> = ({
               ? {
                   transform: desktopModalTransform.transform,
                   opacity: desktopModalTransform.opacity,
-                  transition: desktopModalTransform.transition
+                  transition: desktopModalTransform.transition,
+                  ...(desktopModalTransform.transformOrigin
+                    ? { transformOrigin: desktopModalTransform.transformOrigin }
+                    : {})
                 }
               : {})
           }}
@@ -2225,21 +2698,41 @@ export const DetailModal: React.FC<DetailModalProps> = ({
               className="relative w-full aspect-[16/9] bg-[#181818] md:rounded-t-2xl overflow-hidden isolate [transform:translateZ(0)] cursor-pointer select-none"
               data-no-tooltip="true"
             >
-            {/* Primary Base Layer: Backdrop Image (Guaranteed visible immediately upon opening modal) */}
-            <MediaImage
-              src={modalBackdropSrc}
-              fallbackTitle={show.title}
-              hideFallback={isVideoPlaying && !isPausedByScroll && !isPreviewEnded}
-              fallbackClassName="absolute inset-0 w-full h-full bg-[#181818] flex items-center justify-center p-6 text-center select-none"
-              fallbackTextClassName="text-white/85 font-bold text-xl sm:text-2xl font-sans"
-              data-no-tooltip="true"
-              onError={() => {
-                if (show.posterLandscapeUrl && modalBackdropSrc !== show.posterLandscapeUrl) {
-                  setModalBackdropSrc(show.posterLandscapeUrl);
-                }
-              }}
-              className="absolute inset-0 w-full h-full object-cover md:rounded-t-2xl"
-            />
+            {/* Instant already-cached card image behind hero backdrop (prevents blank dark frame if backdrop is still fetching on cold cache) */}
+            {(originMeta?.posterUrl || show.posterLandscapeUrl) &&
+              (originMeta?.posterUrl || show.posterLandscapeUrl) !== modalBackdropSrc &&
+              !backdropImgError && (
+                <img
+                  src={originMeta?.posterUrl || show.posterLandscapeUrl}
+                  alt=""
+                  aria-hidden="true"
+                  decoding="sync"
+                  referrerPolicy="no-referrer"
+                  data-no-tooltip="true"
+                  className="absolute inset-0 w-full h-full object-cover md:rounded-t-2xl pointer-events-none"
+                />
+              )}
+
+            {/* Primary Base Layer: Backdrop Image (Direct eager img with zero opacity-0 skeleton gate for seamless opening handoff) */}
+            {modalBackdropSrc && !backdropImgError ? (
+              <img
+                src={modalBackdropSrc}
+                alt={show.title}
+                decoding="sync"
+                referrerPolicy="no-referrer"
+                data-no-tooltip="true"
+                onError={() => {
+                  if (show.posterLandscapeUrl && modalBackdropSrc !== show.posterLandscapeUrl) {
+                    setModalBackdropSrc(show.posterLandscapeUrl);
+                  } else {
+                    setBackdropImgError(true);
+                  }
+                }}
+                className="absolute inset-0 w-full h-full object-cover md:rounded-t-2xl"
+              />
+            ) : !(isVideoPlaying && !isPausedByScroll && !isPreviewEnded) ? (
+              <div className="absolute inset-0 w-full h-full bg-[#181818] select-none" />
+            ) : null}
 
             {/* Optional Background Video Overlay (loads after backdrop display, desktop/tablet only) */}
             {!isMobileLayout && shouldLoadPreview && !videoError && !isPreviewEnded && currentVideoSrc && (
@@ -2253,9 +2746,37 @@ export const DetailModal: React.FC<DetailModalProps> = ({
                 controlsList="nodownload nofullscreen noremoteplayback"
                 disablePictureInPicture
                 onContextMenu={(e) => e.preventDefault()}
+                onLoadedMetadata={(e) => {
+                  const v = e.currentTarget;
+                  const resumeAt = pendingDesktopResumeTimeRef.current;
+                  if (resumeAt > 0.25) {
+                    try {
+                      const dur = v.duration;
+                      v.currentTime =
+                        Number.isFinite(dur) && dur > 1
+                          ? Math.min(resumeAt, Math.max(0, dur - 0.5))
+                          : resumeAt;
+                    } catch {}
+                    pendingDesktopResumeTimeRef.current = 0;
+                  }
+                }}
+                onTimeUpdate={(e) => {
+                  const v = e.currentTarget;
+                  if (v.currentTime > 0.25 && !v.ended) {
+                    recordMoreInfoPreviewTime(show.id, v.currentTime);
+                  }
+                }}
                 onCanPlay={(e) => {
                   try {
                     const v = e.target as HTMLVideoElement;
+                    if (pendingDesktopResumeTimeRef.current > 0.25) {
+                      const dur = v.duration;
+                      v.currentTime =
+                        Number.isFinite(dur) && dur > 1
+                          ? Math.min(pendingDesktopResumeTimeRef.current, Math.max(0, dur - 0.5))
+                          : pendingDesktopResumeTimeRef.current;
+                      pendingDesktopResumeTimeRef.current = 0;
+                    }
                     v.muted = isMuted;
                     const p = v.play();
                     if (p !== undefined) {
@@ -2265,24 +2786,24 @@ export const DetailModal: React.FC<DetailModalProps> = ({
                       });
                     }
                   } catch {}
-                  setIsVideoPlaying(true);
-                  handleAutoplayStarted();
-                }}
-                onLoadedData={() => {
-                  setIsVideoPlaying(true);
-                  handleAutoplayStarted();
                 }}
                 onPlaying={() => {
-                  notifyPreviewStarted(`detail-modal::${show.id}`);
+                  notifyPreviewStarted(getMoreInfoPreviewKey(show.id));
                   setIsVideoPlaying(true);
                   handleAutoplayStarted();
                 }}
-                onPause={() => {
+                onPause={(e) => {
+                  const v = e.currentTarget;
+                  if (v.currentTime > 0.25 && !v.ended) {
+                    recordMoreInfoPreviewTime(show.id, v.currentTime);
+                  }
                   if (!isPausedByTabRef.current && !isPausedByScrollRef.current) {
                     setIsVideoPlaying(false);
                   }
                 }}
                 onEnded={() => {
+                  clearMoreInfoPreviewTime(show.id);
+                  pendingDesktopResumeTimeRef.current = 0;
                   isPreviewEndedRef.current = true;
                   setIsPreviewEnded(true);
                   setIsVideoPlaying(false);
@@ -2331,33 +2852,61 @@ export const DetailModal: React.FC<DetailModalProps> = ({
 
             {/* Bottom-Left: Title PNG Logo + Action Buttons (Play, Add to List, Like) */}
             <div className="absolute bottom-5 left-6 right-6 md:bottom-7 md:left-10 md:right-10 z-30 flex flex-col items-start origin-bottom-left pointer-events-none">
-              {/* Show Title PNG Logo: Fixed Netflix 2.5:1 proportion (40% of modal hero width, max 370px) */}
+              {/* Show Title PNG Logo: Fixed Netflix 2.5:1 proportion (40% of modal hero width, max 370px) with tiered shrink logic */}
               <div
                 ref={heroLogoRef}
                 style={{
-                  transform: isTitleShrunk ? 'scale(0.88)' : 'scale(1)',
+                  transform: isTitleShrunk ? `scale(${desktopLogoShrunkScale})` : 'scale(1)',
                   transformOrigin: 'bottom left',
-                  transition: isTitleShrunk ? 'transform 1500ms linear' : 'none',
+                  transition: isTitleShrunk && desktopLogoShrunkScale < 0.999 ? 'transform 1500ms linear' : 'none',
                   willChange: 'transform'
                 }}
                 className="relative mb-3.5 w-[40%] max-w-[370px] aspect-[2.5/1] overflow-hidden shrink-0 self-start origin-bottom-left"
               >
-                <ShowTitleLogo show={show} fillContainer={true} align="left" />
+                <ShowTitleLogo
+                  show={show}
+                  fillContainer={true}
+                  align="left"
+                  noShadow={true}
+                  onImageLoad={(e) => {
+                    const img = e.currentTarget;
+                    const frameEl = heroLogoRef.current;
+                    if (img.naturalWidth > 0 && img.naturalHeight > 0) {
+                      desktopLogoNaturalSizeRef.current = { w: img.naturalWidth, h: img.naturalHeight };
+                      if (frameEl) {
+                        const rect = frameEl.getBoundingClientRect();
+                        if (rect.width > 0 && rect.height > 0) {
+                          setDesktopLogoShrunkScale(
+                            getLogoShrunkScale(img.naturalWidth, img.naturalHeight, rect.width, rect.height, 0.88)
+                          );
+                        }
+                      }
+                    }
+                  }}
+                />
               </div>
 
-              {/* Watch Progress Indicator above Resume Button (Matching Image 3) */}
-              {watchProgress && (watchProgress.progressPercent > 0 || watchProgress.isNextEpisodePrompt) && (
-                <div className="w-full max-w-sm mb-3 select-none">
-                  {watchProgress.episodeNumber && (
+              {/* Watch Progress / Next Episode Indicator above Play Button */}
+              {playbackState.mode === 'next_episode' ? (
+                playbackState.nextEpisodeDisplay && (
+                  <div className="w-full max-w-sm mb-3 select-none">
+                    <div className="text-white/95 text-xs sm:text-sm font-semibold truncate">
+                      {playbackState.nextEpisodeDisplay}
+                    </div>
+                  </div>
+                )
+              ) : playbackState.mode === 'resume' && watchProgress ? (
+                <div className="w-full max-w-[230px] sm:max-w-[250px] mb-3 select-none">
+                  {playbackState.isSeries && (
                     <div className="text-white/90 text-xs sm:text-sm font-semibold mb-1 truncate">
-                      S{watchProgress.seasonNumber || 1}:E{watchProgress.episodeNumber} {watchProgress.episodeTitle ? `"${watchProgress.episodeTitle}"` : ''}
+                      {playbackState.compactTag} {playbackState.episodeTitle ? `"${playbackState.episodeTitle}"` : ''}
                     </div>
                   )}
-                  <div className="flex items-center gap-3">
+                  <div className="flex items-center gap-2.5">
                     <div className="flex-1 h-[2.5px] sm:h-[3px] bg-white/25 rounded-full overflow-hidden">
                       <div
                         className="h-full bg-[#e50914] rounded-full"
-                        style={{ width: `${Math.min(100, Math.max(0, watchProgress.progressPercent))}%` }}
+                        style={{ width: `${Math.min(100, Math.max(0, playbackState.progressPercent))}%` }}
                       />
                     </div>
                     <span className="text-zinc-300 font-medium text-xs sm:text-[13px] whitespace-nowrap leading-none">
@@ -2365,22 +2914,21 @@ export const DetailModal: React.FC<DetailModalProps> = ({
                     </span>
                   </div>
                 </div>
-              )}
+              ) : null}
 
               {/* Action Buttons Row */}
               <div className="flex items-center gap-3 pointer-events-auto">
-                {/* Big White Play / Resume Button: Immediately stops preview trailer in background */}
+                {/* Big White Play / Resume / Next Episode Button: Immediately stops preview trailer in background */}
                 <button
                   id="modal-main-play-button"
                   ref={playButtonRef}
                   onClick={handlePlayButton}
-                  className="pl-4 pr-5 sm:pl-5 sm:pr-6 py-2 sm:py-2.5 xl:py-3 rounded-full bg-white hover:bg-white/90 text-black font-bold text-[16px] sm:text-[18px] flex items-center gap-1.5 shadow-xl cursor-pointer tracking-wide transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-white focus-visible:ring-offset-2 focus-visible:ring-offset-black"
+                  className="pl-4.5 pr-5.5 sm:pl-5.5 sm:pr-6.5 py-2.5 sm:py-2.5 xl:py-3 rounded-full bg-white hover:bg-white/90 text-black font-bold text-sm sm:text-base flex items-center gap-0.5 shadow-xl cursor-pointer tracking-wide transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-white focus-visible:ring-offset-2 focus-visible:ring-offset-black"
                 >
-                  {/* Rounded Play symbol */}
-                  <svg className="w-6 h-6 sm:w-7 sm:h-7 shrink-0 fill-current" viewBox="0 0 24 24">
-                    <path d="M7.05 3.6A1.5 1.5 0 0 0 4.75 4.9v14.2a1.5 1.5 0 0 0 2.3 1.3l12.1-7.1a1.5 1.5 0 0 0 0-2.6L7.05 3.6z" />
+                  <svg className="w-6 h-6 -my-1 -mr-0.5 shrink-0 fill-current" viewBox="0 0 24 24">
+                    <path d="M6.4 4.18A0.7 0.7 0 0 0 5.35 4.79v14.42a0.7 0.7 0 0 0 1.05 0.61l12.5-7.21a0.7 0.7 0 0 0 0-1.22L6.4 4.18Z" />
                   </svg>
-                  <span className="tracking-wide">{watchProgress && (watchProgress.progressPercent > 0 || watchProgress.isNextEpisodePrompt) ? 'Resume' : 'Play'}</span>
+                  <span className="whitespace-nowrap">{playbackState.shortButtonText}</span>
                 </button>
 
                 {/* Add to List Circular Button: reduced opacity, non-blur */}
@@ -2510,13 +3058,12 @@ export const DetailModal: React.FC<DetailModalProps> = ({
                   Where to Watch
                 </h3>
 
-                {/* Where to Watch buttons: text before, logo matching height, text after, reduced gap, no external link icon */}
+                {/* Where to Watch buttons: text before + logo image only (no text after image in normal modal) */}
                 <div className="flex flex-wrap items-center gap-2.5">
                   {show.whereToWatch.map((item, idx) => {
                     const customBg = item.bgColor || 'rgba(255, 255, 255, 0.12)';
                     const customText = item.textColor || '#ffffff';
                     const prefix = item.textBefore !== undefined ? item.textBefore : 'Watch on';
-                    const suffix = item.textAfter !== undefined ? item.textAfter : (item.name || item.provider);
 
                     return (
                       <a
@@ -2528,7 +3075,7 @@ export const DetailModal: React.FC<DetailModalProps> = ({
                           backgroundColor: customBg,
                           color: customText
                         }}
-                        className="inline-flex items-center justify-center gap-1.5 px-4 py-2.5 rounded-[6px] text-sm md:text-base font-bold tracking-normal transition-all duration-200 hover:scale-105 hover:brightness-110 shadow-lg cursor-pointer border-0"
+                        className="inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-[6px] text-sm md:text-base font-bold tracking-normal transition-all duration-200 hover:scale-105 hover:brightness-110 shadow-lg cursor-pointer border-0"
                       >
                         {/* Text before image */}
                         {prefix && (
@@ -2541,9 +3088,9 @@ export const DetailModal: React.FC<DetailModalProps> = ({
                         {item.logoUrl ? (
                           <img
                             src={item.logoUrl}
-                            alt=""
+                            alt={item.name || item.provider || ''}
                             referrerPolicy="no-referrer"
-                            className="h-5 w-auto max-w-[80px] object-contain shrink-0"
+                            className="h-5 w-auto max-w-[88px] object-contain shrink-0"
                           />
                         ) : item.provider === 'youtube' ? (
                           <span className="w-3.5 h-3.5 rounded-full bg-red-500 shrink-0" />
@@ -2554,13 +3101,6 @@ export const DetailModal: React.FC<DetailModalProps> = ({
                         ) : item.provider === 'tabii' ? (
                           <span className="w-3.5 h-3.5 rounded-full bg-emerald-500 shrink-0" />
                         ) : null}
-
-                        {/* Text after image */}
-                        {suffix && (
-                          <span className="whitespace-nowrap font-bold tracking-tight">
-                            {suffix}
-                          </span>
-                        )}
                       </a>
                     );
                   })}
@@ -2571,8 +3111,8 @@ export const DetailModal: React.FC<DetailModalProps> = ({
 
           {renderMoreInfoAdForSection('where_to_watch')}
 
-          {/* 3. EPISODES SECTION (Exact Copy of Screenshot 2) */}
-          {show.type === 'series' && show.hasEpisodicContent !== false && seasons.length > 0 && (
+          {/* 3. EPISODES SECTION (Hidden when title is unavailable) */}
+          {show.type === 'series' && show.isAvailable !== false && seasons.length > 0 && (
             <div className="px-6 md:px-10 py-8 bg-[#181818] border-b border-white/10">
               {/* Header: "Episodes" on left + Season Selector Dropdown on right */}
               <div className="flex items-center justify-between mb-4">
@@ -2901,189 +3441,685 @@ export const DetailModal: React.FC<DetailModalProps> = ({
             }}
             className="bg-black min-h-[100dvh] pb-14 relative flex flex-col flex-1"
           >
-            {/* 1. Mobile Trailer Video Player Container (Starts at top of screen) */}
-            <div
-              ref={mobileHeroBannerRef}
-              onClick={handleMobilePlayerTap}
-              style={{
-                opacity: isMobileOpeningHidingContent ? 0 : 1,
-                transition: 'none'
-              }}
-              className="relative aspect-video w-full bg-black overflow-hidden select-none cursor-pointer shrink-0"
-            >
-              {/* Back button: unified clean white borderless chevron, triggers direct collapse/slide-right */}
+            {/* Mobile Scroll-Linked Thin Shadowless Back Button:
+                Moves away naturally while scrolling down, and smoothly returns to its exact top resting position on even a slight scroll up */}
+            {!isMobileOpeningHidingContent && !isMobileInfoPageOpen && !isMobileSeasonDropdownOpen && (
               <button
                 onClick={(e) => {
                   e.stopPropagation();
                   triggerMobileClose('back_button', false);
                 }}
-                className="absolute top-3 left-2.5 z-30 p-1 bg-transparent hover:bg-transparent shadow-none text-white flex items-center justify-center cursor-pointer active:scale-90 transition-transform"
+                style={{
+                  transform: `translate3d(0, ${mobileBackBtnOffsetY}px, 0)`,
+                  opacity: mobileBackBtnOffsetY <= -52 ? 0 : 1,
+                  pointerEvents: mobileBackBtnOffsetY <= -44 ? 'none' : 'auto'
+                }}
+                className="fixed top-3 left-2.5 z-[70] p-1 bg-transparent hover:bg-transparent shadow-none text-white flex items-center justify-center cursor-pointer active:scale-90 transition-opacity duration-150"
                 aria-label="Back"
               >
-                <ChevronLeft className="w-7 h-7 stroke-[2.2] text-white drop-shadow-[0_2px_6px_rgba(0,0,0,0.85)]" />
+                <ChevronLeft className="w-7 h-7 stroke-[1.75] text-white" />
               </button>
+            )}
 
-              {/* Top-Right Mute Button: reduced opacity, no container border */}
-              {currentVideoSrc && hasStartedTrailer && !isMobileTrailerEnded && (
-                <button
-                  onClick={(e) => {
-                    e.stopPropagation();
-                    handleToggleMobileMute(e);
-                  }}
-                  onPointerDown={(e) => e.stopPropagation()}
-                  onTouchStart={(e) => e.stopPropagation()}
-                  className="absolute top-3 right-3 z-30 before:content-[''] before:absolute before:-inset-3 w-8 h-8 rounded-full bg-black/35 hover:bg-black/55 border-0 text-white flex items-center justify-center cursor-pointer active:scale-95 transition-transform"
-                  aria-label="Toggle mute"
-                >
-                  {isMobileTrailerMuted ? <VolumeX className="w-4 h-4" /> : <Volume2 className="w-4 h-4" />}
-                </button>
-              )}
+            {(() => {
+              const isMobilePreviewVisible =
+                hasStartedTrailer && hasMobileVideoFrame && !isMobileTrailerEnded && !showPosterAfterPause;
+              const hideActionLabels = Boolean(adminSettings.hideMobileDetailActionLabels);
 
-              {/* Mobile Trailer Video Element (500ms smooth crossfade with top poster image) */}
-              {(() => {
-                const isMobilePreviewVisible =
-                  hasStartedTrailer && hasMobileVideoFrame && !isMobileTrailerEnded && !showPosterAfterPause;
-                return (
-                  <>
-                    <video
-                      ref={mobileVideoRef}
-                      src={currentVideoSrc}
-                      poster={modalBackdropSrc}
-                      playsInline
-                      muted={isMobileTrailerMuted}
-                      onWaiting={() => setIsMobileTrailerLoading(true)}
-                      onPlaying={() => {
-                        notifyPreviewStarted(`detail-modal-mobile::${show.id}`);
-                        setHasMobileVideoFrame(true);
-                        setIsMobileTrailerLoading(false);
-                        setIsMobileTrailerPlaying(true);
-                      }}
-                      onSeeking={() => setIsMobileTrailerLoading(true)}
-                      onSeeked={() => setIsMobileTrailerLoading(false)}
-                      onTimeUpdate={() => {
-                        if (mobileVideoRef.current) {
-                          mobileSavedTimeRef.current = mobileVideoRef.current.currentTime;
-                          setMobileTrailerCurrentTime(mobileVideoRef.current.currentTime);
-                          if (!mobileTrailerDuration && mobileVideoRef.current.duration) {
-                            setMobileTrailerDuration(mobileVideoRef.current.duration);
-                          }
+              const mobileMediaElements = (
+                <>
+                  <video
+                    ref={mobileVideoRef}
+                    src={currentVideoSrc}
+                    poster={modalBackdropSrc}
+                    preload="auto"
+                    playsInline
+                    muted={isMobileTrailerMuted}
+                    onCanPlay={() => {
+                      mobilePreviewReadyRef.current = true;
+                      setIsMobileTrailerLoading(false);
+                    }}
+                    onWaiting={() => setIsMobileTrailerLoading(true)}
+                    onPlaying={() => {
+                      notifyPreviewStarted(getMoreInfoPreviewKey(show.id));
+                      mobilePreviewReadyRef.current = true;
+                      setHasMobileVideoFrame(true);
+                      setIsMobileTrailerLoading(false);
+                      setIsMobileTrailerPlaying(true);
+                    }}
+                    onSeeking={() => setIsMobileTrailerLoading(true)}
+                    onSeeked={() => setIsMobileTrailerLoading(false)}
+                    onTimeUpdate={() => {
+                      if (mobileVideoRef.current) {
+                        mobileSavedTimeRef.current = mobileVideoRef.current.currentTime;
+                        if (mobileVideoRef.current.currentTime > 0.25 && !mobileVideoRef.current.ended) {
+                          recordMoreInfoPreviewTime(show.id, mobileVideoRef.current.currentTime);
                         }
-                      }}
-                      onLoadedMetadata={() => {
-                        if (mobileVideoRef.current) {
+                        setMobileTrailerCurrentTime(mobileVideoRef.current.currentTime);
+                        if (!mobileTrailerDuration && mobileVideoRef.current.duration) {
                           setMobileTrailerDuration(mobileVideoRef.current.duration);
                         }
-                      }}
-                      onEnded={() => {
-                        clearMobileControlsTimer();
-                        clearMobilePausePosterTimer();
-                        setShowPosterAfterPause(false);
-                        setHasMobileVideoFrame(false);
-                        mobileSavedTimeRef.current = 0;
-                        setIsMobileTrailerEnded(true);
-                        setIsMobileTrailerPlaying(false);
-                        setIsMobileTrailerControlsVisible(true);
-                        setIsMobileTrailerLoading(false);
-                      }}
-                      className={`w-full h-full object-cover transition-opacity duration-500 ease-in-out ${
-                        isMobilePreviewVisible ? 'opacity-100' : 'opacity-0'
-                      }`}
-                    />
+                      }
+                    }}
+                    onLoadedMetadata={() => {
+                      if (mobileVideoRef.current) {
+                        setMobileTrailerDuration(mobileVideoRef.current.duration);
+                        if (
+                          mobileVideoRef.current.videoWidth > 0 &&
+                          mobileVideoRef.current.videoHeight > 0
+                        ) {
+                          setMobileTrailerAspect(
+                            mobileVideoRef.current.videoWidth / mobileVideoRef.current.videoHeight
+                          );
+                        }
+                      }
+                    }}
+                    onEnded={() => {
+                      clearMoreInfoPreviewTime(show.id);
+                      clearMobileControlsTimer();
+                      clearMobilePausePosterTimer();
+                      setShowPosterAfterPause(false);
+                      setHasMobileVideoFrame(false);
+                      mobileSavedTimeRef.current = 0;
+                      setIsMobileTrailerEnded(true);
+                      setIsMobileTrailerPlaying(false);
+                      setIsMobileTrailerControlsVisible(true);
+                      setIsMobileTrailerLoading(false);
+                    }}
+                    className={`w-full h-full object-cover transition-opacity duration-500 ease-in-out ${
+                      isMobilePreviewVisible ? 'opacity-100' : 'opacity-0'
+                    }`}
+                  />
 
-                    {/* Always-mounted Poster Layer for seamless 500ms fade-in / fade-out crossfade with preview video */}
-                    <div
-                      className={`absolute inset-0 w-full h-full z-10 pointer-events-none transition-opacity duration-500 ease-in-out ${
-                        isMobilePreviewVisible ? 'opacity-0' : 'opacity-100'
-                      }`}
-                    >
-                      <MediaImage
+                  <div
+                    className={`absolute inset-0 w-full h-full z-10 pointer-events-none transition-opacity duration-500 ease-in-out ${
+                      isMobilePreviewVisible ? 'opacity-0' : 'opacity-100'
+                    }`}
+                  >
+                    {modalBackdropSrc && !backdropImgError ? (
+                      <img
                         src={modalBackdropSrc}
-                        fallbackTitle={show.title}
-                        fallbackClassName="w-full h-full bg-black flex items-center justify-center p-4 text-center select-none"
+                        alt={show.title}
+                        decoding="sync"
+                        referrerPolicy="no-referrer"
+                        onError={() => {
+                          if (show.posterLandscapeUrl && modalBackdropSrc !== show.posterLandscapeUrl) {
+                            setModalBackdropSrc(show.posterLandscapeUrl);
+                          } else {
+                            setBackdropImgError(true);
+                          }
+                        }}
                         className="w-full h-full object-cover"
                       />
+                    ) : (
+                      <div className="w-full h-full bg-black select-none" />
+                    )}
+                  </div>
+                </>
+              );
+
+              const mobileMetadataBlock = (
+                <div className="flex flex-wrap items-center gap-2.5 text-xs font-semibold text-white/90">
+                  <span>{show.releaseYear.split('-')[0].trim()}</span>
+                  <span className="px-1.5 py-0.5 rounded border border-white/40 text-[10px] font-bold text-white leading-none">
+                    {show.maturityRating}
+                  </span>
+                  <span>{durationOrSeasonText}</span>
+                  {isTop10 && (
+                    <div className="inline-flex items-center gap-1.5">
+                      <div className="bg-[#e50914] text-white text-[8px] font-black px-1 py-0.5 rounded-xs leading-none flex flex-col items-center justify-center font-display">
+                        <span>TOP</span>
+                        <span>10</span>
+                      </div>
+                      <span className="text-white text-xs font-bold font-display">
+                        {top10Rank
+                          ? `No. ${top10Rank} in ${show.type === 'movie' ? 'Movies' : 'Series'} Today`
+                          : `Top 10 in ${show.type === 'movie' ? 'Movies' : 'Series'} Today`}
+                      </span>
                     </div>
-                  </>
-                );
-              })()}
+                  )}
+                </div>
+              );
 
-              {/* Unified Seamless Bottom Merge Glare (full-bleed so it never clips with a divider edge) */}
-              <div
-                className="absolute inset-0 pointer-events-none z-20"
-                style={{
-                  background:
-                    'linear-gradient(to top, #000000 0%, rgba(0,0,0,0.72) 6%, rgba(0,0,0,0.44) 16%, rgba(0,0,0,0.20) 28%, rgba(0,0,0,0.06) 40%, transparent 52%)'
-                }}
-              />
+              const mobilePortraitPlayLabel =
+                playbackState.mode === 'next_episode' ? 'Play' : playbackState.shortButtonText;
 
-              {/* Subtle Logo Continuity Glare: very light feather behind bottom-left logo, masked out at bottom edge so it never doubles down on bottom merge glare */}
-              <div
-                className="absolute inset-0 pointer-events-none z-20"
-                style={{
-                  background:
-                    'radial-gradient(ellipse 52% 42% at 20% 80%, rgba(0,0,0,0.24) 0%, rgba(0,0,0,0.11) 46%, rgba(0,0,0,0.03) 72%, transparent 100%)',
-                  maskImage: 'linear-gradient(to top, transparent 0%, rgba(0,0,0,0.22) 15%, black 38%, black 100%)',
-                  WebkitMaskImage: 'linear-gradient(to top, transparent 0%, rgba(0,0,0,0.22) 15%, black 38%, black 100%)'
-                }}
-              />
+              const mobileActionButtonsRow = isDetailMobileLandscape ? (
+                <div className={`flex ${hideActionLabels ? 'items-center gap-3.5' : 'items-end gap-4 sm:gap-5'}`}>
+                  <button
+                    onClick={handlePlayButton}
+                    className={`flex flex-col items-center justify-center gap-1 text-white hover:text-white/90 active:scale-95 cursor-pointer shrink-0 py-1 ${
+                      hideActionLabels ? 'w-9' : 'w-11'
+                    }`}
+                    aria-label={`${mobilePortraitPlayLabel} ${show.title}`}
+                  >
+                    <span
+                      className={`${
+                        hideActionLabels ? 'w-8 h-8' : 'w-7 h-7'
+                      } rounded-full bg-white hover:bg-white/90 text-black flex items-center justify-center shadow-md`}
+                    >
+                      <svg className="w-4.5 h-4.5 fill-current ml-0.5" viewBox="0 0 24 24">
+                        <path d="M6.4 4.18A0.7 0.7 0 0 0 5.35 4.79v14.42a0.7 0.7 0 0 0 1.05 0.61l12.5-7.21a0.7 0.7 0 0 0 0-1.22L6.4 4.18Z" />
+                      </svg>
+                    </span>
+                    {!hideActionLabels && (
+                      <span className="text-[10px] font-semibold text-white whitespace-nowrap leading-tight">
+                        {mobilePortraitPlayLabel}
+                      </span>
+                    )}
+                  </button>
 
-              {/* Bottom-Left Title Logo: Fixed 2.5:1 proportion, no drop-shadow behind logo */}
-              <div className="absolute bottom-[5px] left-4 z-30 pointer-events-none w-[40%] aspect-[2.5/1] overflow-hidden flex items-end">
-                {show.titleLogoUrl ? (
-                  <img
-                    src={show.titleLogoUrl}
-                    alt={show.title}
-                    referrerPolicy="no-referrer"
-                    className="absolute inset-0 block w-full h-full max-w-full max-h-full object-contain object-bottom-left select-none"
+                  <MobileReactionButton
+                    showId={show.id}
+                    styleMode={adminSettings.mobileLikeButtonStyle || 'thumbs'}
+                    isLiked={isLiked}
+                    onToggleLike={handleLikeAction}
+                    hideLabel={hideActionLabels}
                   />
-                ) : (
-                  <h1 className="text-xl sm:text-2xl font-black text-white font-display tracking-tight leading-tight line-clamp-2">
-                    {show.title}
-                  </h1>
-                )}
-              </div>
 
-              {/* Compact Bottom-Right Preview Control: Reduced opacity Play / Pause / Reload */}
-              {currentVideoSrc && (
-                <div className="absolute bottom-[7px] right-3 z-30 flex items-center">
                   <button
                     onClick={(e) => {
                       e.stopPropagation();
-                      if (isMobileTrailerEnded) {
-                        handleMobileTrailerReplay(e);
-                      } else if (!hasStartedTrailer) {
-                        handleStartMobileTrailer(e);
-                      } else {
-                        handleToggleMobileTrailerPlay(e);
-                      }
+                      onToggleWatchlist(show.id);
                     }}
-                    className="w-8 h-8 rounded-full bg-black/35 hover:bg-black/55 text-white border border-white/15 flex items-center justify-center cursor-pointer shadow-md active:scale-95 transition-transform"
-                    aria-label={
-                      isMobileTrailerEnded
-                        ? 'Replay preview'
-                        : isMobileTrailerPlaying
-                        ? 'Pause preview'
-                        : 'Play preview'
-                    }
+                    className={`flex flex-col items-center justify-center gap-1 text-white hover:text-white/80 active:scale-95 cursor-pointer shrink-0 py-1 ${
+                      hideActionLabels ? 'w-9' : 'w-11'
+                    }`}
+                    aria-label="My List"
                   >
-                    {isMobileTrailerLoading ? (
-                      <div className="w-4 h-4 border-2 border-white/25 border-t-white rounded-full animate-spin" />
-                    ) : isMobileTrailerEnded ? (
-                      <RotateCcw className="w-3.5 h-3.5 text-white" />
-                    ) : isMobileTrailerPlaying ? (
-                      <svg className="w-3.5 h-3.5 fill-white text-white" viewBox="0 0 24 24">
-                        <rect x="5" y="4" width="4.8" height="16" rx="1" />
-                        <rect x="14.2" y="4" width="4.8" height="16" rx="1" />
-                      </svg>
+                    {isInWatchlist ? (
+                      <Check className={`${hideActionLabels ? 'w-6 h-6' : 'w-5 h-5'} text-emerald-400 stroke-[2.5]`} />
                     ) : (
-                      <svg className="w-3.5 h-3.5 fill-white text-white ml-0.5" viewBox="0 0 24 24">
-                        <polygon points="6,4 20,12 6,20" />
-                      </svg>
+                      <Plus className={`${hideActionLabels ? 'w-6 h-6' : 'w-5 h-5'} text-white stroke-[2]`} />
                     )}
+                    {!hideActionLabels && <span className="text-[10px] font-medium text-zinc-300">My List</span>}
+                  </button>
+
+                  <button
+                    onClick={handleShare}
+                    className={`flex flex-col items-center justify-center gap-1 text-white hover:text-white/80 active:scale-95 cursor-pointer shrink-0 py-1 ${
+                      hideActionLabels ? 'w-9' : 'w-11'
+                    }`}
+                    aria-label="Share"
+                  >
+                    {copyFeedback ? (
+                      <Check className={`${hideActionLabels ? 'w-6 h-6' : 'w-5 h-5'} text-emerald-400 stroke-[2.5]`} />
+                    ) : (
+                      <ShareArrowIcon className={`${hideActionLabels ? 'w-6 h-6' : 'w-5 h-5'} text-white`} />
+                    )}
+                    {!hideActionLabels && <span className="text-[10px] font-medium text-zinc-300">Share</span>}
+                  </button>
+
+                  <button
+                    onClick={() => {
+                      if (mobileVideoRef.current && !mobileVideoRef.current.paused) {
+                        clearMobilePausePosterTimer();
+                        setShowPosterAfterPause(false);
+                        mobileSavedTimeRef.current = mobileVideoRef.current.currentTime;
+                        mobileVideoRef.current.pause();
+                        setIsMobileTrailerPlaying(false);
+                        mobilePausePosterTimerRef.current = window.setTimeout(() => {
+                          setShowPosterAfterPause(true);
+                          mobilePausePosterTimerRef.current = null;
+                        }, 2000);
+                      }
+                      setIsMobileInfoPageOpen(true);
+                    }}
+                    className={`flex flex-col items-center justify-center gap-1 text-white hover:text-white/80 active:scale-95 cursor-pointer shrink-0 py-1 ${
+                      hideActionLabels ? 'w-9' : 'w-11'
+                    }`}
+                    aria-label="More Info"
+                  >
+                    <Info className={`${hideActionLabels ? 'w-6 h-6' : 'w-5 h-5'} text-white stroke-[2]`} />
+                    {!hideActionLabels && <span className="text-[10px] font-medium text-zinc-300">Info</span>}
                   </button>
                 </div>
-              )}
-            </div>
+              ) : (
+                <div className="flex items-center justify-between gap-4 w-max min-w-full">
+                  <button
+                    onClick={handlePlayButton}
+                    className="pl-4.5 pr-5.5 sm:pl-5.5 sm:pr-6.5 py-2.5 sm:py-2.5 rounded-full bg-white hover:bg-white/90 active:scale-95 text-black font-bold text-sm sm:text-base flex items-center gap-0.5 shadow-xl cursor-pointer tracking-wide transition-transform shrink-0"
+                    aria-label={`${mobilePortraitPlayLabel} ${show.title}`}
+                  >
+                    <svg className="w-6 h-6 -my-1 -mr-0.5 shrink-0 fill-current" viewBox="0 0 24 24">
+                      <path d="M6.4 4.18A0.7 0.7 0 0 0 5.35 4.79v14.42a0.7 0.7 0 0 0 1.05 0.61l12.5-7.21a0.7 0.7 0 0 0 0-1.22L6.4 4.18Z" />
+                    </svg>
+                    <span className="whitespace-nowrap">
+                      {mobilePortraitPlayLabel}
+                    </span>
+                  </button>
+
+                  <div className={`flex items-center shrink-0 ${hideActionLabels ? 'gap-2.5 sm:gap-3.5' : 'gap-4 sm:gap-5'}`}>
+                    <MobileReactionButton
+                      showId={show.id}
+                      styleMode={adminSettings.mobileLikeButtonStyle || 'thumbs'}
+                      isLiked={isLiked}
+                      onToggleLike={handleLikeAction}
+                      hideLabel={hideActionLabels}
+                    />
+
+                    <button
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        onToggleWatchlist(show.id);
+                      }}
+                      className={`flex flex-col items-center justify-center gap-1 text-white hover:text-white/80 active:scale-95 cursor-pointer shrink-0 py-1 ${
+                        hideActionLabels ? 'w-9' : 'w-11'
+                      }`}
+                      aria-label="My List"
+                    >
+                      {isInWatchlist ? (
+                        <Check className={`${hideActionLabels ? 'w-6 h-6' : 'w-5 h-5'} text-emerald-400 stroke-[2.5]`} />
+                      ) : (
+                        <Plus className={`${hideActionLabels ? 'w-6 h-6' : 'w-5 h-5'} text-white stroke-[2]`} />
+                      )}
+                      {!hideActionLabels && <span className="text-[10px] font-medium text-zinc-300">My List</span>}
+                    </button>
+
+                    <button
+                      onClick={handleShare}
+                      className={`flex flex-col items-center justify-center gap-1 text-white hover:text-white/80 active:scale-95 cursor-pointer shrink-0 py-1 ${
+                        hideActionLabels ? 'w-9' : 'w-11'
+                      }`}
+                      aria-label="Share"
+                    >
+                      {copyFeedback ? (
+                        <Check className={`${hideActionLabels ? 'w-6 h-6' : 'w-5 h-5'} text-emerald-400 stroke-[2.5]`} />
+                      ) : (
+                        <ShareArrowIcon className={`${hideActionLabels ? 'w-6 h-6' : 'w-5 h-5'} text-white`} />
+                      )}
+                      {!hideActionLabels && <span className="text-[10px] font-medium text-zinc-300">Share</span>}
+                    </button>
+
+                    <button
+                      onClick={() => {
+                        if (mobileVideoRef.current && !mobileVideoRef.current.paused) {
+                          clearMobilePausePosterTimer();
+                          setShowPosterAfterPause(false);
+                          mobileSavedTimeRef.current = mobileVideoRef.current.currentTime;
+                          mobileVideoRef.current.pause();
+                          setIsMobileTrailerPlaying(false);
+                          mobilePausePosterTimerRef.current = window.setTimeout(() => {
+                            setShowPosterAfterPause(true);
+                            mobilePausePosterTimerRef.current = null;
+                          }, 2000);
+                        }
+                        setIsMobileInfoPageOpen(true);
+                      }}
+                      className={`flex flex-col items-center justify-center gap-1 text-white hover:text-white/80 active:scale-95 cursor-pointer shrink-0 py-1 ${
+                        hideActionLabels ? 'w-9' : 'w-11'
+                      }`}
+                      aria-label="More Info"
+                    >
+                      <Info className={`${hideActionLabels ? 'w-6 h-6' : 'w-5 h-5'} text-white stroke-[2]`} />
+                      {!hideActionLabels && <span className="text-[10px] font-medium text-zinc-300">Info</span>}
+                    </button>
+                  </div>
+                </div>
+              );
+
+              const mobileProgressBlock = isDetailMobileLandscape
+                ? null
+                : playbackState.mode === 'next_episode' ? (
+                  <div className="w-full px-4 pt-0.5 pb-2 flex flex-col gap-1 select-none">
+                    {playbackState.nextEpisodeDisplay && (
+                      <div className="text-white/95 text-xs font-semibold truncate">
+                        {playbackState.nextEpisodeDisplay}
+                      </div>
+                    )}
+                    <div className="flex items-center gap-2.5">
+                      <div className="flex-1 h-[2.5px] bg-white/25 rounded-full overflow-hidden">
+                        <div className="h-full bg-[#e50914] rounded-full" style={{ width: '0%' }} />
+                      </div>
+                      <span className="text-zinc-300 font-medium text-xs whitespace-nowrap leading-none">
+                        Start now
+                      </span>
+                    </div>
+                  </div>
+                ) : playbackState.mode === 'resume' && watchProgress ? (
+                  <div className="w-full px-4 pt-0.5 pb-2 flex flex-col gap-1 select-none">
+                    {playbackState.isSeries && (
+                      <div className="text-white/90 text-xs font-semibold truncate">
+                        {playbackState.compactTag} {playbackState.episodeTitle ? `"${playbackState.episodeTitle}"` : ''}
+                      </div>
+                    )}
+                    <div className="flex items-center gap-2.5">
+                      <div className="flex-1 h-[2.5px] bg-white/25 rounded-full overflow-hidden">
+                        <div
+                          className="h-full bg-[#e50914] rounded-full"
+                          style={{ width: `${Math.min(100, Math.max(0, playbackState.progressPercent))}%` }}
+                        />
+                      </div>
+                      <span className="text-zinc-300 font-medium text-xs whitespace-nowrap leading-none">
+                        {formatProgressTime(watchProgress.currentTime, watchProgress.duration)}
+                      </span>
+                    </div>
+                  </div>
+                ) : null;
+
+              const mobilePreviewControlButtons = (
+                <>
+                  {currentVideoSrc && hasStartedTrailer && !isMobileTrailerEnded && (
+                    <button
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        handleToggleMobileMute(e);
+                      }}
+                      onPointerDown={(e) => e.stopPropagation()}
+                      onTouchStart={(e) => e.stopPropagation()}
+                      className="absolute top-3 right-3 z-30 before:content-[''] before:absolute before:-inset-3 w-8 h-8 rounded-full bg-black/35 hover:bg-black/55 border-0 text-white flex items-center justify-center cursor-pointer active:scale-95 transition-transform"
+                      aria-label="Toggle mute"
+                    >
+                      {isMobileTrailerMuted ? <VolumeX className="w-4 h-4" /> : <Volume2 className="w-4 h-4" />}
+                    </button>
+                  )}
+
+                  {currentVideoSrc && (
+                    <div
+                      className={`absolute ${
+                        isDetailMobileLandscape ? 'bottom-[18px]' : 'bottom-[7px]'
+                      } right-3 z-30 flex items-center`}
+                    >
+                      <button
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          if (isMobileTrailerEnded) {
+                            handleMobileTrailerReplay(e);
+                          } else if (!hasStartedTrailer) {
+                            handleStartMobileTrailer(e);
+                          } else {
+                            handleToggleMobileTrailerPlay(e);
+                          }
+                        }}
+                        className="w-8 h-8 rounded-full bg-black/35 hover:bg-black/55 text-white border border-white/15 flex items-center justify-center cursor-pointer shadow-md active:scale-95 transition-transform"
+                        aria-label={
+                          isMobileTrailerEnded
+                            ? 'Replay preview'
+                            : isMobileTrailerPlaying
+                            ? 'Pause preview'
+                            : 'Play preview'
+                        }
+                      >
+                        {isMobileTrailerLoading ? (
+                          <div className="w-4 h-4 border-2 border-white/25 border-t-white rounded-full animate-spin" />
+                        ) : isMobileTrailerEnded ? (
+                          <RotateCcw className="w-3.5 h-3.5 text-white" />
+                        ) : isMobileTrailerPlaying ? (
+                          <svg className="w-3.5 h-3.5 fill-white text-white" viewBox="0 0 24 24">
+                            <rect x="5" y="4" width="4.8" height="16" rx="1" />
+                            <rect x="14.2" y="4" width="4.8" height="16" rx="1" />
+                          </svg>
+                        ) : (
+                          <svg className="w-3.5 h-3.5 fill-white text-white ml-0.5" viewBox="0 0 24 24">
+                            <polygon points="6,4 20,12 6,20" />
+                          </svg>
+                        )}
+                      </button>
+                    </div>
+                  )}
+                </>
+              );
+
+              if (isDetailMobileLandscape) {
+                // Available width excluding left-14 (56px) mobile landscape side navbar
+                const landscapeAvailW = Math.max(1, viewportSize.w - 56);
+                const landscapeAvailH = Math.max(280, viewportSize.h);
+                const landscapeContainerAspect = landscapeAvailW / landscapeAvailH;
+                const isContainer16x9OrLess = landscapeContainerAspect <= 16 / 9 + 0.01;
+                const backdropHasLeftSpace = !isContainer16x9OrLess;
+
+                const rawPreviewAspect = Math.max(0.4, mobileTrailerAspect || 16 / 9);
+                const clampedPreviewAspect = Math.min(2, rawPreviewAspect);
+                const isPreviewNarrowerThan16x9 = rawPreviewAspect < 16 / 9 - 0.01;
+                // If preview is narrower than 16:9, it fits full height and shows left black space whenever space remains on left.
+                // Otherwise (16:9 or wider preview), only show left black space if container excluding navbar is wider than 16:9 AND wider than preview.
+                const previewHasLeftSpace = isPreviewNarrowerThan16x9
+                  ? rawPreviewAspect < landscapeContainerAspect - 0.02
+                  : backdropHasLeftSpace && clampedPreviewAspect < landscapeContainerAspect - 0.02;
+
+                const activeMediaHasLeftSpace = isMobilePreviewVisible
+                  ? previewHasLeftSpace
+                  : backdropHasLeftSpace;
+
+                return (
+                  /* MOBILE LANDSCAPE MORE INFO HERO:
+                     - Width excluding left navbar <= 16:9: full-bleed backdrop & >=16:9 preview (NO left black space).
+                     - Preview narrower than 16:9: fits full height right-aligned and shows black space on left if space remains.
+                     - Width excluding left navbar > 16:9: 16:9 backdrop / clamped preview right-aligned with left black space & smooth blend. */
+                  <div
+                    ref={mobileHeroBannerRef}
+                    className="relative w-full h-[100dvh] min-h-[280px] bg-black overflow-hidden flex items-end select-none shrink-0"
+                  >
+                    {/* Left Black Side + Left Glare Overlay (ONLY when active backdrop/preview actually leaves space on the left) */}
+                    {activeMediaHasLeftSpace && (
+                      <div
+                        className="absolute inset-0 pointer-events-none z-[15]"
+                        style={{
+                          background:
+                            'linear-gradient(to right, #000000 0%, #000000 16%, rgba(0,0,0,0.88) 26%, rgba(0,0,0,0.48) 38%, rgba(0,0,0,0.14) 50%, transparent 62%)'
+                        }}
+                      />
+                    )}
+
+                    {/* Permanent Bottom Glare Overlay (always present from frame 0) */}
+                    <div
+                      className="absolute inset-0 pointer-events-none z-[15]"
+                      style={{
+                        background:
+                          'linear-gradient(to top, #000000 0%, rgba(0,0,0,0.72) 8%, rgba(0,0,0,0.4) 20%, rgba(0,0,0,0.16) 34%, rgba(0,0,0,0.04) 46%, transparent 58%)'
+                      }}
+                    />
+
+                    {/* Layer A: Backdrop Container (full-bleed when avail width <= 16:9; right-aligned 16:9 when wider) */}
+                    <div
+                      onClick={handleMobilePlayerTap}
+                      style={
+                        backdropHasLeftSpace
+                          ? {
+                              aspectRatio: '16 / 9',
+                              width: 'auto',
+                              maxWidth: '100%'
+                            }
+                          : {
+                              width: '100%'
+                            }
+                      }
+                      className={`absolute top-0 bottom-0 right-0 h-full overflow-hidden bg-black cursor-pointer z-[10] transition-opacity duration-500 ease-in-out ${
+                        isMobilePreviewVisible ? 'opacity-0 pointer-events-none' : 'opacity-100'
+                      }`}
+                    >
+                      {modalBackdropSrc && !backdropImgError ? (
+                        <img
+                          src={modalBackdropSrc}
+                          alt={show.title}
+                          decoding="sync"
+                          referrerPolicy="no-referrer"
+                          onError={() => {
+                            if (show.posterLandscapeUrl && modalBackdropSrc !== show.posterLandscapeUrl) {
+                              setModalBackdropSrc(show.posterLandscapeUrl);
+                            } else {
+                              setBackdropImgError(true);
+                            }
+                          }}
+                          className="w-full h-full object-cover"
+                        />
+                      ) : (
+                        <div className="w-full h-full bg-black select-none" />
+                      )}
+
+                      {/* Tight Left-edge Seam Feather ONLY when left black space is active */}
+                      {backdropHasLeftSpace && (
+                        <div
+                          className="absolute inset-0 pointer-events-none z-20"
+                          style={{
+                            background:
+                              'linear-gradient(to right, #000000 0%, rgba(0,0,0,0.75) 8%, rgba(0,0,0,0.28) 18%, transparent 32%)'
+                          }}
+                        />
+                      )}
+                    </div>
+
+                    {/* Layer B: Preview Video Container (fits height with left black space if narrower than 16:9 and space left, else full-bleed on <=16:9 screens) */}
+                    <div
+                      onClick={handleMobilePlayerTap}
+                      style={
+                        previewHasLeftSpace
+                          ? {
+                              aspectRatio: String(
+                                isPreviewNarrowerThan16x9 ? rawPreviewAspect : clampedPreviewAspect
+                              ),
+                              width: 'auto',
+                              maxWidth: '100%'
+                            }
+                          : {
+                              width: '100%'
+                            }
+                      }
+                      className={`absolute top-0 bottom-0 right-0 h-full overflow-hidden bg-black cursor-pointer z-[12] transition-opacity duration-500 ease-in-out ${
+                        isMobilePreviewVisible ? 'opacity-100' : 'opacity-0 pointer-events-none'
+                      }`}
+                    >
+                      <video
+                        ref={mobileVideoRef}
+                        key={currentVideoSrc}
+                        src={currentVideoSrc || undefined}
+                        preload="auto"
+                        playsInline
+                        muted={isMobileTrailerMuted}
+                        onCanPlay={() => {
+                          mobilePreviewReadyRef.current = true;
+                          setIsMobileTrailerLoading(false);
+                        }}
+                        onWaiting={() => setIsMobileTrailerLoading(true)}
+                        onPlaying={() => {
+                          notifyPreviewStarted(getMoreInfoPreviewKey(show.id));
+                          mobilePreviewReadyRef.current = true;
+                          setHasMobileVideoFrame(true);
+                          setIsMobileTrailerLoading(false);
+                          setIsMobileTrailerPlaying(true);
+                        }}
+                        onSeeking={() => setIsMobileTrailerLoading(true)}
+                        onSeeked={() => setIsMobileTrailerLoading(false)}
+                        onTimeUpdate={() => {
+                          if (mobileVideoRef.current) {
+                            mobileSavedTimeRef.current = mobileVideoRef.current.currentTime;
+                            if (mobileVideoRef.current.currentTime > 0.25 && !mobileVideoRef.current.ended) {
+                              recordMoreInfoPreviewTime(show.id, mobileVideoRef.current.currentTime);
+                            }
+                            setMobileTrailerCurrentTime(mobileVideoRef.current.currentTime);
+                            if (!mobileTrailerDuration && mobileVideoRef.current.duration) {
+                              setMobileTrailerDuration(mobileVideoRef.current.duration);
+                            }
+                          }
+                        }}
+                        onLoadedMetadata={() => {
+                          if (mobileVideoRef.current) {
+                            setMobileTrailerDuration(mobileVideoRef.current.duration);
+                            if (
+                              mobileVideoRef.current.videoWidth > 0 &&
+                              mobileVideoRef.current.videoHeight > 0
+                            ) {
+                              setMobileTrailerAspect(
+                                mobileVideoRef.current.videoWidth / mobileVideoRef.current.videoHeight
+                              );
+                            }
+                          }
+                        }}
+                        onEnded={() => {
+                          clearMoreInfoPreviewTime(show.id);
+                          clearMobileControlsTimer();
+                          clearMobilePausePosterTimer();
+                          setShowPosterAfterPause(false);
+                          setHasMobileVideoFrame(false);
+                          mobileSavedTimeRef.current = 0;
+                          setIsMobileTrailerEnded(true);
+                          setIsMobileTrailerPlaying(false);
+                          setIsMobileTrailerControlsVisible(true);
+                          setIsMobileTrailerLoading(false);
+                        }}
+                        className="w-full h-full object-cover"
+                      />
+
+                      {/* Tight Left-edge Seam Feather ONLY when preview leaves black space on the left */}
+                      {previewHasLeftSpace && (
+                        <div
+                          className="absolute inset-0 pointer-events-none z-20"
+                          style={{
+                            background:
+                              'linear-gradient(to right, #000000 0%, rgba(0,0,0,0.75) 8%, rgba(0,0,0,0.28) 18%, transparent 32%)'
+                          }}
+                        />
+                      )}
+                    </div>
+
+                    {mobilePreviewControlButtons}
+
+                    {/* Left Column: Logo, metadata, Play button & action strip aligned parallel to bottom-right play-trailer button */}
+                    <div className="relative z-30 w-[56%] max-w-[440px] pl-5 pr-3 pt-12 pb-[16px] flex flex-col items-start justify-end gap-2.5 pointer-events-auto">
+                      {/* Title Logo matching landscape hero recommendation sizing */}
+                      <div className="relative origin-left w-[158px] sm:w-[194px] max-w-full aspect-[2.5/1] overflow-hidden shrink-0 flex items-end">
+                        <ShowTitleLogo show={show} fillContainer={true} align="left" noShadow={true} />
+                      </div>
+
+                      {mobileMetadataBlock}
+
+                      <div className="w-full pt-0.5">
+                        {mobileActionButtonsRow}
+                      </div>
+                    </div>
+                  </div>
+                );
+              }
+
+              return (
+                <>
+                  {/* 1. Mobile Portrait Trailer Video Player Container (Rounded top edges matching reference) */}
+                  <div
+                    ref={mobileHeroBannerRef}
+                    onClick={handleMobilePlayerTap}
+                    style={{
+                      opacity: isMobileOpeningHidingContent ? 0 : 1,
+                      transition: 'none'
+                    }}
+                    className="relative aspect-video w-full bg-black rounded-t-[20px] overflow-hidden select-none cursor-pointer shrink-0"
+                  >
+                    {mobilePreviewControlButtons}
+                    {mobileMediaElements}
+
+                    {/* Unified Seamless Bottom Merge Glare (full-bleed so it never clips with a divider edge) */}
+                    <div
+                      className="absolute inset-0 pointer-events-none z-20"
+                      style={{
+                        background:
+                          'linear-gradient(to top, #000000 0%, rgba(0,0,0,0.72) 6%, rgba(0,0,0,0.44) 16%, rgba(0,0,0,0.20) 28%, rgba(0,0,0,0.06) 40%, transparent 52%)'
+                      }}
+                    />
+
+                    {/* Subtle Logo Continuity Glare: very light feather behind bottom-left logo, masked out at bottom edge */}
+                    <div
+                      className="absolute inset-0 pointer-events-none z-20"
+                      style={{
+                        background:
+                          'radial-gradient(ellipse 52% 42% at 20% 80%, rgba(0,0,0,0.24) 0%, rgba(0,0,0,0.11) 46%, rgba(0,0,0,0.03) 72%, transparent 100%)',
+                        maskImage: 'linear-gradient(to top, transparent 0%, rgba(0,0,0,0.22) 15%, black 38%, black 100%)',
+                        WebkitMaskImage: 'linear-gradient(to top, transparent 0%, rgba(0,0,0,0.22) 15%, black 38%, black 100%)'
+                      }}
+                    />
+
+                    {/* Bottom-Left Title Logo: Compact width & height frame, no drop-shadow */}
+                    <div className="absolute bottom-[5px] left-4 z-30 pointer-events-none w-[46%] h-[60px] sm:h-[68px] overflow-hidden flex items-end">
+                      <ShowTitleLogo
+                        show={show}
+                        fillContainer={true}
+                        align="left"
+                        noShadow={true}
+                        fallbackSize="sm"
+                      />
+                    </div>
+                  </div>
+                </>
+              );
+            })()}
 
             {/* 2. Metadata & Badges + Mobile Lower Sections (animate smoothly below flying top image during opening) */}
             <div
@@ -3098,156 +4134,170 @@ export const DetailModal: React.FC<DetailModalProps> = ({
               }
               className="flex flex-col flex-1 bg-black"
             >
-            <div className="px-4 pt-1.5 pb-1">
-              <div className="flex flex-wrap items-center gap-2.5 text-xs font-semibold text-white/90 mt-2 mb-2">
-                <span>{show.releaseYear.split('-')[0].trim()}</span>
-                <span className="px-1.5 py-0.5 rounded border border-white/40 text-[10px] font-bold text-white leading-none">
-                  {show.maturityRating}
-                </span>
-                <span>{durationOrSeasonText}</span>
-                {isTop10 && (
-                  <div className="inline-flex items-center gap-1.5">
-                    <div className="bg-[#e50914] text-white text-[8px] font-black px-1 py-0.5 rounded-xs leading-none flex flex-col items-center justify-center font-display">
-                      <span>TOP</span>
-                      <span>10</span>
-                    </div>
-                    <span className="text-white text-xs font-bold font-display">
-                      {top10Rank
-                        ? `No. ${top10Rank} in ${show.type === 'movie' ? 'Movies' : 'Series'} Today`
-                        : `Top 10 in ${show.type === 'movie' ? 'Movies' : 'Series'} Today`}
+            {!isDetailMobileLandscape && (
+              <>
+                <div className="px-4 pt-1.5 pb-1">
+                  <div className="flex flex-wrap items-center gap-2.5 text-xs font-semibold text-white/90 mt-2 mb-2">
+                    <span>{show.releaseYear.split('-')[0].trim()}</span>
+                    <span className="px-1.5 py-0.5 rounded border border-white/40 text-[10px] font-bold text-white leading-none">
+                      {show.maturityRating}
                     </span>
+                    <span>{durationOrSeasonText}</span>
+                    {isTop10 && (
+                      <div className="inline-flex items-center gap-1.5">
+                        <div className="bg-[#e50914] text-white text-[8px] font-black px-1 py-0.5 rounded-xs leading-none flex flex-col items-center justify-center font-display">
+                          <span>TOP</span>
+                          <span>10</span>
+                        </div>
+                        <span className="text-white text-xs font-bold font-display">
+                          {top10Rank
+                            ? `No. ${top10Rank} in ${show.type === 'movie' ? 'Movies' : 'Series'} Today`
+                            : `Top 10 in ${show.type === 'movie' ? 'Movies' : 'Series'} Today`}
+                        </span>
+                      </div>
+                    )}
                   </div>
-                )}
-              </div>
-            </div>
-
-            {/* 3. Action Buttons Row: Fixed gap & icon spacing so "Resume" never squeezes Like, My List, Share, Info */}
-            <div className="w-full px-4 py-2.5 overflow-x-auto no-scrollbar touch-pan-x">
-              <div className="flex items-center justify-between gap-4 w-max min-w-full">
-                <button
-                  onClick={handlePlayButton}
-                  className="pl-4 pr-5 sm:pl-5 sm:pr-6 py-2.5 sm:py-3 rounded-full bg-white hover:bg-white/90 active:scale-95 text-black font-bold text-base flex items-center gap-1.5 shadow-xl cursor-pointer transition-transform shrink-0"
-                  aria-label={`${watchProgress && (watchProgress.progressPercent > 0 || watchProgress.isNextEpisodePrompt) ? 'Resume' : 'Play'} ${show.title}`}
-                >
-                  <svg className="w-6 h-6 shrink-0 fill-current" viewBox="0 0 24 24">
-                    <path d="M7.05 3.6A1.5 1.5 0 0 0 4.75 4.9v14.2a1.5 1.5 0 0 0 2.3 1.3l12.1-7.1a1.5 1.5 0 0 0 0-2.6L7.05 3.6z" />
-                  </svg>
-                  <span className="tracking-wide whitespace-nowrap">
-                    {watchProgress && (watchProgress.progressPercent > 0 || watchProgress.isNextEpisodePrompt) ? 'Resume' : 'Play'}
-                  </span>
-                </button>
-
-                {/* Like, My List, Share, Info keep identical fixed gap & slot width; compact larger icons when labels hidden */}
-                {(() => {
-                  const hideActionLabels = Boolean(adminSettings.hideMobileDetailActionLabels);
-                  return (
-                    <div className={`flex items-center shrink-0 ${hideActionLabels ? 'gap-2.5 sm:gap-3.5' : 'gap-4 sm:gap-5'}`}>
-                      {/* Reaction Button (Thumbs or Animated Emoji + Hold Pill) */}
-                      <MobileReactionButton
-                        showId={show.id}
-                        styleMode={adminSettings.mobileLikeButtonStyle || 'thumbs'}
-                        isLiked={isLiked}
-                        onToggleLike={handleLikeAction}
-                        hideLabel={hideActionLabels}
-                      />
-
-                      {/* Add to List */}
-                      <button
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          onToggleWatchlist(show.id);
-                        }}
-                        className={`flex flex-col items-center justify-center gap-1 text-white hover:text-white/80 active:scale-95 cursor-pointer shrink-0 py-1 ${
-                          hideActionLabels ? 'w-9' : 'w-11'
-                        }`}
-                        aria-label="My List"
-                      >
-                        {isInWatchlist ? (
-                          <Check className={`${hideActionLabels ? 'w-6 h-6' : 'w-5 h-5'} text-emerald-400 stroke-[2.5]`} />
-                        ) : (
-                          <Plus className={`${hideActionLabels ? 'w-6 h-6' : 'w-5 h-5'} text-white stroke-[2]`} />
-                        )}
-                        {!hideActionLabels && <span className="text-[10px] font-medium text-zinc-300">My List</span>}
-                      </button>
-
-                      {/* Share */}
-                      <button
-                        onClick={handleShare}
-                        className={`flex flex-col items-center justify-center gap-1 text-white hover:text-white/80 active:scale-95 cursor-pointer shrink-0 py-1 ${
-                          hideActionLabels ? 'w-9' : 'w-11'
-                        }`}
-                        aria-label="Share"
-                      >
-                        {copyFeedback ? (
-                          <Check className={`${hideActionLabels ? 'w-6 h-6' : 'w-5 h-5'} text-emerald-400 stroke-[2.5]`} />
-                        ) : (
-                          <ShareArrowIcon className={`${hideActionLabels ? 'w-6 h-6' : 'w-5 h-5'} text-white`} />
-                        )}
-                        {!hideActionLabels && <span className="text-[10px] font-medium text-zinc-300">Share</span>}
-                      </button>
-
-                      {/* More Info */}
-                      <button
-                        onClick={() => {
-                          if (mobileVideoRef.current && !mobileVideoRef.current.paused) {
-                            clearMobilePausePosterTimer();
-                            setShowPosterAfterPause(false);
-                            mobileSavedTimeRef.current = mobileVideoRef.current.currentTime;
-                            mobileVideoRef.current.pause();
-                            setIsMobileTrailerPlaying(false);
-                            mobilePausePosterTimerRef.current = window.setTimeout(() => {
-                              setShowPosterAfterPause(true);
-                              mobilePausePosterTimerRef.current = null;
-                            }, 2000);
-                          }
-                          setIsMobileInfoPageOpen(true);
-                        }}
-                        className={`flex flex-col items-center justify-center gap-1 text-white hover:text-white/80 active:scale-95 cursor-pointer shrink-0 py-1 ${
-                          hideActionLabels ? 'w-9' : 'w-11'
-                        }`}
-                        aria-label="More Info"
-                      >
-                        <Info className={`${hideActionLabels ? 'w-6 h-6' : 'w-5 h-5'} text-white stroke-[2]`} />
-                        {!hideActionLabels && <span className="text-[10px] font-medium text-zinc-300">Info</span>}
-                      </button>
-                    </div>
-                  );
-                })()}
-              </div>
-            </div>
-
-            {/* Watch Progress Line Indicator positioned below Action Button Strip on Mobile */}
-            {watchProgress && (watchProgress.progressPercent > 0 || watchProgress.isNextEpisodePrompt) && (
-              <div className="w-full px-4 pt-0.5 pb-2 flex flex-col gap-1 select-none">
-                {watchProgress.episodeNumber && (
-                  <div className="text-white/90 text-xs font-semibold truncate">
-                    S{watchProgress.seasonNumber || 1}:E{watchProgress.episodeNumber} {watchProgress.episodeTitle ? `"${watchProgress.episodeTitle}"` : ''}
-                  </div>
-                )}
-                <div className="flex items-center gap-2.5">
-                  <div className="flex-1 h-[2.5px] bg-white/25 rounded-full overflow-hidden">
-                    <div
-                      className="h-full bg-[#e50914] rounded-full"
-                      style={{ width: `${Math.min(100, Math.max(0, watchProgress.progressPercent))}%` }}
-                    />
-                  </div>
-                  <span className="text-zinc-300 font-medium text-xs whitespace-nowrap leading-none">
-                    {formatProgressTime(watchProgress.currentTime, watchProgress.duration)}
-                  </span>
                 </div>
-              </div>
+
+                {/* 3. Action Buttons Row: Fixed gap & icon spacing so "Resume" / "Next Episode" never squeezes Like, My List, Share, Info */}
+                <div className="w-full px-4 py-2.5 overflow-x-auto no-scrollbar touch-pan-x">
+                  <div className="flex items-center justify-between gap-4 w-max min-w-full">
+                    <button
+                      onClick={handlePlayButton}
+                      className="pl-4.5 pr-5.5 sm:pl-5.5 sm:pr-6.5 py-2.5 sm:py-2.5 rounded-full bg-white hover:bg-white/90 active:scale-95 text-black font-bold text-sm sm:text-base flex items-center gap-0.5 shadow-xl cursor-pointer tracking-wide transition-transform shrink-0"
+                      aria-label={`${playbackState.mode === 'next_episode' ? 'Play' : playbackState.shortButtonText} ${show.title}`}
+                    >
+                      <svg className="w-6 h-6 -my-1 -mr-0.5 shrink-0 fill-current" viewBox="0 0 24 24">
+                        <path d="M6.4 4.18A0.7 0.7 0 0 0 5.35 4.79v14.42a0.7 0.7 0 0 0 1.05 0.61l12.5-7.21a0.7 0.7 0 0 0 0-1.22L6.4 4.18Z" />
+                      </svg>
+                      <span className="whitespace-nowrap">
+                        {playbackState.mode === 'next_episode' ? 'Play' : playbackState.shortButtonText}
+                      </span>
+                    </button>
+
+                    {(() => {
+                      const hideActionLabels = Boolean(adminSettings.hideMobileDetailActionLabels);
+                      return (
+                        <div className={`flex items-center shrink-0 ${hideActionLabels ? 'gap-2.5 sm:gap-3.5' : 'gap-4 sm:gap-5'}`}>
+                          <MobileReactionButton
+                            showId={show.id}
+                            styleMode={adminSettings.mobileLikeButtonStyle || 'thumbs'}
+                            isLiked={isLiked}
+                            onToggleLike={handleLikeAction}
+                            hideLabel={hideActionLabels}
+                          />
+
+                          <button
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              onToggleWatchlist(show.id);
+                            }}
+                            className={`flex flex-col items-center justify-center gap-1 text-white hover:text-white/80 active:scale-95 cursor-pointer shrink-0 py-1 ${
+                              hideActionLabels ? 'w-9' : 'w-11'
+                            }`}
+                            aria-label="My List"
+                          >
+                            {isInWatchlist ? (
+                              <Check className={`${hideActionLabels ? 'w-6 h-6' : 'w-5 h-5'} text-emerald-400 stroke-[2.5]`} />
+                            ) : (
+                              <Plus className={`${hideActionLabels ? 'w-6 h-6' : 'w-5 h-5'} text-white stroke-[2]`} />
+                            )}
+                            {!hideActionLabels && <span className="text-[10px] font-medium text-zinc-300">My List</span>}
+                          </button>
+
+                          <button
+                            onClick={handleShare}
+                            className={`flex flex-col items-center justify-center gap-1 text-white hover:text-white/80 active:scale-95 cursor-pointer shrink-0 py-1 ${
+                              hideActionLabels ? 'w-9' : 'w-11'
+                            }`}
+                            aria-label="Share"
+                          >
+                            {copyFeedback ? (
+                              <Check className={`${hideActionLabels ? 'w-6 h-6' : 'w-5 h-5'} text-emerald-400 stroke-[2.5]`} />
+                            ) : (
+                              <ShareArrowIcon className={`${hideActionLabels ? 'w-6 h-6' : 'w-5 h-5'} text-white`} />
+                            )}
+                            {!hideActionLabels && <span className="text-[10px] font-medium text-zinc-300">Share</span>}
+                          </button>
+
+                          <button
+                            onClick={() => {
+                              if (mobileVideoRef.current && !mobileVideoRef.current.paused) {
+                                clearMobilePausePosterTimer();
+                                setShowPosterAfterPause(false);
+                                mobileSavedTimeRef.current = mobileVideoRef.current.currentTime;
+                                mobileVideoRef.current.pause();
+                                setIsMobileTrailerPlaying(false);
+                                mobilePausePosterTimerRef.current = window.setTimeout(() => {
+                                  setShowPosterAfterPause(true);
+                                  mobilePausePosterTimerRef.current = null;
+                                }, 2000);
+                              }
+                              setIsMobileInfoPageOpen(true);
+                            }}
+                            className={`flex flex-col items-center justify-center gap-1 text-white hover:text-white/80 active:scale-95 cursor-pointer shrink-0 py-1 ${
+                              hideActionLabels ? 'w-9' : 'w-11'
+                            }`}
+                            aria-label="More Info"
+                          >
+                            <Info className={`${hideActionLabels ? 'w-6 h-6' : 'w-5 h-5'} text-white stroke-[2]`} />
+                            {!hideActionLabels && <span className="text-[10px] font-medium text-zinc-300">Info</span>}
+                          </button>
+                        </div>
+                      );
+                    })()}
+                  </div>
+                </div>
+
+                {/* Watch Progress / Next Episode Indicator below Action Button Strip on Mobile Portrait */}
+                {playbackState.mode === 'next_episode' ? (
+                  playbackState.nextEpisodeDisplay && (
+                    <div className="w-full px-4 pt-0.5 pb-2 flex flex-col gap-1 select-none">
+                      <div className="text-white/95 text-xs font-semibold truncate">
+                        {playbackState.nextEpisodeDisplay}
+                      </div>
+                      <div className="flex items-center gap-2.5">
+                        <div className="flex-1 h-[2.5px] bg-white/25 rounded-full overflow-hidden">
+                          <div className="h-full bg-[#e50914] rounded-full" style={{ width: '0%' }} />
+                        </div>
+                        <span className="text-zinc-300 font-medium text-xs whitespace-nowrap leading-none">
+                          Start now
+                        </span>
+                      </div>
+                    </div>
+                  )
+                ) : playbackState.mode === 'resume' && watchProgress ? (
+                  <div className="w-full px-4 pt-0.5 pb-2 flex flex-col gap-1 select-none">
+                    {playbackState.isSeries && (
+                      <div className="text-white/90 text-xs font-semibold truncate">
+                        {playbackState.compactTag} {playbackState.episodeTitle ? `"${playbackState.episodeTitle}"` : ''}
+                      </div>
+                    )}
+                    <div className="flex items-center gap-2.5">
+                      <div className="flex-1 h-[2.5px] bg-white/25 rounded-full overflow-hidden">
+                        <div
+                          className="h-full bg-[#e50914] rounded-full"
+                          style={{ width: `${Math.min(100, Math.max(0, playbackState.progressPercent))}%` }}
+                        />
+                      </div>
+                      <span className="text-zinc-300 font-medium text-xs whitespace-nowrap leading-none">
+                        {formatProgressTime(watchProgress.currentTime, watchProgress.duration)}
+                      </span>
+                    </div>
+                  </div>
+                ) : null}
+              </>
             )}
 
-            {/* Where to Watch below Action Buttons Row for series with episode section turned off */}
-            {hasWhereToWatch && show.type === 'series' && !hasEpisodes && show.whereToWatch && (
-              <div className="px-4 pt-1 pb-2 space-y-2">
+            {/* Where to Watch below Action Buttons Row for unavailable titles or series without episodes */}
+            {hasWhereToWatch && (show.isAvailable === false || (show.type === 'series' && !hasEpisodes)) && show.whereToWatch && (
+              <div className="px-4 pt-1.5 pb-2.5 space-y-2.5">
                 <p className="text-[11px] font-bold text-zinc-400 uppercase tracking-wider">Where to Watch</p>
-                <div className="flex flex-wrap items-center gap-2">
+                <div className="flex flex-wrap items-center gap-2.5">
                   {show.whereToWatch.map((item, idx) => {
                     const customBg = item.bgColor || 'rgba(255, 255, 255, 0.12)';
                     const customText = item.textColor || '#ffffff';
                     const prefix = item.textBefore !== undefined ? item.textBefore : 'Watch on';
-                    const suffix = item.textAfter !== undefined ? item.textAfter : (item.name || item.provider);
                     return (
                       <a
                         key={idx}
@@ -3255,13 +4305,20 @@ export const DetailModal: React.FC<DetailModalProps> = ({
                         target="_blank"
                         rel="noopener noreferrer"
                         style={{ backgroundColor: customBg, color: customText }}
-                        className="inline-flex items-center justify-center gap-1.5 px-3.5 py-2 rounded-lg text-xs font-bold shadow-md cursor-pointer active:scale-95 transition-transform"
+                        className="inline-flex items-center justify-center gap-2 px-5 py-3 rounded-xl text-sm sm:text-[15px] font-bold shadow-md cursor-pointer active:scale-95 transition-transform"
                       >
                         {prefix && <span className="whitespace-nowrap font-bold">{prefix}</span>}
-                        {item.logoUrl && (
-                          <img src={item.logoUrl} alt="" referrerPolicy="no-referrer" className="h-4 w-auto max-w-[68px] object-contain shrink-0" />
-                        )}
-                        {suffix && <span className="whitespace-nowrap font-bold">{suffix}</span>}
+                        {item.logoUrl ? (
+                          <img src={item.logoUrl} alt={item.name || item.provider || ''} referrerPolicy="no-referrer" className="h-5 sm:h-6 w-auto max-w-[96px] object-contain shrink-0" />
+                        ) : item.provider === 'youtube' ? (
+                          <span className="w-3.5 h-3.5 rounded-full bg-red-500 shrink-0" />
+                        ) : item.provider === 'netflix' ? (
+                          <span className="w-3.5 h-3.5 rounded-full bg-red-600 shrink-0" />
+                        ) : item.provider === 'prime' ? (
+                          <span className="w-3.5 h-3.5 rounded-full bg-blue-500 shrink-0" />
+                        ) : item.provider === 'tabii' ? (
+                          <span className="w-3.5 h-3.5 rounded-full bg-emerald-500 shrink-0" />
+                        ) : null}
                       </a>
                     );
                   })}
@@ -3320,19 +4377,21 @@ export const DetailModal: React.FC<DetailModalProps> = ({
                   if (tab.id === 'episodes' && hasEpisodes) {
                     return (
                       <div key="panel-episodes" className={`${slideClass} px-4 py-4 space-y-4`}>
-                        {/* Season selector on left, episode count on right */}
+                        {/* Season selector on left (matte solid rounded box matching reference; no arrow for 1 season), episode count on right */}
                         <div className="flex items-center justify-between">
                           {seasons.length > 1 ? (
                             <button
                               onClick={() => setIsMobileSeasonDropdownOpen(true)}
-                              className="bg-[#242424] hover:bg-[#2c2c2c] border border-white/15 text-white font-semibold text-xs px-3 py-1.5 rounded-md flex items-center gap-2 cursor-pointer transition-colors active:scale-95"
+                              className="bg-[#2a2a2c] hover:bg-[#343437] active:bg-[#3a3a3d] border-0 text-white font-bold text-[14px] tracking-tight leading-none px-3.5 py-2 rounded-[5px] inline-flex items-center gap-2.5 cursor-pointer transition-colors active:scale-95"
                             >
                               <span>Season {selectedSeasonNumber}</span>
-                              <ChevronDown className="w-3.5 h-3.5" />
+                              <svg className="w-2.5 h-2.5 fill-white text-white shrink-0" viewBox="0 0 12 8" aria-hidden="true">
+                                <path d="M1 1.5L6 6.5L11 1.5H1Z" />
+                              </svg>
                             </button>
                           ) : (
-                            <div className="bg-[#242424] border border-white/15 text-white font-semibold text-xs px-3 py-1.5 rounded-md">
-                              <span>Season 1</span>
+                            <div className="bg-[#2a2a2c] border-0 text-white font-bold text-[14px] tracking-tight leading-none px-3.5 py-2 rounded-[5px] inline-flex items-center">
+                              <span>Season {currentSeason.seasonNumber || 1}</span>
                             </div>
                           )}
 
@@ -3358,7 +4417,7 @@ export const DetailModal: React.FC<DetailModalProps> = ({
                                   {ep.episodeNumber}
                                 </span>
 
-                                <div className="w-[141px] sm:w-[158px] aspect-video rounded-md overflow-hidden relative shrink-0 bg-black shadow-md">
+                                <div className="w-[162px] sm:w-[182px] aspect-video rounded-md overflow-hidden relative shrink-0 bg-black shadow-md">
                                   <MediaImage
                                     src={ep.thumbnailUrl}
                                     fallbackTitle={ep.title || `Episode ${ep.episodeNumber}`}
@@ -3487,7 +4546,7 @@ export const DetailModal: React.FC<DetailModalProps> = ({
             transform: infoPageDragY > 0 ? `translateY(${infoPageDragY}px)` : undefined,
             transition: isInfoPageDragging ? 'none' : 'transform 0.25s cubic-bezier(0.16, 1, 0.3, 1)'
           }}
-          className="bg-[#181818] border-t border-white/15 rounded-t-2xl px-5 pt-1.5 h-[75vh] max-h-[75vh] overflow-y-auto space-y-3.5 shadow-2xl animate-in slide-in-from-bottom duration-300 pb-14 custom-scrollbar relative"
+          className="bg-[#181818] border-t border-white/15 rounded-t-2xl px-5 pt-1.5 h-[75vh] max-h-[75vh] overflow-y-auto space-y-3.5 shadow-2xl animate-in slide-in-from-bottom duration-300 pb-14 no-scrollbar relative"
           onClick={(e) => e.stopPropagation()}
         >
           {/* Swiping bar does NOT stick (moves naturally with content when user scrolls down) */}
@@ -3529,16 +4588,15 @@ export const DetailModal: React.FC<DetailModalProps> = ({
             <div className="text-xs text-zinc-400">{reviewVotesText}</div>
           </div>
 
-          {/* Where to Watch inside Info sheet ABOVE Cast row for series with episode section OR movies */}
-          {hasWhereToWatch && (hasEpisodes || show.type === 'movie') && show.whereToWatch && (
-            <div className="space-y-2 pt-1 border-t border-white/10">
+          {/* Where to Watch inside Info sheet ABOVE Cast row for available episodic series or available movies */}
+          {hasWhereToWatch && show.isAvailable !== false && (hasEpisodes || show.type === 'movie') && show.whereToWatch && (
+            <div className="space-y-2.5 pt-1 border-t border-white/10">
               <p className="text-xs text-zinc-400 font-semibold uppercase tracking-wider">Where to Watch</p>
-              <div className="flex flex-wrap items-center gap-2">
+              <div className="flex flex-wrap items-center gap-2.5">
                 {show.whereToWatch.map((item, idx) => {
                   const customBg = item.bgColor || 'rgba(255, 255, 255, 0.12)';
                   const customText = item.textColor || '#ffffff';
                   const prefix = item.textBefore !== undefined ? item.textBefore : 'Watch on';
-                  const suffix = item.textAfter !== undefined ? item.textAfter : (item.name || item.provider);
                   return (
                     <a
                       key={idx}
@@ -3546,13 +4604,20 @@ export const DetailModal: React.FC<DetailModalProps> = ({
                       target="_blank"
                       rel="noopener noreferrer"
                       style={{ backgroundColor: customBg, color: customText }}
-                      className="inline-flex items-center justify-center gap-1.5 px-3.5 py-2 rounded-lg text-xs font-bold shadow-md cursor-pointer active:scale-95 transition-transform"
+                      className="inline-flex items-center justify-center gap-2 px-5 py-3 rounded-xl text-sm sm:text-[15px] font-bold shadow-md cursor-pointer active:scale-95 transition-transform"
                     >
                       {prefix && <span className="whitespace-nowrap font-bold">{prefix}</span>}
-                      {item.logoUrl && (
-                        <img src={item.logoUrl} alt="" referrerPolicy="no-referrer" className="h-4 w-auto max-w-[68px] object-contain shrink-0" />
-                      )}
-                      {suffix && <span className="whitespace-nowrap font-bold">{suffix}</span>}
+                      {item.logoUrl ? (
+                        <img src={item.logoUrl} alt={item.name || item.provider || ''} referrerPolicy="no-referrer" className="h-5 sm:h-6 w-auto max-w-[96px] object-contain shrink-0" />
+                      ) : item.provider === 'youtube' ? (
+                        <span className="w-3.5 h-3.5 rounded-full bg-red-500 shrink-0" />
+                      ) : item.provider === 'netflix' ? (
+                        <span className="w-3.5 h-3.5 rounded-full bg-red-600 shrink-0" />
+                      ) : item.provider === 'prime' ? (
+                        <span className="w-3.5 h-3.5 rounded-full bg-blue-500 shrink-0" />
+                      ) : item.provider === 'tabii' ? (
+                        <span className="w-3.5 h-3.5 rounded-full bg-emerald-500 shrink-0" />
+                      ) : null}
                     </a>
                   );
                 })}
@@ -3589,63 +4654,42 @@ export const DetailModal: React.FC<DetailModalProps> = ({
             </div>
           )}
 
-          {/* Categories */}
+          {/* Categories (Clean editorial text style matching reference, no button pills) */}
           {show.categories && show.categories.length > 0 && (
-            <div className="space-y-2 pt-2 border-t border-white/10">
-              <p className="text-xs text-zinc-400 font-semibold uppercase tracking-wider">Categories</p>
-              <div className="flex flex-wrap gap-2">
-                {show.categories.map((cat, idx) => (
-                  <span
-                    key={idx}
-                    className="text-xs font-semibold px-2.5 py-1 rounded-md bg-white/10 text-white border border-white/10"
-                  >
-                    {cat}
-                  </span>
-                ))}
-              </div>
+            <div className="space-y-1 pt-2 border-t border-white/10">
+              <p className="text-[15px] text-white font-bold tracking-tight">Categories</p>
+              <p className="text-[14px] text-zinc-400 leading-relaxed font-normal">
+                {show.categories.join(', ')}
+              </p>
             </div>
           )}
 
-          {/* All Genres */}
+          {/* Genres (Clean editorial text style matching reference, no button pills) */}
           {show.genres && show.genres.length > 0 && (
-            <div className="space-y-2">
-              <p className="text-xs text-zinc-400 font-semibold uppercase tracking-wider">Genres</p>
-              <div className="flex flex-wrap gap-2">
-                {show.genres.map((g, idx) => (
-                  <span
-                    key={idx}
-                    className="text-xs font-semibold px-2.5 py-1 rounded-md bg-white/10 text-white border border-white/10"
-                  >
-                    {g}
-                  </span>
-                ))}
-              </div>
+            <div className="space-y-1">
+              <p className="text-[15px] text-white font-bold tracking-tight">Genres</p>
+              <p className="text-[14px] text-zinc-400 leading-relaxed font-normal">
+                {show.genres.join(', ')}
+              </p>
             </div>
           )}
 
-          {/* In This Series / This Series Is */}
+          {/* This Series Is / This Movie Is (Clean editorial text style, no button pills) */}
           {show.thisSeriesIs && show.thisSeriesIs.length > 0 && (
-            <div className="space-y-2">
-              <p className="text-xs text-zinc-400 font-semibold uppercase tracking-wider">
+            <div className="space-y-1">
+              <p className="text-[15px] text-white font-bold tracking-tight">
                 {show.type === 'movie' ? 'This Movie Is' : 'This Series Is'}
               </p>
-              <div className="flex flex-wrap gap-2">
-                {show.thisSeriesIs.map((trait, idx) => (
-                  <span
-                    key={idx}
-                    className="text-xs font-semibold px-2.5 py-1 rounded-md bg-red-600/20 text-red-300 border border-red-500/30"
-                  >
-                    {trait}
-                  </span>
-                ))}
-              </div>
+              <p className="text-[14px] text-zinc-400 leading-relaxed font-normal">
+                {show.thisSeriesIs.join(', ')}
+              </p>
             </div>
           )}
 
-          {/* Synopsis */}
-          <div className="space-y-2 pt-1 border-t border-white/10">
-            <p className="text-xs text-zinc-400 font-semibold uppercase tracking-wider">Synopsis</p>
-            <p className="text-xs text-zinc-300 leading-relaxed">
+          {/* About (replaces Synopsis heading) */}
+          <div className="space-y-1 pt-2 border-t border-white/10">
+            <p className="text-[15px] text-white font-bold tracking-tight">About</p>
+            <p className="text-[14px] text-zinc-400 leading-relaxed font-normal">
               {show.synopsis || show.description || show.shortDescription}
             </p>
           </div>
@@ -3691,7 +4735,7 @@ export const DetailModal: React.FC<DetailModalProps> = ({
           </div>
 
           {/* Season List */}
-          <div className="divide-y divide-white/[0.08] overflow-y-auto custom-scrollbar -mx-2 px-2">
+          <div className="divide-y divide-white/[0.08] overflow-y-auto no-scrollbar -mx-2 px-2">
             {seasons.map((s) => {
               const isSelected = s.seasonNumber === selectedSeasonNumber;
               return (
@@ -3730,24 +4774,60 @@ export const DetailModal: React.FC<DetailModalProps> = ({
       platformName={adminSettings?.platformName}
     />
 
-    {/* Mobile Normal Feed Flying Poster Overlay (Opening & Direct-to-Card Collapse) */}
+    {/* Origin-Card Flying Poster Overlay (Mobile & Desktop Opening & Direct-to-Card Collapse) */}
     {flyingPosterState && (
       <div
-        className="fixed z-[95] overflow-hidden shadow-2xl pointer-events-none bg-black"
-        style={{
-          left: `${flyingPosterState.left}px`,
-          top: `${flyingPosterState.top}px`,
-          width: `${flyingPosterState.width}px`,
-          height: `${flyingPosterState.height}px`,
-          opacity: flyingPosterState.opacity,
-          borderRadius: flyingPosterState.borderRadius,
-          transition: `left ${flyingPosterState.transitionMs}ms cubic-bezier(0.22, 1, 0.36, 1), top ${flyingPosterState.transitionMs}ms cubic-bezier(0.22, 1, 0.36, 1), width ${flyingPosterState.transitionMs}ms cubic-bezier(0.22, 1, 0.36, 1), height ${flyingPosterState.transitionMs}ms cubic-bezier(0.22, 1, 0.36, 1), border-radius ${flyingPosterState.transitionMs}ms ease, opacity ${flyingPosterState.transitionMs}ms ease`
-        }}
+        className={`fixed z-[95] overflow-hidden pointer-events-none bg-[#181818] ${
+          flyingPosterState.gpuTransform ? '' : 'shadow-2xl'
+        }`}
+        style={
+          flyingPosterState.gpuTransform
+            ? {
+                left: `${flyingPosterState.left}px`,
+                top: `${flyingPosterState.top}px`,
+                width: `${flyingPosterState.width}px`,
+                height: `${flyingPosterState.height}px`,
+                opacity: flyingPosterState.opacity,
+                transformOrigin: '0 0',
+                transform: flyingPosterState.gpuTransform.transform,
+                clipPath: flyingPosterState.gpuTransform.clipPath,
+                WebkitClipPath: flyingPosterState.gpuTransform.clipPath,
+                willChange: 'transform, clip-path, opacity',
+                transition:
+                  flyingPosterState.transitionMs > 0
+                    ? `transform ${flyingPosterState.transitionMs}ms cubic-bezier(0.22, 1, 0.36, 1), clip-path ${flyingPosterState.transitionMs}ms cubic-bezier(0.22, 1, 0.36, 1), -webkit-clip-path ${flyingPosterState.transitionMs}ms cubic-bezier(0.22, 1, 0.36, 1), opacity ${flyingPosterState.transitionMs}ms ease`
+                    : 'none'
+              }
+            : {
+                left: `${flyingPosterState.left}px`,
+                top: `${flyingPosterState.top}px`,
+                width: `${flyingPosterState.width}px`,
+                height: `${flyingPosterState.height}px`,
+                opacity: flyingPosterState.opacity,
+                borderRadius: flyingPosterState.borderRadius,
+                transition:
+                  flyingPosterState.transitionMs > 0
+                    ? `left ${flyingPosterState.transitionMs}ms cubic-bezier(0.22, 1, 0.36, 1), top ${flyingPosterState.transitionMs}ms cubic-bezier(0.22, 1, 0.36, 1), width ${flyingPosterState.transitionMs}ms cubic-bezier(0.22, 1, 0.36, 1), height ${flyingPosterState.transitionMs}ms cubic-bezier(0.22, 1, 0.36, 1), border-radius ${flyingPosterState.transitionMs}ms ease, opacity ${flyingPosterState.transitionMs}ms ease`
+                    : 'none'
+              }
+        }
       >
+        {flyingPosterState.fallbackBaseUrl &&
+          flyingPosterState.fallbackBaseUrl !== flyingPosterState.cardPosterUrl && (
+            <img
+              src={flyingPosterState.fallbackBaseUrl}
+              alt=""
+              aria-hidden="true"
+              decoding="sync"
+              referrerPolicy="no-referrer"
+              className="absolute inset-0 w-full h-full object-cover"
+            />
+          )}
         {flyingPosterState.cardPosterUrl && (
           <img
             src={flyingPosterState.cardPosterUrl}
             alt={show.title}
+            decoding="sync"
             referrerPolicy="no-referrer"
             className="absolute inset-0 w-full h-full object-cover"
           />
@@ -3764,12 +4844,15 @@ export const DetailModal: React.FC<DetailModalProps> = ({
             className="absolute inset-0 w-full h-full object-cover"
           />
         )}
-        {isMobileOpeningHidingContent && (
+        {/* Matching bottom glare for seamless handoff (omitted when collapsing back to a card) */}
+        {flyingPosterState.glareMode !== 'none' && (
           <div
-            className="absolute inset-x-0 bottom-0 h-24 pointer-events-none"
+            className="absolute inset-0 pointer-events-none"
             style={{
               background:
-                'linear-gradient(to top, #000000 0%, rgba(0,0,0,0.65) 18%, rgba(0,0,0,0.3) 50%, transparent 100%)'
+                flyingPosterState.glareMode === 'desktop'
+                  ? 'linear-gradient(to top, #181818 0%, rgba(24,24,24,0.68) 12%, rgba(24,24,24,0.22) 28%, transparent 48%)'
+                  : 'linear-gradient(to top, #000000 0%, rgba(0,0,0,0.72) 6%, rgba(0,0,0,0.44) 16%, rgba(0,0,0,0.20) 28%, rgba(0,0,0,0.06) 40%, transparent 52%)'
             }}
           />
         )}

@@ -1,44 +1,76 @@
 /**
- * Tracks playback time for the most recently hovered feed card preview so that
- * unhovering and re-hovering the SAME card resumes where it left off —
- * UNLESS any other preview on the page (another feed card, hero recommendation,
- * single special feed, or More Info preview) plays in between, or the preview finishes.
+ * Tracks playback time for:
+ * 1. The most recently hovered feed card preview (unhover + re-hover same card resumes).
+ * 2. The most recently active More Info preview (DetailModal desktop/mobile & ShareTitleDesktopPage).
+ *    Closing More Info and returning to the same show (without playing any other preview in between),
+ *    or watching an episode/movie and returning to More Info, resumes from where it left off.
+ *    Playing ANY other preview on the page clears the saved position for previous previews.
  */
 
-interface SavedCardPreview {
-  cardKey: string;
+interface SavedPreview {
+  key: string;
   timeSec: number;
 }
 
-let savedCardPreview: SavedCardPreview | null = null;
+let savedCardPreview: SavedPreview | null = null;
+let savedMoreInfoPreview: SavedPreview | null = null;
+
+/** Build canonical key for a show's More Info preview across normal & full-size layouts. */
+export const getMoreInfoPreviewKey = (showId: string): string => `more-info::${showId}`;
 
 /** Record playback timestamp for a hovered card's preview video. */
 export const recordCardPreviewTime = (cardKey: string, timeSec: number): void => {
   if (!cardKey || !Number.isFinite(timeSec) || timeSec <= 0.25) return;
-  savedCardPreview = { cardKey, timeSec };
+  savedCardPreview = { key: cardKey, timeSec };
+};
+
+/** Record playback timestamp for a More Info page preview video. */
+export const recordMoreInfoPreviewTime = (showId: string, timeSec: number): void => {
+  if (!showId || !Number.isFinite(timeSec) || timeSec <= 0.25) return;
+  savedMoreInfoPreview = { key: getMoreInfoPreviewKey(showId), timeSec };
 };
 
 /**
  * Notify that ANY preview video on the page has started playing.
- * If a different preview started, clear the saved card timestamp so the old card restarts from 0.
+ * If a different preview started, clear saved timestamps for other previews so they restart fresh.
  */
 export const notifyPreviewStarted = (sourceKey: string): void => {
-  if (savedCardPreview && savedCardPreview.cardKey !== sourceKey) {
+  if (savedCardPreview && savedCardPreview.key !== sourceKey) {
     savedCardPreview = null;
+  }
+  if (savedMoreInfoPreview && savedMoreInfoPreview.key !== sourceKey) {
+    savedMoreInfoPreview = null;
   }
 };
 
 /** Clear saved timestamp for a card (e.g., when its preview reaches the end). */
 export const clearCardPreviewTime = (cardKey: string): void => {
-  if (savedCardPreview && savedCardPreview.cardKey === cardKey) {
+  if (savedCardPreview && savedCardPreview.key === cardKey) {
     savedCardPreview = null;
+  }
+};
+
+/** Clear saved timestamp for a More Info preview (e.g., when its preview reaches the end). */
+export const clearMoreInfoPreviewTime = (showId: string): void => {
+  const key = getMoreInfoPreviewKey(showId);
+  if (savedMoreInfoPreview && savedMoreInfoPreview.key === key) {
+    savedMoreInfoPreview = null;
   }
 };
 
 /** Get the resumable timestamp (in seconds) for a card, or 0 if it should start fresh. */
 export const getResumableCardPreviewTime = (cardKey: string): number => {
-  if (savedCardPreview && savedCardPreview.cardKey === cardKey && savedCardPreview.timeSec > 0.25) {
+  if (savedCardPreview && savedCardPreview.key === cardKey && savedCardPreview.timeSec > 0.25) {
     return savedCardPreview.timeSec;
+  }
+  return 0;
+};
+
+/** Get the resumable timestamp (in seconds) for a More Info preview, or 0 if it should start fresh. */
+export const getResumableMoreInfoPreviewTime = (showId: string): number => {
+  const key = getMoreInfoPreviewKey(showId);
+  if (savedMoreInfoPreview && savedMoreInfoPreview.key === key && savedMoreInfoPreview.timeSec > 0.25) {
+    return savedMoreInfoPreview.timeSec;
   }
   return 0;
 };

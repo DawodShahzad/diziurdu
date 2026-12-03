@@ -52,10 +52,10 @@ export const SignupTileBanner: React.FC<SignupTileBannerProps> = ({
       }`}
     >
       <div
-        className={`relative w-full min-h-[210px] sm:min-h-[245px] md:min-h-[275px] overflow-hidden flex items-center ${
+        className={`relative w-full min-h-[210px] sm:min-h-[245px] md:min-h-[275px] overflow-hidden flex items-center backdrop-blur-xl ${
           isFullBleed
-            ? 'rounded-none border-0 shadow-none bg-black'
-            : 'rounded-2xl md:rounded-[22px] border border-white/10 shadow-[0_20px_50px_rgba(0,0,0,0.65)] bg-[#18181b]'
+            ? 'rounded-none border-0 shadow-none bg-white/[0.04]'
+            : 'rounded-2xl md:rounded-[22px] border border-white/12 shadow-[0_20px_50px_rgba(0,0,0,0.45)] bg-white/[0.06]'
         }`}
       >
         {/* Background Artwork: Either Admin Custom Banner Image or Automatic Catalog Collage (no hover zoom) */}
@@ -90,36 +90,24 @@ export const SignupTileBanner: React.FC<SignupTileBannerProps> = ({
           </div>
         ) : null}
 
-        {/* Top & Bottom subtle merging glare when image is selected (not too tall) */}
-        {imageUrl && imageUrl.trim() && (
-          <>
-            <div
-              className="absolute inset-x-0 top-0 h-10 sm:h-14 pointer-events-none z-[1]"
-              style={{
-                background: 'linear-gradient(to bottom, rgba(0,0,0,0.72) 0%, rgba(0,0,0,0.28) 55%, transparent 100%)'
-              }}
-            />
-            <div
-              className="absolute inset-x-0 bottom-0 h-10 sm:h-14 pointer-events-none z-[1]"
-              style={{
-                background: 'linear-gradient(to top, rgba(0,0,0,0.78) 0%, rgba(0,0,0,0.32) 55%, transparent 100%)'
-              }}
-            />
-          </>
-        )}
+        {/* Left-side progressive frosted blur for crisp promotional copy contrast */}
+        <div
+          className="absolute inset-0 pointer-events-none z-[1] backdrop-blur-md"
+          style={{
+            maskImage: 'linear-gradient(to right, black 0%, rgba(0,0,0,0.85) 30%, rgba(0,0,0,0.32) 48%, transparent 66%)',
+            WebkitMaskImage: 'linear-gradient(to right, black 0%, rgba(0,0,0,0.85) 30%, rgba(0,0,0,0.32) 48%, transparent 66%)'
+          }}
+        />
 
-        {/* Left Dark Readability Scrim & Warm Ambient Highlight matching Apple TV tile */}
+        {/* Same very light, clean bottom-left readability glare as Desktop Hero Recommendation */}
         <div
           className="absolute inset-0 pointer-events-none z-[2]"
           style={{
-            background: imageUrl?.trim()
-              ? 'linear-gradient(to right, rgba(16,16,19,0.96) 0%, rgba(16,16,19,0.85) 36%, rgba(16,16,19,0.3) 68%, transparent 100%)'
-              : 'linear-gradient(to right, #18181b 0%, rgba(24,24,27,0.94) 34%, rgba(24,24,27,0.45) 56%, transparent 78%)'
+            backgroundImage: [
+              'linear-gradient(24deg, rgba(0,0,0,0.34) 0%, rgba(0,0,0,0.12) 28%, rgba(0,0,0,0) 54%)',
+              'linear-gradient(to top, rgba(0,0,0,0.28) 0%, rgba(0,0,0,0.08) 18%, rgba(0,0,0,0) 36%)'
+            ].join(', ')
           }}
-        />
-        <div
-          className="absolute -left-16 top-1/2 -translate-y-1/2 w-72 h-72 rounded-full blur-[90px] opacity-25 pointer-events-none z-[2]"
-          style={{ background: 'radial-gradient(circle, #ef4444 0%, #b45309 55%, transparent 80%)' }}
         />
 
         {/* Foreground Copy & Rounded White CTA Button (only button is clickable) */}

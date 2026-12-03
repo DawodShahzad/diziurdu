@@ -81,6 +81,129 @@ function directDiskSavePlugin(): Plugin {
   };
 }
 
+function escapeHtmlAttr(value: string): string {
+  return String(value || '')
+    .replace(/&/g, '&amp;')
+    .replace(/"/g, '&quot;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;');
+}
+
+function getShowCanonicalSlug(show: any): string {
+  if (show?.slug && typeof show.slug === 'string' && show.slug.trim()) {
+    return show.slug.trim().toLowerCase();
+  }
+  if (show?.title && typeof show.title === 'string' && show.title.trim()) {
+    const derived = show.title
+      .toLowerCase()
+      .replace(/[^a-z0-9]+/g, '-')
+      .replace(/(^-|-$)/g, '');
+    if (derived) return derived;
+  }
+  return String(show?.id || '').toLowerCase();
+}
+
+function injectShowSocialMeta(
+  html: string,
+  show: any,
+  siteName: string,
+  slug: string,
+  originUrl?: string,
+  routePrefix: 'watch' | 'share' = 'watch'
+): string {
+  const title = show.shareTitle?.trim() || `${show.title} - ${siteName}`;
+
+  // Pick best preview image (custom link preview image -> backdrop -> landscape -> vertical)
+  let rawImage =
+    show.shareLinkPreviewImageUrl?.trim() ||
+    show.backdropUrl?.trim() ||
+    show.posterLandscapeUrl?.trim() ||
+    show.posterVerticalUrl?.trim() ||
+    '/favicon/android-chrome-512x512.png';
+  if (rawImage.startsWith('/') && originUrl) {
+    rawImage = `${originUrl.replace(/\/$/, '')}${rawImage}`;
+  }
+
+  const maturity = show.maturityRating || '16+';
+  const year = String(show.releaseYear || '2025').split('-')[0].trim();
+  const totalEpisodes = Array.isArray(show.seasons)
+    ? show.seasons.reduce((acc: number, s: any) => acc + (Array.isArray(s?.episodes) ? s.episodes.length : 0), 0)
+    : 0;
+  const durationOrSeasons =
+    show.type === 'series'
+      ? show.durationOrSeasons ||
+        (show.seasons && show.seasons.length > 1
+          ? `${show.seasons.length} Seasons`
+          : totalEpisodes > 0
+          ? `${totalEpisodes} Episode${totalEpisodes > 1 ? 's' : ''}`
+          : '1 Season')
+      : show.durationOrSeasons || 'Movie';
+  const rawAbout = String(show.shortDescription || show.synopsis || show.description || '')
+    .replace(/\s+/g, ' ')
+    .trim();
+  const aboutTwoLines = rawAbout.length > 145 ? `${rawAbout.slice(0, 142).trimEnd()}...` : rawAbout;
+  const metaLine = [year, durationOrSeasons, maturity].filter(Boolean).join(' • ');
+  const desc =
+    show.shareDescription?.trim() ||
+    (aboutTwoLines ? `${metaLine} — ${aboutTwoLines}` : metaLine);
+
+  const safeTitle = escapeHtmlAttr(title);
+  const safeDesc = escapeHtmlAttr(desc);
+  const safeSiteName = escapeHtmlAttr(siteName);
+  const safeImage = escapeHtmlAttr(rawImage);
+  const shareUrl = originUrl ? `${originUrl.replace(/\/$/, '')}/${routePrefix}/${slug}` : `/${routePrefix}/${slug}`;
+  const safeShareUrl = escapeHtmlAttr(shareUrl);
+
+  let out = html;
+  out = out.replace(/<title>.*?<\/title>/i, `<title>${safeTitle}</title>`);
+  out = out.replace(
+    /<meta\s+name=["']description["'].*?>/i,
+    `<meta name="description" content="${safeDesc}" />`
+  );
+  out = out.replace(
+    /<link\s+rel=["']canonical["'].*?>/i,
+    `<link rel="canonical" href="${safeShareUrl}" />`
+  );
+  out = out.replace(
+    /<meta\s+property=["']og:type["'].*?>/i,
+    `<meta property="og:type" content="${show.type === 'movie' ? 'video.movie' : 'video.tv_show'}" />`
+  );
+  out = out.replace(
+    /<meta\s+property=["']og:title["'].*?>/i,
+    `<meta property="og:title" content="${safeTitle}" />`
+  );
+  out = out.replace(
+    /<meta\s+property=["']og:description["'].*?>/i,
+    `<meta property="og:description" content="${safeDesc}" />`
+  );
+  out = out.replace(
+    /<meta\s+property=["']og:image["'].*?>/i,
+    `<meta property="og:image" content="${safeImage}" />\n    <meta property="og:image:secure_url" content="${safeImage}" />\n    <meta property="og:image:width" content="1280" />\n    <meta property="og:image:height" content="720" />`
+  );
+  out = out.replace(
+    /<meta\s+property=["']og:url["'].*?>/i,
+    `<meta property="og:url" content="${safeShareUrl}" />`
+  );
+  out = out.replace(
+    /<meta\s+property=["']og:site_name["'].*?>/i,
+    `<meta property="og:site_name" content="${safeSiteName}" />`
+  );
+  out = out.replace(
+    /<meta\s+name=["']twitter:title["'].*?>/i,
+    `<meta name="twitter:title" content="${safeTitle}" />`
+  );
+  out = out.replace(
+    /<meta\s+name=["']twitter:description["'].*?>/i,
+    `<meta name="twitter:description" content="${safeDesc}" />`
+  );
+  out = out.replace(
+    /<meta\s+name=["']twitter:image["'].*?>/i,
+    `<meta name="twitter:image" content="${safeImage}" />`
+  );
+
+  return out;
+}
+
 function socialShareCrawlerPlugin(): Plugin {
   return {
     name: 'social-share-crawler-plugin',
@@ -88,18 +211,31 @@ function socialShareCrawlerPlugin(): Plugin {
       try {
         const urlStr = ctx.originalUrl || (ctx as any).url || '';
         let slug = '';
+        let routePrefix: 'watch' | 'share' = 'watch';
         if (urlStr.includes('/share/')) {
           const match = urlStr.match(/\/share\/([a-zA-Z0-9_-]+)/);
-          if (match) slug = match[1];
+          if (match) {
+            slug = match[1];
+            routePrefix = 'share';
+          }
         } else if (urlStr.includes('share=')) {
           const match = urlStr.match(/[?&]share=([a-zA-Z0-9_-]+)/);
-          if (match) slug = match[1];
+          if (match) {
+            slug = match[1];
+            routePrefix = 'share';
+          }
         } else if (urlStr.includes('/watch/')) {
           const match = urlStr.match(/\/watch\/([a-zA-Z0-9_-]+)/);
-          if (match) slug = match[1];
+          if (match) {
+            slug = match[1];
+            routePrefix = 'watch';
+          }
         } else if (urlStr.includes('watch=')) {
           const match = urlStr.match(/[?&]watch=([a-zA-Z0-9_-]+)/);
-          if (match) slug = match[1];
+          if (match) {
+            slug = match[1];
+            routePrefix = 'watch';
+          }
         }
 
         if (slug) {
@@ -118,40 +254,63 @@ function socialShareCrawlerPlugin(): Plugin {
               const req = (ctx as any)?.req;
               const currentHost = (req?.headers?.host as string) || 'localhost:3000';
               const protocol = req?.headers?.['x-forwarded-proto'] || (req?.socket?.encrypted ? 'https' : 'http');
-              const siteName = (data.adminSettings && data.adminSettings.platformName) ? data.adminSettings.platformName : currentHost;
-              const title = `${show.title} - ${siteName}`;
-              
-              // Guarantee absolute URL for social crawlers (WhatsApp, Facebook, Twitter, Discord)
-              let rawBackdrop = show.backdropUrl || show.posterLandscapeUrl || show.posterVerticalUrl || 'https://images.unsplash.com/photo-1578632767115-351597cf2477?auto=format&fit=crop&w=1280&q=80';
-              if (rawBackdrop.startsWith('/')) {
-                rawBackdrop = `${protocol}://${currentHost}${rawBackdrop}`;
-              }
-              const backdrop = rawBackdrop;
-
-              const maturity = show.maturityRating || '16+';
-              const genreList = Array.isArray(show.genres) && show.genres.length > 0 ? show.genres.join(', ') : 'Drama';
-              const year = show.releaseYear || '2025';
-              const durationOrSeasons = show.type === 'series'
-                ? (show.durationOrSeasons || (show.seasons && show.seasons.length > 0 ? `${show.seasons.length} Season${show.seasons.length > 1 ? 's' : ''}` : '1 Season'))
-                : (show.durationOrSeasons || 'Feature Film');
-              const details = show.synopsis || show.description || show.shortDescription || '';
-              const desc = `${maturity} • ${genreList} • ${year} • ${durationOrSeasons}${details ? ` • ${details}` : ''}`;
-              const shareUrl = `${protocol}://${currentHost}/watch/${slug}`;
-
-              html = html.replace(/<title>.*?<\/title>/i, `<title>${title}</title>`);
-              html = html.replace(/<meta\s+property=["']og:title["'].*?>/i, `<meta property="og:title" content="${title.replace(/"/g, '&quot;')}" />`);
-              html = html.replace(/<meta\s+property=["']og:description["'].*?>/i, `<meta property="og:description" content="${desc.replace(/"/g, '&quot;')}" />`);
-              html = html.replace(/<meta\s+property=["']og:image["'].*?>/i, `<meta property="og:image" content="${backdrop}" />\n    <meta property="og:image:secure_url" content="${backdrop}" />\n    <meta property="og:image:width" content="1280" />\n    <meta property="og:image:height" content="720" />`);
-              html = html.replace(/<meta\s+property=["']og:url["'].*?>/i, `<meta property="og:url" content="${shareUrl}" />`);
-              html = html.replace(/<meta\s+property=["']og:site_name["'].*?>/i, `<meta property="og:site_name" content="${siteName.replace(/"/g, '&quot;')}" />`);
-              html = html.replace(/<meta\s+name=["']twitter:title["'].*?>/i, `<meta name="twitter:title" content="${title.replace(/"/g, '&quot;')}" />`);
-              html = html.replace(/<meta\s+name=["']twitter:description["'].*?>/i, `<meta name="twitter:description" content="${desc.replace(/"/g, '&quot;')}" />`);
-              html = html.replace(/<meta\s+name=["']twitter:image["'].*?>/i, `<meta name="twitter:image" content="${backdrop}" />`);
+              const siteName = (data.adminSettings && data.adminSettings.platformName) ? data.adminSettings.platformName : 'Dizi Urdu';
+              return injectShowSocialMeta(html, show, siteName, slug, `${protocol}://${currentHost}`, routePrefix);
             }
           }
         }
       } catch {}
       return html;
+    },
+    closeBundle() {
+      // Pre-render static OpenGraph/WhatsApp crawler HTML files into dist/watch/<slug>/index.html & dist/share/<slug>/index.html
+      // so static hosts (Cloudflare Workers/Pages, Vercel, Netlify, etc.) serve show-specific title, metadata, 2-line about, and og:image
+      try {
+        const distDir = path.resolve(__dirname, 'dist');
+        const baseIndexPath = path.join(distDir, 'index.html');
+        const fullBackupFilePath = getDatabaseFilePath();
+        if (!fs.existsSync(baseIndexPath) || !fs.existsSync(fullBackupFilePath)) return;
+
+        const baseHtml = fs.readFileSync(baseIndexPath, 'utf-8');
+        const data = JSON.parse(fs.readFileSync(fullBackupFilePath, 'utf-8'));
+        const shows = Array.isArray(data.shows) ? data.shows : [];
+        const siteName =
+          data.adminSettings && data.adminSettings.platformName
+            ? data.adminSettings.platformName
+            : 'Dizi Urdu';
+
+        const siteOrigin =
+          (process.env.VITE_SITE_URL || process.env.SITE_URL || '').trim() || 'https://diziurdu.com';
+
+        for (const show of shows) {
+          if (!show || !show.title) continue;
+          const slugs = new Set<string>();
+          const canonical = getShowCanonicalSlug(show);
+          if (canonical) slugs.add(canonical);
+          if (show.id && typeof show.id === 'string') {
+            slugs.add(show.id.trim().toLowerCase());
+          }
+
+          for (const slug of slugs) {
+            if (!/^[a-z0-9_-]+$/i.test(slug)) continue;
+            for (const routePrefix of ['watch', 'share'] as const) {
+              const targetDir = path.join(distDir, routePrefix, slug);
+              fs.mkdirSync(targetDir, { recursive: true });
+              const renderedHtml = injectShowSocialMeta(
+                baseHtml,
+                show,
+                siteName,
+                slug,
+                siteOrigin,
+                routePrefix
+              );
+              fs.writeFileSync(path.join(targetDir, 'index.html'), renderedHtml, 'utf-8');
+            }
+          }
+        }
+      } catch (err) {
+        console.warn('[social-share-crawler-plugin] Failed to emit static OG pages:', err);
+      }
     }
   };
 }
@@ -180,8 +339,8 @@ export default defineConfig(() => {
           start_url: '/',
           scope: '/',
           display: 'standalone',
-          theme_color: '#09090b',
-          background_color: '#09090b',
+          theme_color: '#000000',
+          background_color: '#000000',
           categories: ['entertainment', 'video'],
           icons: [
             {
@@ -235,6 +394,7 @@ export default defineConfig(() => {
         workbox: {
           maximumFileSizeToCacheInBytes: 25 * 1024 * 1024,
           globPatterns: ['**/*.{js,css,html,ico,png,svg,woff2}'],
+          globIgnores: ['watch/**', 'share/**'],
           navigateFallback: '/index.html',
           navigateFallbackDenylist: [/^\/api\//],
           runtimeCaching: [

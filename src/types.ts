@@ -27,7 +27,21 @@ export interface Episode {
   releaseDate?: string;
   startTime?: string; // in seconds e.g. "30" or "0:30"
   endTime?: string; // in seconds e.g. "120" or "2:00"
+  skipLabel?: string; // optional button text e.g. "Skip Intro" or "Skip Recap"
+  skipStartTime?: string; // time when skip button appears e.g. "0:05" or "5"
+  skipEndTime?: string; // time until skip button hides e.g. "1:20" or "80"
+  skipToTime?: string; // time user drops to when clicking skip e.g. "1:30" or "90"
+  nextEpisodeAppearTime?: string; // time when Next Episode button appears e.g. "42:30"
   playerBgImageUrl?: string; // custom backdrop for embed player page
+  subtitles?: SubtitleTrackItem[]; // optional external .vtt subtitle tracks
+}
+
+export interface SubtitleTrackItem {
+  id?: string;
+  label: string;
+  src: string;
+  srclang?: string;
+  default?: boolean;
 }
 
 export interface Season {
@@ -102,6 +116,7 @@ export interface Show {
   slug?: string;
   announcementPill?: string; // 5-7 words pill displayed over recommendation banner
   is_recommended?: boolean; // recommendation eligibility for hero and featured strips
+  isAvailable?: boolean; // availability on platform (default true; when false, Play text becomes Trailer and excluded from Hero recommendations)
   isSpecialSingleFeedEligible?: boolean; // special single feed banner eligibility on desktop homepage
   categories?: string[]; // category tags
   supportingTitles?: string[]; // Multiple supporting/alternative titles used to search for this show/movie
@@ -130,6 +145,7 @@ export interface Show {
   trailerUrl: string; // Main trailer / extended clip (.mp4, .webm, or .m3u8)
   hoverPreviewUrl?: string; // Legacy / general hover preview (.mp4, .webm, or .m3u8)
   popoutPreviewUrl?: string; // Dedicated popout view preview link (.mp4, .webm, or .m3u8)
+  firstEpisodeTrailerUrl?: string; // Dedicated 1st episode trailer preview link for Start from 1st Episode popout cards
   detailPreviewUrl?: string; // Dedicated more info modal preview link (.mp4, .webm, or .m3u8)
   trailersAndMore?: TrailerItem[]; // Dynamic additional trailers / clips array
 
@@ -164,6 +180,12 @@ export interface Show {
   desktopSpecialSingleFeedAmbiance?: string; // Single special feed ambiance
   fullSizeMoreInfoFixedWidthPoster?: boolean; // Full Size More Info Page: constrain poster to right 58% with left glare matching Single Special Feed
   fullSizeMoreInfoFixedWidthVideo?: boolean; // Full Size More Info Page: constrain video preview to right 58% with left glare matching Single Special Feed
+
+  // Granular TV Layout Images & Individual Ambiance Colors
+  tvFeedBackdropUrl?: string; // TV Layout normal feed opened/selected card backdrop (16:9 Landscape)
+  tvFeedBackdropAmbiance?: string;
+  tvFeedPoster3x5Url?: string; // TV Layout normal feed closed card vertical poster (3:5 Vertical)
+  tvFeedPoster3x5Ambiance?: string;
 
   // Paired Artwork Collections (Desktop Rec + More Info, and Stretchable Poster + Hover Backdrop)
   desktopRecAndMoreInfoPairs?: {
@@ -251,6 +273,11 @@ export interface Show {
   movieStreamEnabled?: boolean; // Single Movie Video Source Toggle
   movieStreamUrl?: string; // Direct movie video stream URL
   movieStreamType?: VideoSourceType; // 'direct' | 'youtube' | 'dailymotion'
+  movieSkipLabel?: string; // optional button text e.g. "Skip Intro"
+  movieSkipStartTime?: string; // time when skip button appears
+  movieSkipEndTime?: string; // time until skip button hides
+  movieSkipToTime?: string; // time user drops to when clicking skip
+  movieSubtitles?: SubtitleTrackItem[]; // optional external .vtt subtitle tracks for movies
 
   cast: CastMember[];
   blog: {
@@ -392,10 +419,11 @@ export interface AdminSettings {
   managedGenres?: ManagedGenreItem[]; // Admin-configured genre cards shown in Browse by Genre row
   startFromFirstEpisodeEnabled?: boolean; // Enable "Start from the 1st Episode" desktop row
   startFromFirstEpisodeShowIds?: string[]; // Admin-picked series IDs for "Start from the 1st Episode" row
-  mobileCategoriesStyle?: 'grid' | 'stacked_cards'; // Mobile categories page style: 2:3 card grid vs stacked horizontal landscape cards
+  mobileCategoriesStyle?: 'grid' | 'stacked_cards' | 'featured_squares'; // Mobile categories page style: 2:3 card grid, stacked horizontal landscape cards, or featured rectangle Trending + squarish cards
   mobileLikeButtonStyle?: 'thumbs' | 'emoji'; // Mobile More Info reaction button: classic thumbs up vs emoji face with 3-reaction hold pill
   desktopPopoutStyle?: 'classic' | 'overlay_red' | 'immersive_fade'; // Desktop hover popout style
   desktopNavbarStyle?: 'classic' | 'floating_glass'; // Classic top bar vs floating blurred transparent glass top bar (hamburger left, logo center, search + profile right)
+  desktopFeedScrollMode?: 'free' | 'fixed'; // Free smooth scrolling vs Fixed page-by-page infinite loop scrolling on desktop feed rows
 
   // Promotional Sign-Up Tile Banner (Apple TV style)
   signupTileEnabled?: boolean;
@@ -519,8 +547,28 @@ export interface AdminSettings {
   hideFullSizeEpisodeTitles?: boolean;
   hideNavbarOnFullSizeMoreInfo?: boolean;
 
-  // PWA Per-Page Status Bar Control ('transparent' | 'black' | 'hidden')
+  // Trending Card Custom Artwork in Categories
+  trendingCardLandscapeImageUrl?: string;
+  trendingCardPortraitImageUrl?: string;
+
+  // PWA Per-Page Status Bar Control ('transparent' | 'black' | 'hidden') & Launch Splash Toggle
   pwaStatusBarConfig?: PwaStatusBarConfig;
+  pwaSplashScreenEnabled?: boolean;
+
+  // Mobile Settings: Help Center (Contact Support) & About (Socials & Website) custom PNG icons & links
+  helpCenterSubtitle?: string;
+  helpCenterItems?: SettingsSheetLinkItem[];
+  aboutSectionSubtitle?: string;
+  aboutSheetHeadingSubtitle?: string;
+  aboutSocialItems?: SettingsSheetLinkItem[];
+}
+
+export interface SettingsSheetLinkItem {
+  id: string;
+  title: string;
+  subtitle: string;
+  url: string;
+  iconUrl: string;
 }
 
 export type PwaStatusBarMode = 'transparent' | 'black' | 'hidden';

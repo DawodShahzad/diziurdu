@@ -21,8 +21,10 @@ interface CategoriesViewProps {
   onCategorySelectionChange?: (category: CategoryItem | null) => void;
   resetKey?: number;
   initialCategory?: CategoryItem | null;
-  mobileCategoriesStyle?: 'grid' | 'stacked_cards';
+  mobileCategoriesStyle?: 'grid' | 'stacked_cards' | 'featured_squares';
   onOpenTrendingTop10?: () => void;
+  trendingCardLandscapeImageUrl?: string;
+  trendingCardPortraitImageUrl?: string;
 }
 
 export const CATEGORIES_DATA: CategoryItem[] = INITIAL_CATEGORIES || [];
@@ -41,7 +43,9 @@ export const CategoriesView: React.FC<CategoriesViewProps> = ({
   resetKey,
   initialCategory,
   mobileCategoriesStyle = 'grid',
-  onOpenTrendingTop10
+  onOpenTrendingTop10,
+  trendingCardLandscapeImageUrl,
+  trendingCardPortraitImageUrl
 }) => {
   const { isMobile, isLandscape } = useDeviceLayout();
   const isMobileLandscape = isMobile && isLandscape;
@@ -123,7 +127,7 @@ export const CategoriesView: React.FC<CategoriesViewProps> = ({
         <div className={isMobile ? 'pt-2' : 'pt-2'}>
           {/* Mobile Fixed Header matching Top 10 List Page */}
           {isMobile ? (
-            <div className={`fixed top-0 ${isMobileLandscape ? 'left-14 right-0' : 'inset-x-0'} z-50 h-14 bg-black px-4 flex items-center justify-between border-b border-white/10 select-none`}>
+            <div className={`fixed top-0 ${isMobileLandscape ? 'left-14 right-0' : 'inset-x-0'} z-50 pt-[env(safe-area-inset-top)] min-h-[calc(56px+env(safe-area-inset-top))] bg-black px-4 flex items-center justify-between border-b border-white/10 select-none`}>
               <div className="flex items-center gap-3 min-w-0">
                 <button
                   onClick={() => {
@@ -201,6 +205,15 @@ export const CategoriesView: React.FC<CategoriesViewProps> = ({
               .map((s) => s.posterLandscapeUrl || s.backdropUrl || s.posterVerticalUrl)
               .filter(Boolean);
 
+            const customTrendingLandscape = (trendingCardLandscapeImageUrl || '').trim();
+            const customTrendingPortrait = (trendingCardPortraitImageUrl || '').trim();
+            const trendingDesktopImg = customTrendingLandscape || trendingPrimaryImg;
+            const trendingMobilePortraitImg =
+              customTrendingPortrait ||
+              customTrendingLandscape ||
+              topTrendingShows[0]?.posterVerticalUrl ||
+              trendingPrimaryImg;
+
             return (
               <>
           {/* Mobile Stacked Landscape Cards Option */}
@@ -214,7 +227,14 @@ export const CategoriesView: React.FC<CategoriesViewProps> = ({
                   className="group relative w-full h-[106px] rounded-[10px] overflow-hidden bg-[#141416] border border-white/[0.08] flex items-center justify-between cursor-pointer active:scale-[0.985] transition-all duration-200 shadow-lg"
                 >
                   <div className="absolute right-0 top-0 bottom-0 w-[64%] overflow-hidden pointer-events-none">
-                    {trendingCollage.length >= 2 ? (
+                    {customTrendingLandscape ? (
+                      <MediaImage
+                        src={customTrendingLandscape}
+                        fallbackTitle="Trending"
+                        hideFallback={true}
+                        className="w-full h-full object-cover object-center"
+                      />
+                    ) : trendingCollage.length >= 2 ? (
                       <div className="w-full h-full grid grid-cols-2 grid-rows-2 gap-1 rotate-[-10deg] scale-125 opacity-90">
                         {[0, 1, 2, 3].map((slotIdx) => (
                           <div key={slotIdx} className="w-full h-full overflow-hidden rounded-[3px] bg-zinc-900">
@@ -357,8 +377,115 @@ export const CategoriesView: React.FC<CategoriesViewProps> = ({
             </div>
           )}
 
+          {/* Mobile Featured Rectangle Trending + Squarish 2-Column Cards Option */}
+          {isMobile && mobileCategoriesStyle === 'featured_squares' && (
+            <div className="grid grid-cols-2 gap-3 pb-4">
+              {/* 1st Card: Wide Rectangle Trending Card spanning 2 columns */}
+              {onOpenTrendingTop10 && (
+                <div
+                  key="featured-trending-top10"
+                  onClick={() => onOpenTrendingTop10()}
+                  className="col-span-2 group relative w-full aspect-[2.15/1] rounded-[20px] overflow-hidden bg-[#16171d] border border-white/[0.08] cursor-pointer shadow-lg active:scale-[0.985] transition-transform duration-200"
+                >
+                  {trendingDesktopImg ? (
+                    <MediaImage
+                      src={trendingDesktopImg}
+                      fallbackTitle="Trending"
+                      hideFallback={true}
+                      className="w-full h-full object-cover object-center group-hover:scale-105 transition-transform duration-300"
+                    />
+                  ) : (
+                    <div
+                      className="w-full h-full"
+                      style={{
+                        background:
+                          'radial-gradient(ellipse 90% 80% at 85% 15%, rgba(220,18,30,0.72), transparent 72%), radial-gradient(ellipse 90% 80% at 15% 90%, rgba(16,80,235,0.72), #090b14 78%)'
+                      }}
+                    />
+                  )}
+
+                  {/* Bottom dark readability gradient matching card reference */}
+                  <div
+                    className="absolute inset-0 pointer-events-none"
+                    style={{
+                      background:
+                        'linear-gradient(to top, rgba(0,0,0,0.88) 0%, rgba(0,0,0,0.44) 42%, rgba(0,0,0,0.06) 76%, transparent 100%)'
+                    }}
+                  />
+
+                  {/* Bottom-left title + subtitle & bottom-right crisp chevron */}
+                  <div className="absolute inset-x-0 bottom-0 p-3.5 sm:p-4 z-10 flex items-end justify-between gap-2">
+                    <div className="min-w-0">
+                      <h3 className="text-white font-extrabold text-[18px] tracking-tight leading-tight truncate drop-shadow">
+                        Trending
+                      </h3>
+                      <p className="text-white/80 text-[12px] font-medium leading-snug truncate mt-0.5">
+                        Top 10 Series &amp; Movies
+                      </p>
+                    </div>
+                    <ChevronRight className="w-4 h-4 text-white/90 stroke-[2.4] shrink-0 mb-0.5" />
+                  </div>
+                </div>
+              )}
+
+              {/* Other Categories: Squarish 2-column rounded cards */}
+              {activeCategories.map((cat) => {
+                const matchedShows = getShowsForCategory(cat);
+                const subtitleText =
+                  cat.description?.trim() ||
+                  (matchedShows.length > 0
+                    ? Array.from(new Set(matchedShows.flatMap((s) => s.genres || [])))
+                        .slice(0, 2)
+                        .join(', ')
+                    : `${cat.name} Collection`);
+
+                return (
+                  <div
+                    key={`sq-${cat.id}`}
+                    onClick={() => {
+                      handleSelectCategory(cat);
+                      if (onSelectCategoryCard) {
+                        onSelectCategoryCard(cat);
+                      }
+                    }}
+                    className="group relative w-full aspect-square rounded-[20px] overflow-hidden bg-[#16171d] border border-white/[0.08] cursor-pointer shadow-lg active:scale-[0.975] transition-transform duration-200"
+                  >
+                    <MediaImage
+                      src={cat.imageUrl}
+                      fallbackTitle={cat.name}
+                      hideFallback={true}
+                      className="w-full h-full object-cover object-center group-hover:scale-105 transition-transform duration-300"
+                    />
+
+                    {/* Bottom dark readability gradient */}
+                    <div
+                      className="absolute inset-0 pointer-events-none"
+                      style={{
+                        background:
+                          'linear-gradient(to top, rgba(0,0,0,0.88) 0%, rgba(0,0,0,0.44) 44%, rgba(0,0,0,0.06) 76%, transparent 100%)'
+                      }}
+                    />
+
+                    {/* Bottom-left title + 1-line subtitle & bottom-right crisp chevron */}
+                    <div className="absolute inset-x-0 bottom-0 p-3.5 z-10 flex items-end justify-between gap-1.5">
+                      <div className="min-w-0">
+                        <h3 className="text-white font-extrabold text-[17px] tracking-tight leading-tight truncate drop-shadow">
+                          {cat.name}
+                        </h3>
+                        <p className="text-white/80 text-[11.5px] font-medium leading-snug truncate mt-0.5">
+                          {subtitleText}
+                        </p>
+                      </div>
+                      <ChevronRight className="w-4 h-4 text-white/90 stroke-[2.4] shrink-0 mb-0.5" />
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          )}
+
           {/* Grid Categories View (Desktop always; Mobile when mobileCategoriesStyle === 'grid') */}
-          {(!isMobile || mobileCategoriesStyle !== 'stacked_cards') && (
+          {(!isMobile || (mobileCategoriesStyle !== 'stacked_cards' && mobileCategoriesStyle !== 'featured_squares')) && (
           <div
             className={`grid ${
               isMobile
@@ -375,13 +502,9 @@ export const CategoriesView: React.FC<CategoriesViewProps> = ({
                   isMobile ? 'aspect-[2/3] bg-black' : 'aspect-[16/9] bg-[#16171d]'
                 } w-full rounded-2xl overflow-hidden border border-zinc-400/[0.09] cursor-pointer shadow-md transition-all duration-200 active:scale-95 hover:border-zinc-300/30`}
               >
-                {trendingPrimaryImg ? (
+                {(isMobile ? trendingMobilePortraitImg : trendingDesktopImg) ? (
                   <MediaImage
-                    src={
-                      isMobile
-                        ? topTrendingShows[0]?.posterVerticalUrl || trendingPrimaryImg
-                        : trendingPrimaryImg
-                    }
+                    src={isMobile ? trendingMobilePortraitImg : trendingDesktopImg}
                     fallbackTitle="Trending"
                     hideFallback={true}
                     className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-300"

@@ -2,6 +2,7 @@ import React, { useEffect, useRef, useState } from 'react';
 import { X, Volume2, VolumeX, Info } from 'lucide-react';
 import { MediaImage } from './MediaImage';
 import { attachHlsVideo } from '../utils/hlsHelper';
+import { acquireScrollLock, releaseScrollLock } from '../utils/scrollLock';
 
 interface AlertPosterModalProps {
   isOpen: boolean;
@@ -157,10 +158,7 @@ export const AlertPosterModal: React.FC<AlertPosterModalProps> = ({
 
   useEffect(() => {
     if (!isOpen) return;
-    const prevBodyOverflow = document.body.style.overflow;
-    const prevHtmlOverflow = document.documentElement.style.overflow;
-    document.body.style.overflow = 'hidden';
-    document.documentElement.style.overflow = 'hidden';
+    acquireScrollLock();
 
     // Always pause all background preview videos whenever Alert Poster is showing
     const pauseBackgroundVideos = () => {
@@ -189,8 +187,7 @@ export const AlertPosterModal: React.FC<AlertPosterModalProps> = ({
     return () => {
       window.clearTimeout(guardTimer);
       document.removeEventListener('play', handleAnyVideoPlay, true);
-      document.body.style.overflow = prevBodyOverflow;
-      document.documentElement.style.overflow = prevHtmlOverflow;
+      releaseScrollLock();
     };
   }, [isOpen]);
 

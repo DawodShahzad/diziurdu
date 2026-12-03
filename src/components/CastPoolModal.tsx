@@ -3,6 +3,7 @@ import { CastMember, Show } from '../types';
 import { X, Plus, Check, Star } from 'lucide-react';
 import { getActorFilmography } from '../utils/actorIndex';
 import { MediaImage } from './MediaImage';
+import { acquireScrollLock, releaseScrollLock } from '../utils/scrollLock';
 
 interface CastPoolModalProps {
   actor: CastMember | null;
@@ -39,12 +40,11 @@ export const CastPoolModal: React.FC<CastPoolModalProps> = ({
     }
   };
 
-  // Lock body scroll while modal is active, cleanly restoring on unmount
+  // Lock body scroll while modal is active via shared ref-counted scrollLock
   useEffect(() => {
-    document.body.style.overflow = 'hidden';
+    acquireScrollLock();
     return () => {
-      document.body.style.overflow = '';
-      document.documentElement.style.overflow = '';
+      releaseScrollLock();
     };
   }, []);
 
@@ -63,7 +63,7 @@ export const CastPoolModal: React.FC<CastPoolModalProps> = ({
   return (
     <div
       ref={containerRef}
-      className="fixed inset-0 z-60 overflow-y-auto overflow-x-hidden p-0 sm:p-5 bg-black/50 flex items-start justify-center custom-scrollbar animate-in fade-in duration-200"
+      className="fixed inset-0 z-60 overflow-y-auto overflow-x-hidden p-0 sm:p-5 bg-black/50 flex items-start justify-center no-scrollbar animate-in fade-in duration-200"
       onClick={(e) => {
         if (e.target === e.currentTarget) onClose();
       }}

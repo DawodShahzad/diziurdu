@@ -1,0 +1,192 @@
+{
+  "entities": {
+    "ConnectionCheck": {
+      "title": "ConnectionCheck",
+      "description": "Minimal read-only health check document.",
+      "type": "object",
+      "properties": {
+        "ok": {
+          "type": "boolean"
+        }
+      }
+    },
+    "UserDirectoryRecord": {
+      "title": "UserDirectoryRecord",
+      "description": "Registered user directory record stored in Firestore for admin inspection (name, email, phone, handle, and account creation timestamp).",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "name": {
+          "type": "string",
+          "maxLength": 120
+        },
+        "email": {
+          "type": "string",
+          "maxLength": 254
+        },
+        "phone": {
+          "type": "string",
+          "maxLength": 40
+        },
+        "handle": {
+          "type": "string",
+          "maxLength": 80
+        },
+        "provider": {
+          "type": "string",
+          "maxLength": 32
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["uid", "name", "email", "phone", "handle", "provider", "createdAt", "updatedAt"]
+    },
+    "ContentRequestRecord": {
+      "title": "ContentRequestRecord",
+      "description": "User-submitted movie, series, or episode content request stored in Firestore for admin review.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "uid": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "userName": {
+          "type": "string",
+          "maxLength": 120
+        },
+        "userEmail": {
+          "type": "string",
+          "maxLength": 254
+        },
+        "userHandle": {
+          "type": "string",
+          "maxLength": 80
+        },
+        "message": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 500
+        },
+        "status": {
+          "type": "string",
+          "enum": ["pending", "reviewed", "added"],
+          "maxLength": 24
+        },
+        "platform": {
+          "type": "string",
+          "enum": ["mobile", "desktop"],
+          "maxLength": 16
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["id", "uid", "userName", "userEmail", "userHandle", "message", "status", "platform", "createdAt", "updatedAt"]
+    },
+    "SupportMessageRecord": {
+      "title": "SupportMessageRecord",
+      "description": "DMCA takedown notices and Contact Us submissions stored in Firestore for admin review.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "type": {
+          "type": "string",
+          "enum": ["dmca", "contact"],
+          "maxLength": 16
+        },
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120
+        },
+        "email": {
+          "type": "string",
+          "minLength": 3,
+          "maxLength": 254
+        },
+        "subject": {
+          "type": "string",
+          "maxLength": 180
+        },
+        "url": {
+          "type": "string",
+          "maxLength": 500
+        },
+        "message": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 2000
+        },
+        "uid": {
+          "type": "string",
+          "maxLength": 128
+        },
+        "status": {
+          "type": "string",
+          "enum": ["pending", "reviewed", "resolved"],
+          "maxLength": 24
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["id", "type", "name", "email", "subject", "url", "message", "uid", "status", "createdAt", "updatedAt"]
+    }
+  },
+  "firestore": {
+    "/test/connection": {
+      "schema": {
+        "$ref": "#/entities/ConnectionCheck"
+      },
+      "description": "Read-only Firestore connectivity check document."
+    },
+    "/users/{userId}": {
+      "schema": {
+        "$ref": "#/entities/UserDirectoryRecord"
+      },
+      "description": "User directory records storing name, email, phone number, handle, provider, and immutable account creation timestamp."
+    },
+    "/contentRequests/{requestId}": {
+      "schema": {
+        "$ref": "#/entities/ContentRequestRecord"
+      },
+      "description": "User-submitted content requests reviewed and managed by admins in the Admin Panel."
+    },
+    "/supportMessages/{messageId}": {
+      "schema": {
+        "$ref": "#/entities/SupportMessageRecord"
+      },
+      "description": "DMCA takedown notices and Contact Us messages submitted from the website footer and managed by admins in the Admin Panel."
+    }
+  }
+}

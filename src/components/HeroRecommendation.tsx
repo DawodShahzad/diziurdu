@@ -8,6 +8,8 @@ import { MediaImage } from './MediaImage';
 import { detectIsMobileDevice, useDeviceLayout } from '../utils/deviceLayout';
 import { notifyPreviewStarted } from '../utils/previewResumeTracker';
 import { useTopmostAutoPreview } from '../utils/autoPreviewCoordinator';
+import { formatButtonEpisodeLabel } from '../utils/episodeLabel';
+import { getLogoShrunkScale } from '../utils/logoShrink';
 
 interface HeroRecommendationProps {
   show: Show;
@@ -51,6 +53,7 @@ export const HeroRecommendation: React.FC<HeroRecommendationProps> = ({
   const activeBackdrop = activeArtwork?.backdropUrl || show?.backdropUrl || show?.posterLandscapeUrl || '';
 
   const [isTitleShrunk, setIsTitleShrunk] = useState<boolean>(false);
+  const [shrunkLogoScale, setShrunkLogoScale] = useState<number>(0.88);
   const [backdropSrc, setBackdropSrc] = useState<string>(activeBackdrop);
   const [isVideoPlaying, setIsVideoPlaying] = useState<boolean>(false);
   const [videoError, setVideoError] = useState<boolean>(false);
@@ -92,59 +95,53 @@ export const HeroRecommendation: React.FC<HeroRecommendationProps> = ({
   }, []);
 
   const wasPlayingBeforeTabSwitchRef = useRef<boolean>(false);
-
-  // When user switches tab in browser, pause recommendation preview; when user returns, resume where left off
-  useEffect(() => {
-    const handleVisibilityChange = () => {
-      if (document.hidden) {
-        if (videoRef.current && !videoRef.current.paused) {
-          wasPlayingBeforeTabSwitchRef.current = true;
-          videoRef.current.pause();
-          setIsVideoPlaying(false);
-        }
-      } else {
-        if (wasPlayingBeforeTabSwitchRef.current && videoRef.current && !isPreviewEnded && !isPausedByFeedHover && !isPausedByModal) {
-          wasPlayingBeforeTabSwitchRef.current = false;
-          videoRef.current.play().then(() => {
-            setIsVideoPlaying(true);
-          }).catch(() => {});
-        }
-      }
-    };
-
-    const handleBlur = () => {
-      if (videoRef.current && !videoRef.current.paused) {
-        wasPlayingBeforeTabSwitchRef.current = true;
-        videoRef.current.pause();
-        setIsVideoPlaying(false);
-      }
-    };
-
-    const handleFocus = () => {
-      if (wasPlayingBeforeTabSwitchRef.current && videoRef.current && !isPreviewEnded && !isPausedByFeedHover && !isPausedByModal) {
-        wasPlayingBeforeTabSwitchRef.current = false;
-        videoRef.current.play().then(() => {
-          setIsVideoPlaying(true);
-        }).catch(() => {});
-      }
-    };
-
-    document.addEventListener('visibilitychange', handleVisibilityChange);
-    window.addEventListener('blur', handleBlur);
-    window.addEventListener('focus', handleFocus);
-    return () => {
-      document.removeEventListener('visibilitychange', handleVisibilityChange);
-      window.removeEventListener('blur', handleBlur);
-      window.removeEventListener('focus', handleFocus);
-    };
-  }, [isPreviewEnded, isPausedByFeedHover, isPausedByModal]);
+  const tabResumeTimerRef = useRef<number | null>(null);
+  const isHoldingBackdropForTabReturnRef = useRef<boolean>(false);
+  const previewEligibilityRef = useRef<{
+    supported: boolean;
+    intersecting: boolean;
+    paused: boolean;
+    topmost: boolean;
+    ended: boolean;
+  }>({
+    supported: false,
+    intersecting: false,
+    paused: false,
+    topmost: false,
+    ended: false
+  });
 
   const cardRef = useRef<HTMLDivElement>(null);
   const logoRef = useRef<HTMLDivElement>(null);
+  const logoNaturalSizeRef = useRef<{ w: number; h: number } | null>(null);
   const videoRef = useRef<HTMLVideoElement>(null);
   const shrinkTimerRef = useRef<number | null>(null);
   const previewTimerRef = useRef<number | null>(null);
   const hasTriggeredShrinkRef = useRef<boolean>(false);
+
+  const recomputeShrunkLogoScale = () => {
+    const normalScale = isLandscapeMobile ? 0.68 : 0.88;
+    const frameEl = logoRef.current;
+    const nat = logoNaturalSizeRef.current;
+    if (!frameEl || !nat) {
+      setShrunkLogoScale(normalScale);
+      return;
+    }
+    const rect = frameEl.getBoundingClientRect();
+    if (rect.width <= 0 || rect.height <= 0) return;
+    setShrunkLogoScale(getLogoShrunkScale(nat.w, nat.h, rect.width, rect.height, normalScale));
+  };
+
+  useEffect(() => {
+    recomputeShrunkLogoScale();
+    const frameEl = logoRef.current;
+    if (!frameEl || typeof ResizeObserver === 'undefined') return;
+    const ro = new ResizeObserver(() => {
+      recomputeShrunkLogoScale();
+    });
+    ro.observe(frameEl);
+    return () => ro.disconnect();
+  }, [show.id, isLandscapeMobile, isMobileLayout]);
 
   const isHeroPreviewSupported =
     !isPortraitMobile && !isPosterNoPreviewMobile && Boolean(show.trailerUrl);
@@ -157,29 +154,78 @@ export const HeroRecommendation: React.FC<HeroRecommendationProps> = ({
     isHeroPreviewEligible
   );
 
+  previewEligibilityRef.current = {
+    supported: isHeroPreviewSupported,
+    intersecting: isIntersecting,
+    paused: isEffectivelyPaused,
+    topmost: isTopmostAutoPreview,
+    ended: isPreviewEnded
+  };
+
+  // Helper to check live DOM visibility relative to navbar and viewport
+  const isCardVisibleInViewport = (): boolean => {
+    const card = cardRef.current;
+    if (!card || typeof window === 'undefined') return false;
+    const rect = card.getBoundingClientRect();
+    if (rect.width <= 0 || rect.height <= 0) return false;
+    const vh = window.innerHeight || document.documentElement.clientHeight;
+
+    let navBottom = 0;
+    const primaryNavBar = document.querySelector<HTMLElement>('[data-desktop-navbar-bar="true"]');
+    if (primaryNavBar) {
+      const nr = primaryNavBar.getBoundingClientRect();
+      if (nr.width > 0 && nr.height > 0 && nr.bottom > 0 && nr.top < vh / 2) {
+        navBottom = Math.max(navBottom, Math.min(nr.bottom, 84));
+      }
+    } else {
+      const headerEl = document.querySelector<HTMLElement>('header') || document.querySelector<HTMLElement>('nav');
+      if (headerEl) {
+        const hr = headerEl.getBoundingClientRect();
+        if (hr.width > 0 && hr.height > 0 && hr.bottom > 0 && hr.top < vh / 2) {
+          navBottom = Math.max(navBottom, Math.min(hr.bottom, 76));
+        }
+      }
+    }
+
+    const amountUnderNav = Math.max(0, navBottom - rect.top);
+    const isFortyPercentUnderNav = rect.height > 0 && amountUnderNav >= rect.height * 0.40;
+    const isCompletelyOutOfView = rect.bottom <= navBottom || rect.top >= vh;
+    return !(isFortyPercentUnderNav || isCompletelyOutOfView);
+  };
+
+  const canPlayHeroPreviewNow = (): boolean => {
+    const elig = previewEligibilityRef.current;
+    return Boolean(
+      elig.supported &&
+        elig.intersecting &&
+        !elig.paused &&
+        elig.topmost &&
+        !elig.ended &&
+        !document.hidden &&
+        !isHoldingBackdropForTabReturnRef.current &&
+        isCardVisibleInViewport()
+    );
+  };
+
   // Monitor visibility of recommendation card relative to navigation bar:
   // Preview pauses when 40% of the poster/video gets under the navigation bar
   useEffect(() => {
     const handleScrollCheck = () => {
-      const card = cardRef.current;
-      if (!card) return;
-      const rect = card.getBoundingClientRect();
-      const navEl = document.querySelector('header') || document.querySelector('nav');
-      const navBottom = navEl ? Math.min(navEl.getBoundingClientRect().bottom, 76) : 68;
-
-      // Amount of the card that has scrolled under the navigation bar
-      const amountUnderNav = Math.max(0, navBottom - rect.top);
-      const isFortyPercentUnderNav = rect.height > 0 && amountUnderNav >= rect.height * 0.40;
-      const isCompletelyOutOfView = rect.bottom <= 0 || rect.top >= window.innerHeight;
-
-      setIsIntersecting(!(isFortyPercentUnderNav || isCompletelyOutOfView));
+      const visible = isCardVisibleInViewport();
+      setIsIntersecting(visible);
+      if (!visible && videoRef.current && !videoRef.current.paused) {
+        try {
+          videoRef.current.pause();
+        } catch {}
+        setIsVideoPlaying(false);
+      }
     };
 
-    window.addEventListener('scroll', handleScrollCheck, { passive: true });
+    window.addEventListener('scroll', handleScrollCheck, { passive: true, capture: true });
     window.addEventListener('resize', handleScrollCheck, { passive: true });
     handleScrollCheck();
     return () => {
-      window.removeEventListener('scroll', handleScrollCheck);
+      window.removeEventListener('scroll', handleScrollCheck, { capture: true });
       window.removeEventListener('resize', handleScrollCheck);
     };
   }, [show.id, isMobileLandscapeOrientation]);
@@ -190,6 +236,8 @@ export const HeroRecommendation: React.FC<HeroRecommendationProps> = ({
   useEffect(() => {
     // Reset state when show changes
     setIsTitleShrunk(false);
+    logoNaturalSizeRef.current = null;
+    setShrunkLogoScale(isLandscapeMobile ? 0.68 : 0.88);
     hasTriggeredShrinkRef.current = false;
     setBackdropSrc(activeBackdrop);
     setIsVideoPlaying(false);
@@ -230,31 +278,60 @@ export const HeroRecommendation: React.FC<HeroRecommendationProps> = ({
   // 3. Mobile 16:9 recommendation (portrait): Show backdrop for 3 seconds then play preview
   // 4. Desktop / Tablet: Show backdrop for 2 seconds + loading time
   useEffect(() => {
-    if (!isBackdropLoaded) return;
-
     if (previewTimerRef.current) {
       window.clearTimeout(previewTimerRef.current);
+      previewTimerRef.current = null;
     }
 
-    if (isPortraitMobile || isPosterNoPreviewMobile) {
-      setShouldLoadPreview(false);
+    if (isPortraitMobile || isPosterNoPreviewMobile || isEffectivelyPaused || !isIntersecting) {
+      if (isPortraitMobile || isPosterNoPreviewMobile || isEffectivelyPaused) {
+        setShouldLoadPreview(false);
+      }
       return;
     }
+
+    if (!isBackdropLoaded || shouldLoadPreview) return;
 
     const previewDelay = isMobileLandscapeOrientation ? 1500 : isLandscapeMobile ? 3000 : 2000;
 
     previewTimerRef.current = window.setTimeout(() => {
-      setShouldLoadPreview(true);
+      previewTimerRef.current = null;
+      if (
+        !previewEligibilityRef.current.paused &&
+        previewEligibilityRef.current.intersecting &&
+        previewEligibilityRef.current.topmost &&
+        !document.hidden &&
+        isCardVisibleInViewport()
+      ) {
+        setShouldLoadPreview(true);
+      }
     }, previewDelay);
 
     return () => {
       if (previewTimerRef.current) window.clearTimeout(previewTimerRef.current);
     };
-  }, [isBackdropLoaded, show.id, isPortraitMobile, isPosterNoPreviewMobile, isLandscapeMobile, isMobileLandscapeOrientation]);
+  }, [
+    isBackdropLoaded,
+    show.id,
+    isPortraitMobile,
+    isPosterNoPreviewMobile,
+    isLandscapeMobile,
+    isMobileLandscapeOrientation,
+    isEffectivelyPaused,
+    isIntersecting,
+    shouldLoadPreview
+  ]);
 
   // Video attachment effect supporting .m3u8 HLS and direct video
   useEffect(() => {
-    if (isPortraitMobile || isPosterNoPreviewMobile || !shouldLoadPreview || isPreviewEnded || !show.trailerUrl) {
+    if (
+      isPortraitMobile ||
+      isPosterNoPreviewMobile ||
+      isEffectivelyPaused ||
+      !shouldLoadPreview ||
+      isPreviewEnded ||
+      !show.trailerUrl
+    ) {
       setIsVideoPlaying(false);
       return;
     }
@@ -262,15 +339,40 @@ export const HeroRecommendation: React.FC<HeroRecommendationProps> = ({
     if (!video) return;
 
     const cleanup = attachHlsVideo(video, show.trailerUrl, {
-      autoPlay: isTopmostAutoPreview,
-      muted: isMuted
+      autoPlay: false,
+      muted: isMuted,
+      onLoaded: () => {
+        if (!canPlayHeroPreviewNow()) {
+          if (!video.paused) {
+            try {
+              video.pause();
+            } catch {}
+          }
+          setIsVideoPlaying(false);
+          return;
+        }
+        if (video.paused) {
+          video.muted = isMuted;
+          if (!isMuted) video.volume = 1.0;
+          video.play().then(() => {
+            if (!canPlayHeroPreviewNow()) {
+              try {
+                video.pause();
+              } catch {}
+              setIsVideoPlaying(false);
+              return;
+            }
+            setIsVideoPlaying(true);
+          }).catch(() => {});
+        }
+      }
     });
 
     return () => {
       setIsVideoPlaying(false);
       if (cleanup) cleanup();
     };
-  }, [shouldLoadPreview, isPreviewEnded, show.trailerUrl, isPortraitMobile, isPosterNoPreviewMobile, isMobileLandscapeOrientation]);
+  }, [shouldLoadPreview, isPreviewEnded, show.trailerUrl, isPortraitMobile, isPosterNoPreviewMobile, isMobileLandscapeOrientation, isEffectivelyPaused]);
 
   // Sync mute state directly without restarting video playback
   useEffect(() => {
@@ -282,53 +384,124 @@ export const HeroRecommendation: React.FC<HeroRecommendationProps> = ({
     }
   }, [isMuted]);
 
-  // Viewport & hover playback coordinator (respects topmost auto-preview priority across all layouts):
-  const isPausedByTabRef = useRef<boolean>(false);
-
+  // Viewport & hover playback coordinator (respects topmost auto-preview priority across all layouts)
   useEffect(() => {
     if (!shouldLoadPreview || isPreviewEnded) return;
 
-    const shouldBePlaying = isIntersecting && !isEffectivelyPaused && isTopmostAutoPreview;
+    const shouldBePlaying = isIntersecting && !isEffectivelyPaused && isTopmostAutoPreview && isCardVisibleInViewport();
 
     if (shouldBePlaying) {
-      if (videoRef.current && videoRef.current.paused && !document.hidden) {
+      if (
+        videoRef.current &&
+        videoRef.current.paused &&
+        !document.hidden &&
+        !isHoldingBackdropForTabReturnRef.current
+      ) {
         videoRef.current.play().then(() => {
+          if (!canPlayHeroPreviewNow()) {
+            try {
+              videoRef.current?.pause();
+            } catch {}
+            setIsVideoPlaying(false);
+            return;
+          }
           setIsVideoPlaying(true);
         }).catch(() => {});
       }
     } else {
+      if (tabResumeTimerRef.current) {
+        window.clearTimeout(tabResumeTimerRef.current);
+        tabResumeTimerRef.current = null;
+      }
+      isHoldingBackdropForTabReturnRef.current = false;
       if (videoRef.current && !videoRef.current.paused) {
         videoRef.current.pause();
-        setIsVideoPlaying(false);
       }
+      setIsVideoPlaying(false);
     }
   }, [shouldLoadPreview, isPreviewEnded, isIntersecting, isEffectivelyPaused, isTopmostAutoPreview]);
 
-  // Tab switch handler: When user switches browser tab, pause preview; when user reopens tab, resume where left off!
+  // Tab switch / window blur handler:
+  // When tab hides, pause preview and return cleanly to backdrop image.
+  // When user returns, keep backdrop visible briefly then resume ONLY if card is currently on-screen, unpaused, and topmost!
   useEffect(() => {
-    const handleVisibilityChange = () => {
-      if (document.hidden) {
+    const pauseForLeave = () => {
+      if (tabResumeTimerRef.current) {
+        window.clearTimeout(tabResumeTimerRef.current);
+        tabResumeTimerRef.current = null;
+      }
+      isHoldingBackdropForTabReturnRef.current = false;
+      const vid = videoRef.current;
+      if (vid && !vid.paused) {
+        wasPlayingBeforeTabSwitchRef.current = true;
+        vid.pause();
+      }
+      setIsVideoPlaying(false);
+    };
+
+    const resumeOnReturn = () => {
+      if (document.hidden) return;
+      const elig = previewEligibilityRef.current;
+      const canPlayNow =
+        elig.supported &&
+        elig.intersecting &&
+        !elig.paused &&
+        elig.topmost &&
+        !elig.ended;
+
+      if (!canPlayNow) {
+        wasPlayingBeforeTabSwitchRef.current = false;
+        isHoldingBackdropForTabReturnRef.current = false;
         if (videoRef.current && !videoRef.current.paused) {
           videoRef.current.pause();
-          isPausedByTabRef.current = true;
-          setIsVideoPlaying(false);
         }
+        setIsVideoPlaying(false);
+        return;
+      }
+
+      if (!wasPlayingBeforeTabSwitchRef.current) return;
+      wasPlayingBeforeTabSwitchRef.current = false;
+      isHoldingBackdropForTabReturnRef.current = true;
+      setIsVideoPlaying(false);
+
+      if (tabResumeTimerRef.current) {
+        window.clearTimeout(tabResumeTimerRef.current);
+      }
+      tabResumeTimerRef.current = window.setTimeout(() => {
+        tabResumeTimerRef.current = null;
+        isHoldingBackdropForTabReturnRef.current = false;
+        if (canPlayHeroPreviewNow() && videoRef.current) {
+          videoRef.current.play().then(() => {
+            if (!canPlayHeroPreviewNow()) {
+              try {
+                videoRef.current?.pause();
+              } catch {}
+              setIsVideoPlaying(false);
+              return;
+            }
+            setIsVideoPlaying(true);
+          }).catch(() => {});
+        }
+      }, 950);
+    };
+
+    const handleVisibilityChange = () => {
+      if (document.hidden) {
+        pauseForLeave();
       } else {
-        if (isPausedByTabRef.current && videoRef.current && !isPreviewEnded) {
-          isPausedByTabRef.current = false;
-          const shouldBePlaying = isIntersecting && !isEffectivelyPaused;
-          if (shouldBePlaying) {
-            videoRef.current.play().then(() => {
-              setIsVideoPlaying(true);
-            }).catch(() => {});
-          }
-        }
+        resumeOnReturn();
       }
     };
 
     document.addEventListener('visibilitychange', handleVisibilityChange);
-    return () => document.removeEventListener('visibilitychange', handleVisibilityChange);
-  }, [isPreviewEnded, isIntersecting, isEffectivelyPaused]);
+    return () => {
+      document.removeEventListener('visibilitychange', handleVisibilityChange);
+      if (tabResumeTimerRef.current) {
+        window.clearTimeout(tabResumeTimerRef.current);
+        tabResumeTimerRef.current = null;
+      }
+    };
+  }, [show.id]);
 
   // Attempt audio playback when preview mounts
   useEffect(() => {
@@ -336,11 +509,28 @@ export const HeroRecommendation: React.FC<HeroRecommendationProps> = ({
     const video = videoRef.current;
     if (!video) return;
 
+    const canAutoPlayNow =
+      isIntersecting &&
+      !isEffectivelyPaused &&
+      isTopmostAutoPreview &&
+      !document.hidden &&
+      !isHoldingBackdropForTabReturnRef.current &&
+      isCardVisibleInViewport();
+
     // If user has intentionally muted, respect their preference
     if (isMuted) {
       video.muted = true;
-      if (isIntersecting && !isEffectivelyPaused) {
-        video.play().then(() => setIsVideoPlaying(true)).catch(() => {});
+      if (canAutoPlayNow) {
+        video.play().then(() => {
+          if (!canPlayHeroPreviewNow()) {
+            try {
+              video.pause();
+            } catch {}
+            setIsVideoPlaying(false);
+            return;
+          }
+          setIsVideoPlaying(true);
+        }).catch(() => {});
       }
       return;
     }
@@ -358,19 +548,34 @@ export const HeroRecommendation: React.FC<HeroRecommendationProps> = ({
       }
     } catch {}
 
-    if (isIntersecting && !isEffectivelyPaused) {
+    if (canAutoPlayNow) {
       video
         .play()
         .then(() => {
+          if (!canPlayHeroPreviewNow()) {
+            try {
+              video.pause();
+            } catch {}
+            setIsVideoPlaying(false);
+            return;
+          }
           setIsVideoPlaying(true);
         })
         .catch((err) => {
           if (err?.name === 'AbortError') return;
+          if (!canPlayHeroPreviewNow()) return;
           if (videoRef.current) {
             videoRef.current.muted = true;
             videoRef.current
               .play()
               .then(() => {
+                if (!canPlayHeroPreviewNow()) {
+                  try {
+                    videoRef.current?.pause();
+                  } catch {}
+                  setIsVideoPlaying(false);
+                  return;
+                }
                 setIsVideoPlaying(true);
                 if (!isMuted) {
                   const unlockAudio = () => {
@@ -390,7 +595,7 @@ export const HeroRecommendation: React.FC<HeroRecommendationProps> = ({
           }
         });
     }
-  }, [shouldLoadPreview, isMuted, isPreviewEnded, isIntersecting, isPausedByFeedHover, isPausedByModal]);
+  }, [shouldLoadPreview, isMuted, isPreviewEnded, isIntersecting, isEffectivelyPaused, isTopmostAutoPreview]);
 
   // Sync mute state dynamically when user intentionally toggles
   useEffect(() => {
@@ -460,7 +665,11 @@ export const HeroRecommendation: React.FC<HeroRecommendationProps> = ({
     : (show.desktopRecommendationBackdropAmbiance || show.recommendationBackdropColor || show.ambientColor || '#b45309');
 
   return (
-    <div className="relative w-full pt-0 pb-3 md:pt-20 md:pb-6 select-none overflow-visible">
+    <div
+      className={`relative w-full ${
+        isMobileLandscapeOrientation ? 'pt-0 pb-2' : 'pt-0 pb-3 md:pt-20 md:pb-6'
+      } select-none overflow-visible`}
+    >
       {/* 
       {/* 
         Rich, seamless ambient glow radiating behind the recommendation card
@@ -526,8 +735,7 @@ export const HeroRecommendation: React.FC<HeroRecommendationProps> = ({
                   imageRef={imgRef}
                   src={landscapeSpecialBackdrop}
                   fallbackTitle={show.title}
-                  hideFallback={isVideoPlaying}
-                  fallbackClassName="absolute inset-0 w-full h-full bg-black flex items-center justify-center p-4 text-center select-none"
+                  hideFallback={true}
                   loading="eager"
                   decoding="async"
                   onLoad={() => setIsBackdropLoaded(true)}
@@ -541,13 +749,27 @@ export const HeroRecommendation: React.FC<HeroRecommendationProps> = ({
                   <video
                     ref={videoRef}
                     poster={landscapeSpecialBackdrop}
-                    autoPlay={isTopmostAutoPreview}
                     muted={isMuted}
                     playsInline
                     controlsList="nodownload nofullscreen noremoteplayback"
                     disablePictureInPicture
                     onContextMenu={(e) => e.preventDefault()}
-                    onPlaying={() => {
+                    onPlay={(e) => {
+                      if (!canPlayHeroPreviewNow()) {
+                        try {
+                          e.currentTarget.pause();
+                        } catch {}
+                        setIsVideoPlaying(false);
+                      }
+                    }}
+                    onPlaying={(e) => {
+                      if (!canPlayHeroPreviewNow()) {
+                        try {
+                          e.currentTarget.pause();
+                        } catch {}
+                        setIsVideoPlaying(false);
+                        return;
+                      }
                       notifyPreviewStarted(`hero-rec::${show.id}`);
                       setIsVideoPlaying(true);
                       handleAutoplayStarted();
@@ -574,9 +796,9 @@ export const HeroRecommendation: React.FC<HeroRecommendationProps> = ({
                 />
               </div>
 
-              {/* Left Column Content: anchored at bottom (no bottom padding), logo frame reduced 10%, ZERO action buttons */}
-              <div className="relative z-20 w-[48%] h-full px-5 sm:px-7 pt-4 pb-2 flex flex-col items-start justify-end gap-1.5 pointer-events-none">
-                <div className="relative origin-left w-[158px] sm:w-[194px] max-w-full aspect-[2.5/1] overflow-hidden shrink-0 flex items-end">
+              {/* Left Column Content: equal top padding above PNG logo and bottom padding below info/announcement lines, ZERO action buttons */}
+              <div className="relative z-20 w-[48%] h-full px-5 sm:px-7 py-4 flex flex-col items-start justify-center gap-1.5 pointer-events-none">
+                <div className="relative origin-left w-[158px] sm:w-[194px] max-w-full aspect-[2.5/1] overflow-hidden shrink-0 flex items-center">
                   <ShowTitleLogo show={show} fillContainer={true} align="left" />
                 </div>
 
@@ -656,8 +878,7 @@ export const HeroRecommendation: React.FC<HeroRecommendationProps> = ({
             <MediaImage
               src={show.mobileNoPreviewPosterHeroUrl || show.posterVerticalUrl || show.posterUrl || show.posterLandscapeUrl || backdropSrc}
               fallbackTitle={show.title}
-              fallbackClassName="absolute inset-0 w-full h-full bg-black md:bg-[#121319] flex items-center justify-center p-6 text-center select-none"
-              fallbackTextClassName="text-white/85 font-bold text-xl font-sans"
+              hideFallback={true}
               className="absolute inset-0 w-full h-full object-cover object-top"
             />
 
@@ -677,18 +898,7 @@ export const HeroRecommendation: React.FC<HeroRecommendationProps> = ({
             <div className="absolute bottom-5 left-4 right-4 z-20 flex flex-col items-start text-left gap-1.5 pointer-events-auto">
               {/* Show Title PNG Logo (Standard 2.5:1 logo using same 68% width proportion as 2:3 recommendation) */}
               <div className="relative my-1 w-[68%] aspect-[2.5/1] overflow-hidden shrink-0 flex items-end">
-                {show.titleLogoUrl ? (
-                  <img
-                    src={show.titleLogoUrl}
-                    alt={show.title}
-                    referrerPolicy="no-referrer"
-                    className="absolute inset-0 block w-full h-full max-w-full max-h-full object-contain object-bottom-left drop-shadow-[0_6px_20px_rgba(0,0,0,0.95)]"
-                  />
-                ) : (
-                  <h3 className="text-3xl sm:text-4xl font-black text-white tracking-tight drop-shadow-md">
-                    {show.title}
-                  </h3>
-                )}
+                <ShowTitleLogo show={show} fillContainer={true} align="left" fallbackSize="md" />
               </div>
 
               {/* Metadata Badges (No TOP 10 badge) */}
@@ -716,13 +926,13 @@ export const HeroRecommendation: React.FC<HeroRecommendationProps> = ({
                     e.stopPropagation();
                     onPlay(show);
                   }}
-                  className="px-6 py-2.5 rounded-full bg-white hover:bg-white/90 text-black font-bold text-sm flex items-center gap-2 shadow-xl cursor-pointer active:scale-95 transition-transform"
+                  className="px-6 py-2.5 rounded-full bg-white hover:bg-white/90 text-black font-bold text-sm flex items-center gap-0.5 shadow-xl cursor-pointer active:scale-95 transition-transform"
                   aria-label={`Watch ${show.title}`}
                 >
-                  <svg className="w-5 h-5 fill-current shrink-0" viewBox="0 0 24 24">
-                    <path d="M7.05 3.6A1.5 1.5 0 0 0 4.75 4.9v14.2a1.5 1.5 0 0 0 2.3 1.3l12.1-7.1a1.5 1.5 0 0 0 0-2.6L7.05 3.6z" />
+                  <svg className="w-6 h-6 -my-1 -mr-0.5 fill-current shrink-0" viewBox="0 0 24 24">
+                    <path d="M6.4 4.18A0.7 0.7 0 0 0 5.35 4.79v14.42a0.7 0.7 0 0 0 1.05 0.61l12.5-7.21a0.7 0.7 0 0 0 0-1.22L6.4 4.18Z" />
                   </svg>
-                  <span>{show.type === 'series' ? 'Watch S1 E1' : 'Watch Movie'}</span>
+                  <span>{show.type === 'series' ? `Watch ${formatButtonEpisodeLabel(show, 1, 1)}` : 'Watch Movie'}</span>
                 </button>
 
                 {/* + (Add to list) button */}
@@ -734,7 +944,7 @@ export const HeroRecommendation: React.FC<HeroRecommendationProps> = ({
                   className="w-10 h-10 rounded-full bg-white/20 hover:bg-white/30 text-white flex items-center justify-center cursor-pointer active:scale-90 transition-transform shadow-lg"
                   aria-label="Add to Watchlist"
                 >
-                  {isInWatchlist ? <Check className="w-5 h-5 text-emerald-400 stroke-[2.5]" /> : <Plus className="w-6 h-6 text-white" />}
+                  {isInWatchlist ? <Check className="w-6 h-6 -my-0.5 text-emerald-400 stroke-[2.5]" /> : <Plus className="w-6.5 h-6.5 -my-0.5 text-white" />}
                 </button>
               </div>
             </div>
@@ -759,8 +969,7 @@ export const HeroRecommendation: React.FC<HeroRecommendationProps> = ({
             <MediaImage
               src={show.mobileNoPreviewCard2x3Url || show.mobileRecommendation9x16BackdropUrl || show.posterVerticalUrl || show.posterLandscapeUrl || backdropSrc}
               fallbackTitle={show.title}
-              fallbackClassName="absolute inset-0 w-full h-full bg-black md:bg-[#121319] flex items-center justify-center p-6 text-center select-none"
-              fallbackTextClassName="text-white/85 font-bold text-xl font-sans"
+              hideFallback={true}
               className="absolute inset-0 w-full h-full object-cover object-center"
             />
 
@@ -807,13 +1016,13 @@ export const HeroRecommendation: React.FC<HeroRecommendationProps> = ({
                         e.stopPropagation();
                         onPlay(show);
                       }}
-                      className="px-6 py-2.5 rounded-full bg-white hover:bg-white/90 text-black font-bold text-sm flex items-center gap-2 shadow-xl cursor-pointer active:scale-95 transition-transform"
+                      className="px-6 py-2.5 rounded-full bg-white hover:bg-white/90 text-black font-bold text-sm flex items-center gap-0.5 shadow-xl cursor-pointer active:scale-95 transition-transform"
                       aria-label={`Watch ${show.title}`}
                     >
-                      <svg className="w-5 h-5 fill-current shrink-0" viewBox="0 0 24 24">
-                        <path d="M7.05 3.6A1.5 1.5 0 0 0 4.75 4.9v14.2a1.5 1.5 0 0 0 2.3 1.3l12.1-7.1a1.5 1.5 0 0 0 0-2.6L7.05 3.6z" />
+                      <svg className="w-6 h-6 -my-1 -mr-0.5 fill-current shrink-0" viewBox="0 0 24 24">
+                        <path d="M6.4 4.18A0.7 0.7 0 0 0 5.35 4.79v14.42a0.7 0.7 0 0 0 1.05 0.61l12.5-7.21a0.7 0.7 0 0 0 0-1.22L6.4 4.18Z" />
                       </svg>
-                      <span>{show.type === 'series' ? 'Watch S1 E1' : 'Watch Movie'}</span>
+                      <span>{show.type === 'series' ? `Watch ${formatButtonEpisodeLabel(show, 1, 1)}` : 'Watch Movie'}</span>
                     </button>
 
                     <button
@@ -825,9 +1034,9 @@ export const HeroRecommendation: React.FC<HeroRecommendationProps> = ({
                       aria-label="Add to Watchlist"
                     >
                       {isInWatchlist ? (
-                        <Check className="w-5 h-5 text-emerald-400 stroke-[2.5]" />
+                        <Check className="w-6 h-6 -my-0.5 text-emerald-400 stroke-[2.5]" />
                       ) : (
-                        <Plus className="w-6 h-6 text-white" />
+                        <Plus className="w-6.5 h-6.5 -my-0.5 text-white" />
                       )}
                     </button>
                   </div>
@@ -838,13 +1047,13 @@ export const HeroRecommendation: React.FC<HeroRecommendationProps> = ({
                         e.stopPropagation();
                         onPlay(show);
                       }}
-                      className="flex-1 py-2.5 sm:py-3 px-5 sm:px-6 rounded-full bg-white hover:bg-white/90 text-black font-bold text-sm sm:text-base flex items-center justify-center gap-1 sm:gap-1.5 shadow-xl cursor-pointer active:scale-95 transition-transform"
-                      aria-label={`Play ${show.title}`}
+                      className="flex-1 py-2.5 sm:py-3 px-3.5 sm:px-5 rounded-full bg-white hover:bg-white/90 text-black font-bold text-sm sm:text-base flex items-center justify-center gap-0.5 shadow-xl cursor-pointer active:scale-95 transition-transform"
+                      aria-label={`${show.isAvailable === false ? 'Trailer' : show.type === 'movie' ? 'Play Movie' : 'Play Series'} ${show.title}`}
                     >
-                      <svg className="w-5.5 h-5.5 sm:w-6.5 sm:h-6.5 fill-current shrink-0" viewBox="0 0 24 24">
-                        <path d="M7.05 3.6A1.5 1.5 0 0 0 4.75 4.9v14.2a1.5 1.5 0 0 0 2.3 1.3l12.1-7.1a1.5 1.5 0 0 0 0-2.6L7.05 3.6z" />
+                      <svg className="w-6 h-6 sm:w-6.5 sm:h-6.5 -my-1 -mr-0.5 fill-current shrink-0" viewBox="0 0 24 24">
+                        <path d="M6.4 4.18A0.7 0.7 0 0 0 5.35 4.79v14.42a0.7 0.7 0 0 0 1.05 0.61l12.5-7.21a0.7 0.7 0 0 0 0-1.22L6.4 4.18Z" />
                       </svg>
-                      <span className="tracking-wide">Play</span>
+                      <span className="whitespace-nowrap">{show.isAvailable === false ? 'Trailer' : show.type === 'movie' ? 'Play Movie' : 'Play Series'}</span>
                     </button>
 
                     <button
@@ -856,11 +1065,11 @@ export const HeroRecommendation: React.FC<HeroRecommendationProps> = ({
                       aria-label="My List"
                     >
                       {isInWatchlist ? (
-                        <Check className="w-4 h-4 text-white stroke-[2.5]" />
+                        <Check className="w-6 h-6 -my-1 text-white stroke-[2.5] shrink-0" />
                       ) : (
-                        <Plus className="w-4 h-4 text-white" />
+                        <Plus className="w-6 h-6 -my-1 text-white shrink-0" />
                       )}
-                      <span>My List</span>
+                      <span className="whitespace-nowrap">My List</span>
                     </button>
                   </div>
                 )
@@ -895,9 +1104,7 @@ export const HeroRecommendation: React.FC<HeroRecommendationProps> = ({
                 imageRef={imgRef}
                 src={backdropSrc}
                 fallbackTitle={show.title}
-                hideFallback={isVideoPlaying}
-                fallbackClassName="absolute inset-0 w-full h-full bg-black md:bg-[#0d0e12] flex items-center justify-center p-6 text-center select-none"
-                fallbackTextClassName="text-white/80 font-bold text-2xl font-sans"
+                hideFallback={true}
                 loading="eager"
                 decoding="async"
                 {...({ fetchPriority: 'high' } as any)}
@@ -916,13 +1123,27 @@ export const HeroRecommendation: React.FC<HeroRecommendationProps> = ({
                 <video
                   ref={videoRef}
                   poster={backdropSrc}
-                  autoPlay
                   muted={isMuted}
                   playsInline
                   controlsList="nodownload nofullscreen noremoteplayback"
                   disablePictureInPicture
                   onContextMenu={(e) => e.preventDefault()}
-                  onPlaying={() => {
+                  onPlay={(e) => {
+                    if (!canPlayHeroPreviewNow()) {
+                      try {
+                        e.currentTarget.pause();
+                      } catch {}
+                      setIsVideoPlaying(false);
+                    }
+                  }}
+                  onPlaying={(e) => {
+                    if (!canPlayHeroPreviewNow()) {
+                      try {
+                        e.currentTarget.pause();
+                      } catch {}
+                      setIsVideoPlaying(false);
+                      return;
+                    }
                     notifyPreviewStarted(`hero-rec::${show.id}`);
                     setIsVideoPlaying(true);
                     handleAutoplayStarted();
@@ -940,17 +1161,22 @@ export const HeroRecommendation: React.FC<HeroRecommendationProps> = ({
               )}
             </div>
 
-            {/* Subtle bottom-left corner glare for PNG title contrast (shows on BOTH backdrop & preview video, zero hard edges) */}
+            {/* Very light, clean bottom-left readability scrim (never muddy or grainy) */}
             <div
               className="absolute inset-0 pointer-events-none z-10"
               style={{
-                background: 'radial-gradient(ellipse 75% 65% at 0% 100%, rgba(0,0,0,0.65) 0%, rgba(0,0,0,0.25) 35%, rgba(0,0,0,0.04) 60%, transparent 80%)'
+                backgroundImage: !isLandscapeMobile
+                  ? [
+                      'linear-gradient(24deg, rgba(0,0,0,0.34) 0%, rgba(0,0,0,0.12) 28%, rgba(0,0,0,0) 54%)',
+                      'linear-gradient(to top, rgba(0,0,0,0.28) 0%, rgba(0,0,0,0.08) 18%, rgba(0,0,0,0) 36%)'
+                    ].join(', ')
+                  : 'radial-gradient(ellipse 65% 55% at 0% 100%, rgba(0,0,0,0.5) 0%, rgba(0,0,0,0.18) 35%, rgba(0,0,0,0.02) 65%, transparent 80%)'
               }}
             />
 
             {/* Top-Left Source Watermark (visible ONLY with video preview, NOT on poster or backdrop) */}
             {shouldLoadPreview && !videoError && isVideoPlaying && !isPreviewEnded && show.sourceWatermarkUrl && (
-              <div className="absolute top-4 left-5 sm:top-5 sm:left-6 md:top-6 md:left-8 z-20 pointer-events-none transition-opacity duration-300">
+              <div className="absolute top-3 left-3.5 sm:top-4 sm:left-4 md:top-4.5 md:left-5 xl:top-5 xl:left-6 z-20 pointer-events-none transition-opacity duration-300">
                 <img
                   src={show.sourceWatermarkUrl}
                   alt="Source Watermark"
@@ -962,7 +1188,7 @@ export const HeroRecommendation: React.FC<HeroRecommendationProps> = ({
 
             {/* Top-Right Circular Button: Mute/Unmute while playing, or Reload when preview ends */}
             {isPreviewEnded ? (
-              <div className="absolute top-4 right-5 sm:top-5 sm:right-6 md:top-6 md:right-8 z-20">
+              <div className="absolute top-3 right-3.5 sm:top-4 sm:right-4 md:top-4.5 md:right-5 xl:top-5 xl:right-6 z-20">
                 <button
                   onClick={(e) => {
                     e.stopPropagation();
@@ -976,7 +1202,7 @@ export const HeroRecommendation: React.FC<HeroRecommendationProps> = ({
               </div>
             ) : shouldLoadPreview && !videoError && isVideoPlaying && !isPreviewEnded ? (
               <div
-                className="absolute top-4 right-5 sm:top-5 sm:right-6 md:top-6 md:right-8 z-20"
+                className="absolute top-3 right-3.5 sm:top-4 sm:right-4 md:top-4.5 md:right-5 xl:top-5 xl:right-6 z-20"
                 onClick={(e) => e.stopPropagation()}
                 onPointerDown={(e) => e.stopPropagation()}
                 onTouchStart={(e) => e.stopPropagation()}
@@ -1002,7 +1228,7 @@ export const HeroRecommendation: React.FC<HeroRecommendationProps> = ({
 
             {/* Bottom-Right Tagline Pill (hidden on 16:9 mobile recommendation) */}
             {!isLandscapeMobile && (
-              <div className="absolute bottom-5 right-5 sm:bottom-7 sm:right-7 md:bottom-9 md:right-9 xl:bottom-10 xl:right-10 z-20 hidden sm:flex items-center">
+              <div className="absolute bottom-3.5 right-3.5 sm:bottom-4.5 sm:right-4.5 md:bottom-5 md:right-5 xl:bottom-6 xl:right-6 z-20 hidden sm:flex items-center">
                 <div className="bg-black/35 px-2.5 sm:px-3 py-1 sm:py-1.5 rounded-xl flex items-center gap-1.5 sm:gap-2 text-xs md:text-sm font-bold text-white shadow-md border-0 select-none">
                   <svg className="w-3.5 h-3.5 shrink-0" viewBox="0 0 24 24" fill="none">
                     <defs>
@@ -1028,48 +1254,77 @@ export const HeroRecommendation: React.FC<HeroRecommendationProps> = ({
               </div>
             )}
 
-            {/* Bottom-Left Hero Content (Title PNG Logo, Metadata, and Play/More Info buttons) */}
-            <div className="absolute bottom-4 left-4 right-4 sm:bottom-7 sm:left-7 sm:right-7 md:bottom-9 md:left-9 md:right-9 xl:bottom-10 xl:left-10 xl:right-10 z-20 origin-bottom-left flex flex-col items-start pointer-events-none">
-              {/* Show Title PNG Logo: Fixed Netflix 2.5:1 proportions (32% of desktop hero banner; 40% of 16:9 mobile card matching popout) */}
+            {/* Bottom-Left Hero Content (Title PNG Logo without shadow, Metadata on desktop, and Play/More Info buttons) */}
+            <div
+              className={`absolute ${
+                isLandscapeMobile
+                  ? 'bottom-2.5 left-2.5 right-2.5'
+                  : 'bottom-3.5 left-3.5 right-3.5 sm:bottom-4.5 sm:left-4.5 sm:right-4.5 md:bottom-5 md:left-5 md:right-5 xl:bottom-6 xl:left-6 xl:right-6'
+              } z-20 origin-bottom-left flex flex-col items-start pointer-events-none`}
+            >
+              {/* Show Title PNG Logo with tiered right-side empty-space shrink logic */}
               <div
                 ref={logoRef}
-                style={{
-                  transform: !isLandscapeMobile && isTitleShrunk ? 'scale(0.88)' : 'scale(1)',
-                  transformOrigin: 'bottom left',
-                  transition: !isLandscapeMobile && isTitleShrunk ? 'transform 1500ms linear' : 'none',
-                  willChange: 'transform'
-                }}
-                className={`relative mb-2 sm:mb-3 md:mb-3.5 self-start origin-bottom-left aspect-[2.5/1] overflow-hidden shrink-0 ${
+                style={
                   isLandscapeMobile
-                    ? 'w-[40%]'
-                    : 'w-[32%] min-w-[240px] max-w-[440px]'
+                    ? {
+                        transform: isVideoPlaying ? `scale(${shrunkLogoScale})` : 'scale(1)',
+                        transformOrigin: 'bottom left',
+                        transition: 'transform 340ms cubic-bezier(0.22, 1, 0.36, 1)',
+                        willChange: 'transform'
+                      }
+                    : {
+                        transform: isTitleShrunk ? `scale(${shrunkLogoScale})` : 'scale(1)',
+                        transformOrigin: 'bottom left',
+                        transition: isTitleShrunk && shrunkLogoScale < 0.999 ? 'transform 1500ms linear' : 'none',
+                        willChange: 'transform'
+                      }
+                }
+                className={`relative self-start origin-bottom-left overflow-hidden shrink-0 ${
+                  isLandscapeMobile
+                    ? 'mb-0 w-[68%] h-[82px] sm:h-[92px]'
+                    : 'mb-2 sm:mb-2.5 md:mb-3 w-[32%] min-w-[240px] max-w-[440px] aspect-[2.5/1]'
                 }`}
               >
-                <ShowTitleLogo show={show} fillContainer={true} align="left" />
+                <ShowTitleLogo
+                  show={show}
+                  fillContainer={true}
+                  align="left"
+                  noShadow={true}
+                  onImageLoad={(e) => {
+                    const img = e.currentTarget;
+                    if (img.naturalWidth > 0 && img.naturalHeight > 0) {
+                      logoNaturalSizeRef.current = { w: img.naturalWidth, h: img.naturalHeight };
+                      recomputeShrunkLogoScale();
+                    }
+                  }}
+                />
               </div>
 
-              {/* Metadata Line: On mobile layout, do NOT include year info or series/film info */}
-              <div className={`flex flex-wrap items-center gap-1.5 sm:gap-2 text-[11px] sm:text-xs md:text-sm xl:text-[14.5px] font-semibold text-white/90 ${isLandscapeMobile ? 'mb-0' : 'mb-2 sm:mb-4'} drop-shadow`}>
-                {!isMobileLayout && (
-                  <>
-                    <span>{show.type === 'movie' ? 'Film' : 'Series'}</span>
-                    <span className="text-white/60 font-bold">•</span>
-                  </>
-                )}
-                <span>{show.genres[0] || 'Drama'}</span>
-                {!isMobileLayout && (
-                  <>
-                    <span className="text-white/60 font-bold">•</span>
-                    <span>{show.releaseYear.split('-')[0].trim()}</span>
-                  </>
-                )}
-                <span className="text-white/60 font-bold">•</span>
-                <span>{show.durationOrSeasons}</span>
-                <span className="text-white/60 font-bold">•</span>
-                <span>{show.maturityRating}</span>
-              </div>
+              {/* Metadata Line: Hidden on Mobile 16:9 Wide Hero recommendation */}
+              {!isLandscapeMobile && (
+                <div className="flex flex-wrap items-center gap-1.5 sm:gap-2 text-[11px] sm:text-xs md:text-sm xl:text-[14.5px] font-semibold text-white/90 mb-2 sm:mb-3.5">
+                  {!isMobileLayout && (
+                    <>
+                      <span>{show.type === 'movie' ? 'Film' : 'Series'}</span>
+                      <span className="text-white/60 font-bold">•</span>
+                    </>
+                  )}
+                  <span>{show.genres[0] || 'Drama'}</span>
+                  {!isMobileLayout && (
+                    <>
+                      <span className="text-white/60 font-bold">•</span>
+                      <span>{show.releaseYear.split('-')[0].trim()}</span>
+                    </>
+                  )}
+                  <span className="text-white/60 font-bold">•</span>
+                  <span>{show.durationOrSeasons}</span>
+                  <span className="text-white/60 font-bold">•</span>
+                  <span>{show.maturityRating}</span>
+                </div>
+              )}
 
-              {/* Two Pill Buttons: Play & More Info (hidden on 16:9 mobile recommendation - tap anywhere opens details) */}
+              {/* Two Pill Buttons: Play & More Info (identical heights) */}
               {!isLandscapeMobile && (
                 <div className="flex items-center gap-3 sm:gap-4 pointer-events-auto">
                   <button
@@ -1077,13 +1332,21 @@ export const HeroRecommendation: React.FC<HeroRecommendationProps> = ({
                       e.stopPropagation();
                       onPlay(show);
                     }}
-                    className="pl-4 pr-5 sm:pl-5 sm:pr-6 xl:pl-6 xl:pr-7 py-2 sm:py-2.5 xl:py-3 rounded-full bg-white hover:bg-white/90 focus-visible:ring-2 focus-visible:ring-red-500 focus-visible:outline-none text-black font-bold text-[15px] sm:text-[17px] xl:text-[19px] flex items-center gap-1 sm:gap-1.5 shadow-xl cursor-pointer tracking-wide transition-colors"
-                    aria-label={`Play ${show.title}`}
+                    className="h-[38px] sm:h-[44px] xl:h-[48px] pl-4 pr-5.5 sm:pl-5 sm:pr-6.5 xl:pl-5.5 xl:pr-7 py-0 rounded-full bg-white hover:bg-white/90 focus-visible:ring-2 focus-visible:ring-red-500 focus-visible:outline-none text-black font-bold text-sm sm:text-base xl:text-[17px] tracking-wide leading-none flex items-center justify-center gap-0.5 shadow-xl cursor-pointer transition-colors"
+                    aria-label={`${show.isAvailable === false ? 'Trailer' : isMobileLayout ? (show.type === 'movie' ? 'Play Movie' : 'Play Series') : 'Play'} ${show.title}`}
                   >
-                    <svg className="w-5.5 h-5.5 sm:w-6.5 sm:h-6.5 xl:w-7.5 xl:h-7.5 shrink-0 fill-current" viewBox="0 0 24 24">
-                      <path d="M7.05 3.6A1.5 1.5 0 0 0 4.75 4.9v14.2a1.5 1.5 0 0 0 2.3 1.3l12.1-7.1a1.5 1.5 0 0 0 0-2.6L7.05 3.6z" />
+                    <svg className="w-6 h-6 sm:w-6 sm:h-6 xl:w-6.5 xl:h-6.5 -mr-0.5 shrink-0 fill-current" viewBox="0 0 24 24">
+                      <path d="M6.4 4.18A0.7 0.7 0 0 0 5.35 4.79v14.42a0.7 0.7 0 0 0 1.05 0.61l12.5-7.21a0.7 0.7 0 0 0 0-1.22L6.4 4.18Z" />
                     </svg>
-                    <span className="tracking-wide">Play</span>
+                    <span className="leading-none whitespace-nowrap">
+                      {show.isAvailable === false
+                        ? 'Trailer'
+                        : isMobileLayout
+                        ? show.type === 'movie'
+                          ? 'Play Movie'
+                          : 'Play Series'
+                        : 'Play'}
+                    </span>
                   </button>
 
                   {/* More Info button across all views (mobile, tablet, desktop) */}
@@ -1092,10 +1355,10 @@ export const HeroRecommendation: React.FC<HeroRecommendationProps> = ({
                       e.stopPropagation();
                       onOpenDetails(show, { sourceFeedType: 'other' });
                     }}
-                    className="px-5 sm:px-6 xl:px-6.5 py-2 sm:py-2.5 xl:py-3 rounded-full bg-white/20 hover:bg-white/30 backdrop-blur-none focus-visible:ring-2 focus-visible:ring-red-500 focus-visible:outline-none text-white font-semibold text-[14px] sm:text-[16px] xl:text-[17px] flex items-center justify-center transition-colors cursor-pointer shadow-md tracking-wide"
+                    className="h-[38px] sm:h-[44px] xl:h-[48px] px-4.5 sm:px-5.5 xl:px-6 py-0 rounded-full bg-white/20 hover:bg-white/30 backdrop-blur-none focus-visible:ring-2 focus-visible:ring-red-500 focus-visible:outline-none text-white font-semibold text-sm sm:text-base xl:text-[17px] leading-none flex items-center justify-center transition-colors cursor-pointer shadow-md"
                     aria-label={`More info about ${show.title}`}
                   >
-                    <span>More Info</span>
+                    <span className="leading-none">More Info</span>
                   </button>
                 </div>
               )}

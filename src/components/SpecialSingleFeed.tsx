@@ -2,9 +2,12 @@ import React, { useState, useRef, useEffect, useCallback, useMemo, useId } from 
 import { Show, DetailsOriginMeta } from '../types';
 import { ChevronLeft, ChevronRight, Volume2, VolumeX, Loader2, Play, Plus, Check, Info } from 'lucide-react';
 import { MediaImage } from './MediaImage';
+import { ShowTitleLogo } from './ShowTitleLogo';
 import { detectIsMobileDevice, useDeviceLayout } from '../utils/deviceLayout';
 import { notifyPreviewStarted } from '../utils/previewResumeTracker';
 import { useTopmostAutoPreview } from '../utils/autoPreviewCoordinator';
+import { formatButtonEpisodeLabel } from '../utils/episodeLabel';
+import { getLogoShrunkScale } from '../utils/logoShrink';
 
 interface SpecialSingleFeedProps {
   shows: Show[];
@@ -19,6 +22,7 @@ interface SpecialSingleFeedProps {
   isPaused?: boolean;
   isAnyOtherCardHovered?: boolean;
   isSearchSpotlight?: boolean;
+  desktopFeedScrollMode?: 'free' | 'fixed';
 }
 
 export const SpecialSingleFeed: React.FC<SpecialSingleFeedProps> = ({
@@ -33,7 +37,8 @@ export const SpecialSingleFeed: React.FC<SpecialSingleFeedProps> = ({
   isMobile = false,
   isPaused = false,
   isAnyOtherCardHovered = false,
-  isSearchSpotlight = false
+  isSearchSpotlight = false,
+  desktopFeedScrollMode = 'free'
 }) => {
   // Keep up to 4 curated shows in single special feed carousel (memoized for stable effect deps)
   const feedShows = useMemo(
@@ -56,6 +61,16 @@ export const SpecialSingleFeed: React.FC<SpecialSingleFeedProps> = ({
   const [isDesktopScrollBlackFade, setIsDesktopScrollBlackFade] = useState<boolean>(false);
   const [desktopNavPhase, setDesktopNavPhase] = useState<'idle' | 'exiting' | 'entering-prepare' | 'entering'>('idle');
   const [isMobileLogoShrunk, setIsMobileLogoShrunk] = useState<boolean>(false);
+  const [mobileLogoShrunkScaleMap, setMobileLogoShrunkScaleMap] = useState<Record<string, number>>({});
+  const [mobileMetrics, setMobileMetrics] = useState<{ cardWidth: number; viewportWidth: number }>(() => {
+    const vw = typeof window !== 'undefined' ? window.innerWidth : 390;
+    const cw = Math.min(vw - 54, 385);
+    return { cardWidth: cw, viewportWidth: vw };
+  });
+  const [hasDesktopNavigatedOnce, setHasDesktopNavigatedOnce] = useState<boolean>(false);
+  const isDesktopCyclic = Boolean(
+    !isMobileScreen && !isSearchSpotlight && desktopFeedScrollMode === 'fixed' && feedShows.length > 1
+  );
   const [localMuted, setLocalMuted] = useState<boolean>(isGlobalMuted);
   const [isInViewport, setIsInViewport] = useState<boolean>(true);
   const [isMobileCardFullyExposed, setIsMobileCardFullyExposed] = useState<boolean>(() => {
@@ -75,6 +90,7 @@ export const SpecialSingleFeed: React.FC<SpecialSingleFeedProps> = ({
   const mobileVideoRefs = useRef<(HTMLVideoElement | null)[]>([]);
   const mobileScrollRef = useRef<HTMLDivElement>(null);
   const mobileCardRefs = useRef<(HTMLDivElement | null)[]>([]);
+  const mobileLogoFrameRefs = useRef<(HTMLDivElement | null)[]>([]);
   const lastWheelTimeRef = useRef<number>(0);
   const desktopPosterAspectRef = useRef<Record<string, number>>({});
   const desktopVideoAspectRef = useRef<Record<string, number>>({});
@@ -140,6 +156,13 @@ export const SpecialSingleFeed: React.FC<SpecialSingleFeedProps> = ({
   const desktopNavTimerRef = useRef<number | null>(null);
   const desktopNavSettleTimerRef = useRef<number | null>(null);
   const desktopNavRafRef = useRef<number | null>(null);
+  const desktopSwipeRef = useRef<{
+    startX: number;
+    startY: number;
+    lastX: number;
+    locked: 'h' | 'v' | null;
+    active: boolean;
+  }>({ startX: 0, startY: 0, lastX: 0, locked: null, active: false });
 
   const effectiveMuted = onToggleGlobalMute !== undefined ? isGlobalMuted : localMuted;
   const currentShow = mobileFeedShows[currentIndex] || feedShows[0];
@@ -257,41 +280,119 @@ export const SpecialSingleFeed: React.FC<SpecialSingleFeedProps> = ({
     [isMobileScreen]
   );
 
-  // Desktop navigation handlers
+  // Desktop navigation handlers (cyclic when Fixed Scrolling is selected)
   const handlePrev = useCallback(
     (e?: React.MouseEvent) => {
       e?.stopPropagation();
       clearPreviewEndTimers();
-      if (currentIndex <= 0) return;
+      if (feedShows.length <= 1) return;
+      if (currentIndex <= 0) {
+        if (!isDesktopCyclic) return;
+        setHasDesktopNavigatedOnce(true);
+        startSlideTransition('prev', feedShows.length - 1);
+        return;
+      }
+      setHasDesktopNavigatedOnce(true);
       startSlideTransition('prev', Math.max(0, currentIndex - 1));
     },
-    [currentIndex, clearPreviewEndTimers, startSlideTransition]
+    [currentIndex, feedShows.length, isDesktopCyclic, clearPreviewEndTimers, startSlideTransition]
   );
 
   const handleNext = useCallback(
     (e?: React.MouseEvent) => {
       e?.stopPropagation();
       clearPreviewEndTimers();
-      if (currentIndex >= feedShows.length - 1) return;
+      if (feedShows.length <= 1) return;
+      if (currentIndex >= feedShows.length - 1) {
+        if (!isDesktopCyclic) return;
+        setHasDesktopNavigatedOnce(true);
+        startSlideTransition('next', 0);
+        return;
+      }
+      setHasDesktopNavigatedOnce(true);
       startSlideTransition('next', Math.min(feedShows.length - 1, currentIndex + 1));
     },
-    [currentIndex, feedShows.length, clearPreviewEndTimers, startSlideTransition]
+    [currentIndex, feedShows.length, isDesktopCyclic, clearPreviewEndTimers, startSlideTransition]
   );
 
-  // Trackpad horizontal swipe navigation on desktop with debounced step
-  const handleWheel = (e: React.WheelEvent) => {
-    if (Math.abs(e.deltaX) > 35 && Math.abs(e.deltaX) > Math.abs(e.deltaY)) {
+  const handlePrevRef = useRef(handlePrev);
+  handlePrevRef.current = handlePrev;
+  const handleNextRef = useRef(handleNext);
+  handleNextRef.current = handleNext;
+  const desktopWheelAccumRef = useRef<number>(0);
+  const desktopWheelLastTimeRef = useRef<number>(0);
+
+  // Non-passive horizontal wheel listener on desktop: prevents browser Back/Forward swipe gesture on right/left swipes
+  useEffect(() => {
+    if (isMobileScreen) return;
+    const el = containerRef.current;
+    if (!el) return;
+
+    let desktopWheelLocked = false;
+    let desktopWheelLockedDir = 0;
+    let desktopWheelLastEventTs = 0;
+    let desktopWheelMinDecayAbs = Infinity;
+
+    const handleNativeWheel = (e: WheelEvent) => {
+      // Only intercept horizontal swipe intent; never block vertical up/down page scrolling
+      if (Math.abs(e.deltaX) <= Math.abs(e.deltaY)) return;
+      e.preventDefault();
+
       const now = Date.now();
-      if (now - lastWheelTimeRef.current > 500) {
-        lastWheelTimeRef.current = now;
-        if (e.deltaX > 0) {
-          handleNext();
+      const absDelta = Math.abs(e.deltaX);
+      const signDelta = Math.sign(e.deltaX);
+      const gap = now - desktopWheelLastEventTs;
+      desktopWheelLastEventTs = now;
+
+      if (desktopWheelLocked) {
+        const pausedEnough = gap > 160;
+        const reversed = signDelta !== 0 && signDelta !== desktopWheelLockedDir && absDelta >= 12;
+        const freshPush =
+          now - lastWheelTimeRef.current >= 420 &&
+          absDelta >= Math.max(20, desktopWheelMinDecayAbs * 2.5 + 10);
+
+        if (pausedEnough || reversed || freshPush) {
+          desktopWheelLocked = false;
+          desktopWheelAccumRef.current = 0;
         } else {
-          handlePrev();
+          if (absDelta < desktopWheelMinDecayAbs) {
+            desktopWheelMinDecayAbs = absDelta;
+          }
+          desktopWheelAccumRef.current = 0;
+          return;
         }
       }
-    }
-  };
+
+      if (
+        now - desktopWheelLastTimeRef.current > 180 ||
+        (desktopWheelAccumRef.current !== 0 &&
+          Math.sign(desktopWheelAccumRef.current) !== signDelta)
+      ) {
+        desktopWheelAccumRef.current = 0;
+      }
+      desktopWheelLastTimeRef.current = now;
+      desktopWheelAccumRef.current += e.deltaX;
+
+      if (Math.abs(desktopWheelAccumRef.current) >= 48) {
+        const dir = desktopWheelAccumRef.current > 0 ? 'next' : 'prev';
+        desktopWheelLocked = true;
+        desktopWheelLockedDir = Math.sign(desktopWheelAccumRef.current);
+        desktopWheelMinDecayAbs = absDelta;
+        desktopWheelAccumRef.current = 0;
+        lastWheelTimeRef.current = now;
+        if (dir === 'next') {
+          handleNextRef.current();
+        } else {
+          handlePrevRef.current();
+        }
+      }
+    };
+
+    el.addEventListener('wheel', handleNativeWheel, { passive: false });
+    return () => {
+      el.removeEventListener('wheel', handleNativeWheel);
+    };
+  }, [isMobileScreen]);
 
   // Restore cached poster & video aspect ratios when active show changes (poster NEVER adopts video width)
   useEffect(() => {
@@ -414,6 +515,10 @@ export const SpecialSingleFeed: React.FC<SpecialSingleFeedProps> = ({
 
     startPreviewTimerRef.current = window.setTimeout(() => {
       startPreviewTimerRef.current = null;
+      const latest = readinessRef.current;
+      if (latest.isPaused || latest.isSearchSpotlight || document.hidden || !latest.isInViewport || !isDesktop50VisibleRef.current || !latest.isTopmostAutoPreview) {
+        return;
+      }
       // Mount and buffer <video> silently BEFORE fading poster out, so poster NEVER turns into a black void if video is slow/failing
       desktopPlayInitiatedRef.current = false;
       setIsVideoLoading(true);
@@ -439,7 +544,7 @@ export const SpecialSingleFeed: React.FC<SpecialSingleFeedProps> = ({
       startPreviewTimerRef.current = null;
     }
 
-    if (isSearchSpotlight) return;
+    if (isSearchSpotlight || isPaused) return;
 
     const activeShowItem = feedShows[currentIndex];
     const activeTrailer = activeShowItem?.trailerUrl || (activeShowItem as any)?.streamUrl;
@@ -458,6 +563,11 @@ export const SpecialSingleFeed: React.FC<SpecialSingleFeedProps> = ({
         scheduleDesktopPreviewStart();
       } else {
         startPreviewTimerRef.current = window.setTimeout(() => {
+          startPreviewTimerRef.current = null;
+          const latest = readinessRef.current;
+          if (latest.isPaused || latest.isSearchSpotlight || document.hidden || !latest.isInViewport || !latest.isTopmostAutoPreview) {
+            return;
+          }
           setIsVideoLoading(true);
           setShouldPlayVideo(true);
         }, 1500);
@@ -530,13 +640,17 @@ export const SpecialSingleFeed: React.FC<SpecialSingleFeedProps> = ({
     const visibleHeight = Math.max(0, visibleBottom - visibleTop);
     const visibleRatio = rect.height > 0 ? visibleHeight / rect.height : 0;
 
-    // Trigger fade-back as soon as the container hits the top navbar or bottom screen edge
-    // (fallback to >=85% visibility only if viewport itself is shorter than the card)
+    // Pause preview ONLY when 20% or more of container height gets under the top navbar or below the bottom screen edge
+    const amountUnderNav = Math.max(0, navBottom - rect.top);
+    const amountPastBottom = Math.max(0, rect.bottom - vh);
+    const is20PercentUnderNav = rect.height > 0 && amountUnderNav >= rect.height * 0.2;
+    const is20PercentPastBottom = rect.height > 0 && amountPastBottom >= rect.height * 0.2;
     const isClearOfEdges =
       rect.height > 0 &&
-      (availableBand >= rect.height + 2
-        ? rect.top >= navBottom && rect.bottom <= vh
-        : visibleRatio >= 0.85);
+      visibleHeight > 0 &&
+      !is20PercentUnderNav &&
+      !is20PercentPastBottom &&
+      visibleRatio >= 0.8;
 
     if (isClearOfEdges === isDesktop50VisibleRef.current) {
       return;
@@ -580,7 +694,7 @@ export const SpecialSingleFeed: React.FC<SpecialSingleFeedProps> = ({
             });
           });
           desktopBlackFadeTimerRef.current = null;
-        }, 380);
+        }, 540);
       }
     }
   }, [isMobileScreen, isSearchSpotlight]);
@@ -596,21 +710,30 @@ export const SpecialSingleFeed: React.FC<SpecialSingleFeedProps> = ({
     };
   }, [isMobileScreen, isSearchSpotlight, evaluateDesktopExposure]);
 
-  // Mobile layout: PNG logo starts big and shrinks down 10% after 0.5 second of preview start
+  // Mobile layout: PNG logo shrinks immediately and smoothly right when preview starts
   useEffect(() => {
     if (!isMobileScreen || !isVideoPlaying) {
       setIsMobileLogoShrunk(false);
       return;
     }
-    const timer = window.setTimeout(() => {
-      setIsMobileLogoShrunk(true);
-    }, 500);
-    return () => window.clearTimeout(timer);
+    setIsMobileLogoShrunk(true);
   }, [isMobileScreen, isVideoPlaying, currentIndex]);
 
   // Pause all preview videos immediately when isPaused is true, another card is hovered, or another auto-preview row is topmost
   useEffect(() => {
     if (isPaused || isAnyOtherCardHovered || isSearchSpotlight || !isTopmostAutoPreview) {
+      if (startPreviewTimerRef.current) {
+        window.clearTimeout(startPreviewTimerRef.current);
+        startPreviewTimerRef.current = null;
+      }
+      if (desktopPosterFadeTimerRef.current) {
+        window.clearTimeout(desktopPosterFadeTimerRef.current);
+        desktopPosterFadeTimerRef.current = null;
+      }
+      if (desktopBlackFadeTimerRef.current) {
+        window.clearTimeout(desktopBlackFadeTimerRef.current);
+        desktopBlackFadeTimerRef.current = null;
+      }
       desktopPlayInitiatedRef.current = false;
       setShouldPlayVideo(false);
       setIsVideoPlaying(false);
@@ -635,7 +758,18 @@ export const SpecialSingleFeed: React.FC<SpecialSingleFeedProps> = ({
   // Called on desktop <video onCanPlay>: only now that preview is buffered & ready do we fade poster out to black and start playback!
   const handleDesktopVideoReady = (vidEl: HTMLVideoElement, showId: string) => {
     setIsVideoLoading(false);
-    if (desktopPlayInitiatedRef.current) return;
+    const latest = readinessRef.current;
+    if (
+      desktopPlayInitiatedRef.current ||
+      !isDesktop50VisibleRef.current ||
+      latest.isPaused ||
+      latest.isSearchSpotlight ||
+      latest.isAnyOtherCardHovered ||
+      !latest.isTopmostAutoPreview ||
+      document.hidden
+    ) {
+      return;
+    }
     if (vidEl.videoWidth > 0 && vidEl.videoHeight > 0) {
       desktopVideoAspectRef.current[showId] = vidEl.videoWidth / vidEl.videoHeight;
     }
@@ -647,6 +781,20 @@ export const SpecialSingleFeed: React.FC<SpecialSingleFeedProps> = ({
     }
     desktopPosterFadeTimerRef.current = window.setTimeout(() => {
       desktopPosterFadeTimerRef.current = null;
+      const curReadiness = readinessRef.current;
+      if (
+        curReadiness.isPaused ||
+        curReadiness.isSearchSpotlight ||
+        !isDesktop50VisibleRef.current ||
+        !curReadiness.isTopmostAutoPreview ||
+        document.hidden
+      ) {
+        desktopPlayInitiatedRef.current = false;
+        setShouldPlayVideo(false);
+        setIsVideoPlaying(false);
+        setIsDesktopPosterFadedForPreview(false);
+        return;
+      }
       const vidRatio = desktopVideoAspectRef.current[showId];
       if (vidRatio) {
         setDesktopVideoAspect(vidRatio);
@@ -770,7 +918,7 @@ export const SpecialSingleFeed: React.FC<SpecialSingleFeedProps> = ({
         });
         previewFadeCleanupTimerRef.current = null;
 
-        if (currentIndex < feedShows.length - 1) {
+        if (currentIndex < feedShows.length - 1 || isDesktopCyclic) {
           previewEndedHoldTimerRef.current = window.setTimeout(() => {
             previewEndedHoldTimerRef.current = null;
             handleNext();
@@ -794,68 +942,262 @@ export const SpecialSingleFeed: React.FC<SpecialSingleFeedProps> = ({
     }
   };
 
-  // Mobile touch/scroll tracking so auto-scroll never fights manual swipe inertia
-  const scrollTimeoutRef = useRef<number | null>(null);
-  const isTouchingRef = useRef<boolean>(false);
-  const syncedFromScrollRef = useRef<boolean>(false);
+  // Mobile strict 1-card gentle trigger swipe (velocity-independent: soft/hard, fast/slow always advances 1 card gently)
+  const touchSwipeRef = useRef<{
+    startX: number;
+    startY: number;
+    lastX: number;
+    lastY: number;
+    axis: 'x' | 'y' | null;
+    triggered: boolean;
+  } | null>(null);
+  const mobileWheelAccumRef = useRef<number>(0);
+  const mobileWheelLastTimeRef = useRef<number>(0);
+  const mobileLastStepTimeRef = useRef<number>(0);
+  const suppressMobileClickUntilRef = useRef<number>(0);
+  const mobileExposureAfterSlideTimerRef = useRef<number | null>(null);
 
-  // Auto-advance horizontal scroll ONLY when changed programmatically (reverted old mobile behavior)
+  // Measure exact mobile card width & viewport width so the last card aligns flush with right margin (zero trailing space)
   useEffect(() => {
     if (!isMobileScreen) return;
-    if (syncedFromScrollRef.current) {
-      syncedFromScrollRef.current = false;
-      return;
-    }
-    const targetEl = mobileCardRefs.current[currentIndex];
-    if (targetEl) {
-      targetEl.scrollIntoView({
-        behavior: 'smooth',
-        inline: 'start',
-        block: 'nearest'
-      });
-    }
-  }, [currentIndex, isMobileScreen]);
-
-  const syncMobileIndexAfterSettle = useCallback(() => {
-    if (!isMobileScreen || !mobileScrollRef.current) return;
-    if (scrollTimeoutRef.current) {
-      window.clearTimeout(scrollTimeoutRef.current);
-    }
-    scrollTimeoutRef.current = window.setTimeout(() => {
-      if (isTouchingRef.current) return;
-      const container = mobileScrollRef.current;
-      if (!container) return;
+    const measureStep = () => {
+      const containerEl = mobileScrollRef.current;
       const firstCard = mobileCardRefs.current[0];
-      const stepWidth = firstCard ? firstCard.offsetWidth + 10 : Math.min(window.innerWidth - 54, 385) + 10;
-      const closestIdx = Math.max(
-        0,
-        Math.min(mobileFeedShows.length - 1, Math.round(container.scrollLeft / Math.max(1, stepWidth)))
+      const vw =
+        (containerEl && containerEl.clientWidth > 0 ? containerEl.clientWidth : 0) ||
+        (typeof window !== 'undefined' ? window.innerWidth : 390);
+      const cw =
+        firstCard && firstCard.offsetWidth > 0
+          ? firstCard.offsetWidth
+          : Math.min(vw - 54, 385);
+      setMobileMetrics((prev) =>
+        prev.cardWidth === cw && prev.viewportWidth === vw
+          ? prev
+          : { cardWidth: cw, viewportWidth: vw }
       );
-      if (closestIdx !== currentIndex) {
-        syncedFromScrollRef.current = true;
-        setCurrentIndex(closestIdx);
-      }
-    }, 160);
-  }, [currentIndex, isMobileScreen, mobileFeedShows.length]);
+    };
+    measureStep();
+    const firstCard = mobileCardRefs.current[0];
+    const containerEl = mobileScrollRef.current;
+    const ro = typeof ResizeObserver !== 'undefined' ? new ResizeObserver(measureStep) : null;
+    if (firstCard && ro) ro.observe(firstCard);
+    if (containerEl && ro) ro.observe(containerEl);
+    window.addEventListener('resize', measureStep, { passive: true });
+    return () => {
+      ro?.disconnect();
+      window.removeEventListener('resize', measureStep);
+    };
+  }, [isMobileScreen, mobileFeedShows.length, Boolean(currentShow)]);
 
-  const handleTouchStart = () => {
-    isTouchingRef.current = true;
-    setIsVideoPlaying(false);
-    setShouldPlayVideo(false);
-    if (scrollTimeoutRef.current) {
-      window.clearTimeout(scrollTimeoutRef.current);
+  // Re-check mobile card exposure cleanly after each gentle 1-card transition finishes
+  useEffect(() => {
+    if (!isMobileScreen) return;
+    if (mobileExposureAfterSlideTimerRef.current) {
+      window.clearTimeout(mobileExposureAfterSlideTimerRef.current);
     }
-  };
+    mobileExposureAfterSlideTimerRef.current = window.setTimeout(() => {
+      evaluateMobileCardExposure();
+      mobileExposureAfterSlideTimerRef.current = null;
+    }, 580);
+    return () => {
+      if (mobileExposureAfterSlideTimerRef.current) {
+        window.clearTimeout(mobileExposureAfterSlideTimerRef.current);
+      }
+    };
+  }, [currentIndex, isMobileScreen, evaluateMobileCardExposure]);
 
-  const handleTouchEnd = () => {
-    isTouchingRef.current = false;
-    syncMobileIndexAfterSettle();
-  };
+  // Non-passive mobile swipe listeners (touch, mouse pointer drag, and horizontal trackpad wheel):
+  // strictly 1-card gentle trigger swipe + prevents browser edge back gesture on right-swipe
+  useEffect(() => {
+    if (!isMobileScreen) return;
+    const el = mobileScrollRef.current;
+    if (!el) return;
 
-  const handleMobileScroll = useCallback(() => {
-    evaluateMobileCardExposure();
-    syncMobileIndexAfterSettle();
-  }, [evaluateMobileCardExposure, syncMobileIndexAfterSettle]);
+    const triggerMobileStep = (direction: 'next' | 'prev') => {
+      const targetIdx =
+        direction === 'next'
+          ? Math.min(mobileFeedShows.length - 1, currentIndexRef.current + 1)
+          : Math.max(0, currentIndexRef.current - 1);
+      if (targetIdx === currentIndexRef.current) return;
+      mobileLastStepTimeRef.current = Date.now();
+      suppressMobileClickUntilRef.current = Date.now() + 340;
+      clearPreviewEndTimers();
+      if (startPreviewTimerRef.current) {
+        window.clearTimeout(startPreviewTimerRef.current);
+        startPreviewTimerRef.current = null;
+      }
+      setIsVideoPlaying(false);
+      setShouldPlayVideo(false);
+      setIsVideoLoading(false);
+      setSlideDirection(direction);
+      setCurrentIndex(targetIdx);
+    };
+
+    const onTouchStartNative = (e: TouchEvent) => {
+      if (e.touches.length !== 1) return;
+      const t = e.touches[0];
+      touchSwipeRef.current = {
+        startX: t.clientX,
+        startY: t.clientY,
+        lastX: t.clientX,
+        lastY: t.clientY,
+        axis: null,
+        triggered: false
+      };
+    };
+
+    const onTouchMoveNative = (e: TouchEvent) => {
+      const state = touchSwipeRef.current;
+      if (!state || e.touches.length !== 1) return;
+      const t = e.touches[0];
+      state.lastX = t.clientX;
+      state.lastY = t.clientY;
+      const dx = t.clientX - state.startX;
+      const dy = t.clientY - state.startY;
+      const absX = Math.abs(dx);
+      const absY = Math.abs(dy);
+
+      if (!state.axis && (absX > 5 || absY > 5)) {
+        state.axis = absX >= absY * 0.85 ? 'x' : 'y';
+      }
+      if (state.axis !== 'x') return;
+
+      // Prevent browser back/forward swipe navigation while swiping horizontally on Single Special Feed
+      if (e.cancelable) {
+        e.preventDefault();
+      }
+
+      if (!state.triggered && absX >= 18) {
+        state.triggered = true;
+        triggerMobileStep(dx < 0 ? 'next' : 'prev');
+      }
+    };
+
+    const onTouchEndNative = () => {
+      const state = touchSwipeRef.current;
+      if (state && !state.triggered && state.axis === 'x') {
+        const dx = state.lastX - state.startX;
+        if (Math.abs(dx) >= 12) {
+          triggerMobileStep(dx < 0 ? 'next' : 'prev');
+        }
+      }
+      touchSwipeRef.current = null;
+    };
+
+    // Mouse drag support for mobile preview / desktop touch-emulation viewports
+    let mouseDrag: {
+      startX: number;
+      startY: number;
+      axis: 'x' | 'y' | null;
+      triggered: boolean;
+    } | null = null;
+
+    const onPointerDownNative = (e: PointerEvent) => {
+      if (e.pointerType !== 'mouse' || e.button !== 0) return;
+      mouseDrag = {
+        startX: e.clientX,
+        startY: e.clientY,
+        axis: null,
+        triggered: false
+      };
+    };
+
+    const onPointerMoveNative = (e: PointerEvent) => {
+      if (!mouseDrag || e.pointerType !== 'mouse') return;
+      const dx = e.clientX - mouseDrag.startX;
+      const dy = e.clientY - mouseDrag.startY;
+      const absX = Math.abs(dx);
+      const absY = Math.abs(dy);
+      if (!mouseDrag.axis && (absX > 5 || absY > 5)) {
+        mouseDrag.axis = absX >= absY ? 'x' : 'y';
+      }
+      if (mouseDrag.axis !== 'x') return;
+      if (!mouseDrag.triggered && absX >= 22) {
+        mouseDrag.triggered = true;
+        triggerMobileStep(dx < 0 ? 'next' : 'prev');
+      }
+    };
+
+    const onPointerUpNative = () => {
+      mouseDrag = null;
+    };
+
+    // Horizontal trackpad/wheel support in mobile layout (blocks browser Back swipe + strictly 1 card per swipe gesture)
+    let wheelGestureLocked = false;
+    let wheelLockedDir = 0;
+    let wheelLastEventTs = 0;
+    let wheelMinDecayAbs = Infinity;
+
+    const onWheelNative = (e: WheelEvent) => {
+      if (Math.abs(e.deltaX) <= Math.abs(e.deltaY)) return;
+      e.preventDefault();
+      const now = Date.now();
+      const absDelta = Math.abs(e.deltaX);
+      const signDelta = Math.sign(e.deltaX);
+      const gap = now - wheelLastEventTs;
+      wheelLastEventTs = now;
+
+      if (wheelGestureLocked) {
+        // Stay locked for the entire OS momentum/inertia tail so a hard swipe NEVER chains multiple cards.
+        // Only unlock after inertia pauses (>160ms gap), direction reverses, or a clear new physical swipe push occurs.
+        const pausedEnough = gap > 160;
+        const reversed = signDelta !== 0 && signDelta !== wheelLockedDir && absDelta >= 12;
+        const freshPush =
+          now - mobileLastStepTimeRef.current >= 420 &&
+          absDelta >= Math.max(20, wheelMinDecayAbs * 2.5 + 10);
+
+        if (pausedEnough || reversed || freshPush) {
+          wheelGestureLocked = false;
+          mobileWheelAccumRef.current = 0;
+        } else {
+          if (absDelta < wheelMinDecayAbs) {
+            wheelMinDecayAbs = absDelta;
+          }
+          mobileWheelAccumRef.current = 0;
+          return;
+        }
+      }
+
+      if (
+        now - mobileWheelLastTimeRef.current > 180 ||
+        (mobileWheelAccumRef.current !== 0 &&
+          Math.sign(mobileWheelAccumRef.current) !== signDelta)
+      ) {
+        mobileWheelAccumRef.current = 0;
+      }
+      mobileWheelLastTimeRef.current = now;
+      mobileWheelAccumRef.current += e.deltaX;
+      if (Math.abs(mobileWheelAccumRef.current) >= 34) {
+        const dir = mobileWheelAccumRef.current > 0 ? 'next' : 'prev';
+        wheelGestureLocked = true;
+        wheelLockedDir = Math.sign(mobileWheelAccumRef.current);
+        wheelMinDecayAbs = absDelta;
+        mobileWheelAccumRef.current = 0;
+        triggerMobileStep(dir);
+      }
+    };
+
+    el.addEventListener('touchstart', onTouchStartNative, { passive: true });
+    el.addEventListener('touchmove', onTouchMoveNative, { passive: false });
+    el.addEventListener('touchend', onTouchEndNative, { passive: true });
+    el.addEventListener('touchcancel', onTouchEndNative, { passive: true });
+    el.addEventListener('pointerdown', onPointerDownNative, { passive: true });
+    window.addEventListener('pointermove', onPointerMoveNative, { passive: true });
+    window.addEventListener('pointerup', onPointerUpNative, { passive: true });
+    window.addEventListener('pointercancel', onPointerUpNative, { passive: true });
+    el.addEventListener('wheel', onWheelNative, { passive: false });
+    return () => {
+      el.removeEventListener('touchstart', onTouchStartNative);
+      el.removeEventListener('touchmove', onTouchMoveNative);
+      el.removeEventListener('touchend', onTouchEndNative);
+      el.removeEventListener('touchcancel', onTouchEndNative);
+      el.removeEventListener('pointerdown', onPointerDownNative);
+      window.removeEventListener('pointermove', onPointerMoveNative);
+      window.removeEventListener('pointerup', onPointerUpNative);
+      window.removeEventListener('pointercancel', onPointerUpNative);
+      el.removeEventListener('wheel', onWheelNative);
+    };
+  }, [isMobileScreen, mobileFeedShows.length, Boolean(currentShow), clearPreviewEndTimers]);
 
   if (!feedShows || feedShows.length === 0 || !currentShow) return null;
 
@@ -883,17 +1225,30 @@ export const SpecialSingleFeed: React.FC<SpecialSingleFeedProps> = ({
       : desktopShow.durationOrSeasons || 'Movie';
 
   const watchLabel =
-    desktopShow.type === 'series'
-      ? `Watch S1 E1`
+    desktopShow.isAvailable === false
+      ? 'Trailer'
+      : desktopShow.type === 'series'
+      ? `Watch ${formatButtonEpisodeLabel(desktopShow, 1, 1)}`
       : 'Watch Now';
 
   const isMobileLandscapeMode = Boolean(isMobileScreen && isLandscape);
 
+  // Mobile track translate offset: cards 0..last-1 align to left padding, while last card aligns flush to right padding with previous card peeking on left
+  const mobileEdgePad = mobileMetrics.viewportWidth >= 640 ? 16 : 14;
+  const mobileCardGap = 10;
+  const mobileStepPx = mobileMetrics.cardWidth + mobileCardGap;
+  const mobileTotalTrackWidth =
+    mobileEdgePad * 2 +
+    mobileFeedShows.length * mobileMetrics.cardWidth +
+    Math.max(0, mobileFeedShows.length - 1) * mobileCardGap;
+  const mobileMaxTranslateX = Math.max(0, mobileTotalTrackWidth - mobileMetrics.viewportWidth);
+  const mobileTranslateX = Math.min(currentIndex * mobileStepPx, mobileMaxTranslateX);
+
   return (
     <section
       ref={containerRef}
-      onWheel={handleWheel}
-      className={`relative w-full ${isMobileLandscapeMode ? 'my-1' : 'my-2 sm:my-3'} select-none overflow-visible ${className}`}
+      style={{ overscrollBehaviorX: 'contain' }}
+      className={`relative w-full ${isMobileLandscapeMode ? 'my-1' : 'my-2 sm:my-3'} select-none overflow-visible overscroll-x-contain ${className}`}
     >
       {/* Mobile Ambient Glare */}
       {isMobileScreen && (
@@ -957,6 +1312,58 @@ export const SpecialSingleFeed: React.FC<SpecialSingleFeedProps> = ({
           <div className={`relative w-full group/specialsingle ${isSearchSpotlight ? 'px-4 md:px-8 xl:px-12' : 'max-w-[1850px] mx-auto px-8 md:px-12 xl:px-16'}`}>
             <div
               ref={desktopShowcaseRef}
+              style={{ touchAction: 'pan-y' }}
+              onTouchStart={(e) => {
+                if (feedShows.length <= 1 || e.touches.length !== 1) return;
+                const target = e.target as HTMLElement | null;
+                if (target?.closest('button, a, input, select, textarea')) return;
+                const touch = e.touches[0];
+                desktopSwipeRef.current = {
+                  startX: touch.clientX,
+                  startY: touch.clientY,
+                  lastX: touch.clientX,
+                  locked: null,
+                  active: true
+                };
+              }}
+              onTouchMove={(e) => {
+                const st = desktopSwipeRef.current;
+                if (!st.active || e.touches.length !== 1) return;
+                const touch = e.touches[0];
+                const dx = touch.clientX - st.startX;
+                const dy = touch.clientY - st.startY;
+                if (st.locked === null) {
+                  if (Math.abs(dx) > 12 && Math.abs(dx) > Math.abs(dy) * 1.2) {
+                    st.locked = 'h';
+                  } else if (Math.abs(dy) > 12) {
+                    st.locked = 'v';
+                    st.active = false;
+                    return;
+                  }
+                }
+                if (st.locked === 'h') {
+                  st.lastX = touch.clientX;
+                }
+              }}
+              onTouchEnd={() => {
+                const st = desktopSwipeRef.current;
+                if (!st.active) return;
+                const dx = st.lastX - st.startX;
+                const locked = st.locked;
+                st.active = false;
+                st.locked = null;
+                if (locked === 'h' && Math.abs(dx) >= 42) {
+                  if (dx < 0) {
+                    handleNext();
+                  } else {
+                    handlePrev();
+                  }
+                }
+              }}
+              onTouchCancel={() => {
+                desktopSwipeRef.current.active = false;
+                desktopSwipeRef.current.locked = null;
+              }}
               className="relative w-full rounded-2xl overflow-hidden bg-black shadow-2xl h-[340px] lg:h-[395px] xl:h-[430px] flex items-center"
             >
               {/* Far-Left Atmospheric Glow */}
@@ -983,7 +1390,7 @@ export const SpecialSingleFeed: React.FC<SpecialSingleFeedProps> = ({
                   className="absolute inset-0 w-full h-full bg-black will-change-transform"
                 >
                   <div
-                    className={`absolute inset-0 w-full h-full bg-black transition-opacity duration-[380ms] ease-out ${
+                    className={`absolute inset-0 w-full h-full bg-black transition-opacity duration-[540ms] ease-out ${
                       isVideoPlaying || isDesktopPosterFadedForPreview || isDesktopScrollBlackFade
                         ? 'opacity-0'
                         : 'opacity-100'
@@ -993,7 +1400,7 @@ export const SpecialSingleFeed: React.FC<SpecialSingleFeedProps> = ({
                       key={`desktop-backdrop-${desktopShow.id}`}
                       src={desktopBackdrop}
                       fallbackTitle={desktopShow.title}
-                      hideFallback={isVideoPlaying || isDesktopPosterFadedForPreview}
+                      hideFallback={true}
                       onLoad={(e) => {
                         const img = e.currentTarget;
                         if (img.naturalWidth > 0 && img.naturalHeight > 0) {
@@ -1002,8 +1409,6 @@ export const SpecialSingleFeed: React.FC<SpecialSingleFeedProps> = ({
                           setDesktopPosterAspect(ratio);
                         }
                       }}
-                      fallbackClassName="w-full h-full bg-black flex items-center justify-center p-6 text-center select-none"
-                      fallbackTextClassName="text-white/80 font-bold text-xl font-sans"
                       className="w-full h-full object-cover object-center"
                     />
                   </div>
@@ -1020,7 +1425,7 @@ export const SpecialSingleFeed: React.FC<SpecialSingleFeedProps> = ({
               </div>
 
               {/* Layer B: Independent Video Preview Container — uses its own video aspect width without ever widening the poster layer */}
-              {!isSearchSpotlight && desktopTrailer && shouldPlayVideo && isInViewport && isDesktop50Visible && !isPaused && (
+              {!isSearchSpotlight && desktopTrailer && shouldPlayVideo && isInViewport && !isPaused && (
                 <div
                   className="absolute top-0 bottom-0 right-0 h-full max-w-[80%] overflow-hidden bg-black pointer-events-none rounded-r-2xl z-[3]"
                   style={{
@@ -1066,15 +1471,15 @@ export const SpecialSingleFeed: React.FC<SpecialSingleFeedProps> = ({
                         setIsDesktopPosterFadedForPreview(false);
                       }}
                       onEnded={handleVideoEnded}
-                      className={`absolute inset-0 w-full h-full object-cover z-[3] transition-opacity duration-[380ms] ease-out ${
+                      className={`absolute inset-0 w-full h-full object-cover z-[3] transition-opacity duration-[540ms] ease-out ${
                         isVideoPlaying && !isDesktopScrollBlackFade ? 'opacity-100' : 'opacity-0'
                       }`}
                     />
                   </div>
 
-                  {/* Full Black Fade Layer when container hits top navbar / bottom edge */}
+                  {/* Full Black Fade Layer when container crosses 20% navbar/bottom edge */}
                   <div
-                    className={`absolute inset-0 bg-black pointer-events-none z-[4] transition-opacity duration-300 ${
+                    className={`absolute inset-0 bg-black pointer-events-none z-[4] transition-opacity duration-[540ms] ease-out ${
                       isDesktopScrollBlackFade ? 'opacity-100' : 'opacity-0'
                     }`}
                   />
@@ -1100,18 +1505,7 @@ export const SpecialSingleFeed: React.FC<SpecialSingleFeedProps> = ({
                 className="relative z-20 w-[44%] lg:w-[42%] p-8 lg:p-12 flex flex-col items-start gap-3"
               >
                 <div className="relative origin-left w-[225px] lg:w-[270px] max-w-full aspect-[2.5/1] overflow-hidden shrink-0 flex items-end">
-                  {desktopShow.titleLogoUrl ? (
-                    <img
-                      src={desktopShow.titleLogoUrl}
-                      alt={desktopShow.title}
-                      referrerPolicy="no-referrer"
-                      className="absolute inset-0 block w-full h-full max-w-full max-h-full object-contain object-bottom-left bg-transparent"
-                    />
-                  ) : (
-                    <h3 className="text-3xl lg:text-4xl font-black text-white tracking-tight">
-                      {desktopShow.title}
-                    </h3>
-                  )}
+                  <ShowTitleLogo show={desktopShow} fillContainer={true} align="left" noShadow={true} fallbackSize="md" />
                 </div>
 
                 <div className="flex items-center gap-2 text-xs lg:text-sm text-zinc-300 font-semibold flex-wrap">
@@ -1138,10 +1532,10 @@ export const SpecialSingleFeed: React.FC<SpecialSingleFeedProps> = ({
                 <div className="mt-1 flex items-center gap-2.5">
                   <button
                     onClick={() => onPlay(desktopShow)}
-                    className="px-5 py-2 rounded-full bg-white hover:bg-white/90 text-black font-bold text-xs lg:text-sm flex items-center gap-1.5 shadow-lg cursor-pointer transition-transform active:scale-95"
+                    className="px-5 py-2 rounded-full bg-white hover:bg-white/90 text-black font-bold text-xs lg:text-sm flex items-center gap-0.5 shadow-lg cursor-pointer transition-transform active:scale-95"
                   >
                     <svg className="w-4 h-4 fill-current shrink-0" viewBox="0 0 24 24">
-                      <path d="M7.05 3.6A1.5 1.5 0 0 0 4.75 4.9v14.2a1.5 1.5 0 0 0 2.3 1.3l12.1-7.1a1.5 1.5 0 0 0 0-2.6L7.05 3.6z" />
+                      <path d="M6.4 4.18A0.7 0.7 0 0 0 5.35 4.79v14.42a0.7 0.7 0 0 0 1.05 0.61l12.5-7.21a0.7 0.7 0 0 0 0-1.22L6.4 4.18Z" />
                     </svg>
                     <span>{watchLabel}</span>
                   </button>
@@ -1189,7 +1583,7 @@ export const SpecialSingleFeed: React.FC<SpecialSingleFeedProps> = ({
               )}
             </div>
 
-            {currentIndex > 0 && (
+            {(currentIndex > 0 || (isDesktopCyclic && hasDesktopNavigatedOnce)) && (
               <button
                 onClick={handlePrev}
                 aria-label="Previous show"
@@ -1199,7 +1593,7 @@ export const SpecialSingleFeed: React.FC<SpecialSingleFeedProps> = ({
               </button>
             )}
 
-            {currentIndex < feedShows.length - 1 && (
+            {(currentIndex < feedShows.length - 1 || isDesktopCyclic) && (
               <button
                 onClick={handleNext}
                 aria-label="Next show"
@@ -1216,18 +1610,23 @@ export const SpecialSingleFeed: React.FC<SpecialSingleFeedProps> = ({
       {/* MOBILE LAYOUT (Portrait & Landscape Mobile)                               */}
       {/* ========================================================================= */}
       {isMobileScreen && (
-      <div className="relative w-full overflow-hidden z-10">
+      <div
+        ref={mobileScrollRef}
+        onDragStart={(e) => e.preventDefault()}
+        style={{ touchAction: 'pan-y', overscrollBehaviorX: 'contain' }}
+        className="relative w-full overflow-hidden overscroll-x-contain z-10 select-none"
+      >
         <div
-          ref={mobileScrollRef}
-          onScroll={handleMobileScroll}
-          onTouchStart={handleTouchStart}
-          onTouchEnd={handleTouchEnd}
-          onTouchCancel={handleTouchEnd}
-          style={{ scrollPaddingLeft: '14px', WebkitOverflowScrolling: 'touch', willChange: 'scroll-position', touchAction: 'pan-x pan-y' }}
-          className="flex items-center overflow-x-auto snap-x overscroll-x-contain no-scrollbar scroll-pl-3.5 sm:scroll-pl-4 pl-3.5 sm:pl-4 pr-10 py-1.5 select-none relative z-10"
+          style={{
+            transform: `translate3d(-${mobileTranslateX}px, 0, 0)`,
+            transition: 'transform 560ms cubic-bezier(0.22, 1, 0.36, 1)',
+            willChange: 'transform'
+          }}
+          className="flex items-center pl-3.5 sm:pl-4 pr-3.5 sm:pr-4 py-1.5 select-none relative z-10 w-max"
         >
           {mobileFeedShows.map((showItem, idx) => {
             const isActive = idx === currentIndex;
+            const isLastMobileCard = idx === mobileFeedShows.length - 1;
             const itemBackdrop = showItem.mobileSpecialSingleFeedUrl || showItem.backdropUrl2 || showItem.backdropUrl || showItem.posterLandscapeUrl;
             const itemTrailer = showItem.trailerUrl || (showItem as any).streamUrl;
 
@@ -1239,20 +1638,22 @@ export const SpecialSingleFeed: React.FC<SpecialSingleFeedProps> = ({
                   mobileCardRefs.current[idx] = el;
                 }}
                 data-special-card="true"
-                className="relative shrink-0 snap-start mr-2.5 w-[calc(100vw-54px)] sm:w-[calc(100vw-3rem)] max-w-[385px]"
+                className={`relative shrink-0 ${isLastMobileCard ? '' : 'mr-2.5'} w-[calc(100vw-54px)] sm:w-[calc(100vw-3rem)] max-w-[385px]`}
               >
                 {/* The Card: Pure black base, zero bottom background seam beneath preview */}
                 <div
                   data-special-card-inner="true"
-                  onClick={(e) => onOpenDetails(showItem, { element: e.currentTarget, sourceFeedType: 'other', posterUrl: itemBackdrop })}
+                  onClick={(e) => {
+                    if (Date.now() < suppressMobileClickUntilRef.current) return;
+                    onOpenDetails(showItem, { element: e.currentTarget, sourceFeedType: 'other', posterUrl: itemBackdrop });
+                  }}
                   className="relative aspect-video w-full rounded-2xl overflow-hidden bg-black shadow-xl cursor-pointer"
                 >
                   {/* Base Backdrop Artwork (fades out once video frames roll) */}
                   <MediaImage
                     src={itemBackdrop}
                     fallbackTitle={showItem.title}
-                    hideFallback={isActive && isVideoPlaying}
-                    fallbackClassName="absolute inset-0 w-full h-full bg-black flex items-center justify-center p-4 text-center select-none"
+                    hideFallback={true}
                     className={`absolute inset-0 w-full h-full object-cover scale-[1.01] transition-opacity duration-400 ${
                       isActive && isVideoPlaying ? 'opacity-0' : 'opacity-100'
                     }`}
@@ -1310,26 +1711,59 @@ export const SpecialSingleFeed: React.FC<SpecialSingleFeedProps> = ({
                     </div>
                   )}
 
-                  {/* PNG Logo Inside Card (Fixed 2.5:1 proportion matching 40% of 16:9 card width) */}
-                  <div className="absolute bottom-3 left-3.5 sm:left-4 right-3 z-20 flex items-end justify-between gap-2.5 pointer-events-none">
+                  {/* Split-popout style bottom-left glare behind logo (no logo drop-shadow) */}
+                  <div
+                    className="absolute inset-0 pointer-events-none z-10"
+                    style={{
+                      background:
+                        'radial-gradient(ellipse 65% 55% at 0% 100%, rgba(0,0,0,0.5) 0%, rgba(0,0,0,0.18) 35%, rgba(0,0,0,0.02) 65%, transparent 80%)'
+                    }}
+                  />
+
+                  {/* PNG Logo Inside Card (reduced equal left and bottom inset matching Mobile 16:9 wide hero, tiered right-side empty-space shrink) */}
+                  <div className="absolute bottom-2.5 left-2.5 right-2.5 z-20 flex items-end justify-between gap-2.5 pointer-events-none">
                     <div
-                      className="relative origin-bottom-left w-[56%] aspect-[2.5/1] overflow-hidden shrink-0 flex items-end transition-transform duration-[450ms] ease-out"
+                      ref={(el) => {
+                        mobileLogoFrameRefs.current[idx] = el;
+                      }}
+                      className="relative origin-bottom-left w-[68%] max-w-[calc(100%-52px)] h-[82px] sm:h-[92px] overflow-hidden shrink-0 flex items-end"
                       style={{
-                        transform: isActive && isMobileLogoShrunk ? 'scale(0.77)' : 'scale(1)'
+                        transform:
+                          isActive && isMobileLogoShrunk
+                            ? `scale(${mobileLogoShrunkScaleMap[showItem.id] ?? 0.68})`
+                            : 'scale(1)',
+                        transition: 'transform 340ms cubic-bezier(0.22, 1, 0.36, 1)',
+                        willChange: 'transform'
                       }}
                     >
-                      {showItem.titleLogoUrl ? (
-                        <img
-                          src={showItem.titleLogoUrl}
-                          alt={showItem.title}
-                          referrerPolicy="no-referrer"
-                          className="absolute inset-0 block w-full h-full max-w-full max-h-full object-contain object-bottom-left"
-                        />
-                      ) : (
-                        <h4 className="text-white font-extrabold text-sm sm:text-base tracking-tight drop-shadow-md truncate">
-                          {showItem.title}
-                        </h4>
-                      )}
+                      <ShowTitleLogo
+                        show={showItem}
+                        fillContainer={true}
+                        align="left"
+                        noShadow={true}
+                        fallbackSize="sm"
+                        onImageLoad={(e) => {
+                          const img = e.currentTarget;
+                          const frameEl = mobileLogoFrameRefs.current[idx];
+                          if (frameEl && img.naturalWidth > 0 && img.naturalHeight > 0) {
+                            const rect = frameEl.getBoundingClientRect();
+                            if (rect.width > 0 && rect.height > 0) {
+                              const targetScale = getLogoShrunkScale(
+                                img.naturalWidth,
+                                img.naturalHeight,
+                                rect.width,
+                                rect.height,
+                                0.68
+                              );
+                              setMobileLogoShrunkScaleMap((prev) =>
+                                prev[showItem.id] === targetScale
+                                  ? prev
+                                  : { ...prev, [showItem.id]: targetScale }
+                              );
+                            }
+                          }
+                        }}
+                      />
                     </div>
 
                     {/* Play Action Button */}
@@ -1341,8 +1775,8 @@ export const SpecialSingleFeed: React.FC<SpecialSingleFeedProps> = ({
                       className="w-9 h-9 rounded-full bg-white text-black flex items-center justify-center cursor-pointer shadow-lg active:scale-90 transition-transform pointer-events-auto shrink-0"
                       aria-label={`Play ${showItem.title}`}
                     >
-                      <svg className="w-4.5 h-4.5 fill-current ml-0.5" viewBox="0 0 24 24">
-                        <path d="M7.05 3.6A1.5 1.5 0 0 0 4.75 4.9v14.2a1.5 1.5 0 0 0 2.3 1.3l12.1-7.1a1.5 1.5 0 0 0 0-2.6L7.05 3.6z" />
+                      <svg className="w-4 h-4 fill-current ml-0.5" viewBox="0 0 24 24">
+                        <path d="M6.4 4.18A0.7 0.7 0 0 0 5.35 4.79v14.42a0.7 0.7 0 0 0 1.05 0.61l12.5-7.21a0.7 0.7 0 0 0 0-1.22L6.4 4.18Z" />
                       </svg>
                     </button>
                   </div>

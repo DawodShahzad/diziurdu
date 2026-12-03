@@ -2,6 +2,8 @@ import React, { useEffect, useState, useRef, useMemo } from 'react';
 import { Show } from '../types';
 import { X, Play, Film, Plus, Check, Info, RotateCcw, Download, Trash2 } from 'lucide-react';
 import { ShareArrowIcon } from './ShareArrowIcon';
+import { resolveShowPlaybackState, formatButtonEpisodeLabel } from '../utils/episodeLabel';
+import { acquireScrollLock, releaseScrollLock } from '../utils/scrollLock';
 
 interface MobilePosterActionSheetProps {
   show: Show | null;
@@ -53,24 +55,30 @@ export const MobilePosterActionSheet: React.FC<MobilePosterActionSheetProps> = (
     return null;
   }, [show, propWatchProgress, isOpen]);
 
+  const playbackState = useMemo(
+    () => (show ? resolveShowPlaybackState(show, currentProgress) : null),
+    [show, currentProgress]
+  );
+
   const hasStartedWatching = Boolean(currentProgress);
   const isSeries = show?.type === 'series';
+  const currentSeasonNumber = currentProgress?.seasonNumber || 1;
   const episodeNumber = currentProgress?.episodeNumber || 1;
+  const currentEpisodeButtonLabel = show
+    ? formatButtonEpisodeLabel(show, currentSeasonNumber, episodeNumber)
+    : `E${episodeNumber}`;
+  const firstEpisodeButtonLabel = show
+    ? formatButtonEpisodeLabel(show, 1, 1)
+    : 'E1';
 
   useEffect(() => {
-    if (isOpen) {
-      document.body.style.overflow = 'hidden';
-      setDragY(0);
-      setIsDragging(false);
-      touchStartYRef.current = null;
-    } else {
-      document.body.style.overflow = '';
-      setDragY(0);
-      setIsDragging(false);
-      touchStartYRef.current = null;
-    }
+    setDragY(0);
+    setIsDragging(false);
+    touchStartYRef.current = null;
+    if (!isOpen) return;
+    acquireScrollLock();
     return () => {
-      document.body.style.overflow = '';
+      releaseScrollLock();
     };
   }, [isOpen]);
 
@@ -150,7 +158,7 @@ export const MobilePosterActionSheet: React.FC<MobilePosterActionSheetProps> = (
           transform: dragY > 0 ? `translateY(${dragY}px)` : undefined,
           transition: isDragging ? 'none' : 'transform 0.25s cubic-bezier(0.16, 1, 0.3, 1)'
         }}
-        className="w-full max-h-[85vh] overflow-y-auto bg-[#161618] border-t border-white/10 rounded-t-3xl px-5 pt-1.5 pb-[max(env(safe-area-inset-bottom),28px)] shadow-2xl animate-in slide-in-from-bottom duration-250 select-none custom-scrollbar relative"
+        className="w-full max-h-[85vh] overflow-y-auto bg-[#161618] border-t border-white/10 rounded-t-3xl px-5 pt-1.5 pb-[max(env(safe-area-inset-bottom),28px)] shadow-2xl animate-in slide-in-from-bottom duration-250 select-none no-scrollbar relative"
       >
         {/* Swiping bar */}
         <div
@@ -221,7 +229,11 @@ export const MobilePosterActionSheet: React.FC<MobilePosterActionSheetProps> = (
                   <Play className="w-5.5 h-5.5 fill-white text-white shrink-0" />
                 </div>
                 <span className="text-sm font-semibold">
-                  {isSeries ? `Resume Episode ${episodeNumber}` : 'Resume Movie'}
+                  {playbackState?.mode === 'next_episode'
+                    ? `Play Next (${playbackState.buttonEpisodeLabel || currentEpisodeButtonLabel})`
+                    : isSeries
+                    ? `Resume ${playbackState?.buttonEpisodeLabel || currentEpisodeButtonLabel}`
+                    : 'Resume Movie'}
                 </span>
               </button>
 
@@ -241,7 +253,7 @@ export const MobilePosterActionSheet: React.FC<MobilePosterActionSheetProps> = (
                   <RotateCcw className="w-4.5 h-4.5 text-white/90" />
                 </div>
                 <span className="text-sm font-semibold">
-                  {isSeries ? `Watch Episode ${episodeNumber} again` : 'Watch Movie again'}
+                  {isSeries ? `Watch ${currentEpisodeButtonLabel} again` : 'Watch Movie again'}
                 </span>
               </button>
 
@@ -333,14 +345,20 @@ export const MobilePosterActionSheet: React.FC<MobilePosterActionSheetProps> = (
               <button
                 onClick={() => {
                   onClose();
-                  onPlayShow(show);
+                  if (show.isAvailable === false) {
+                    onWatchTrailer(show);
+                  } else {
+                    onPlayShow(show);
+                  }
                 }}
                 className="w-full flex items-center gap-3.5 py-2.5 px-2 rounded-lg text-white hover:bg-white/10 active:bg-white/15 transition-colors cursor-pointer text-left"
               >
                 <div className="w-6 flex items-center justify-center">
                   <Play className="w-5.5 h-5.5 fill-white text-white shrink-0" />
                 </div>
-                <span className="text-sm font-semibold">{isSeries ? 'Play Episode 1' : 'Play Movie'}</span>
+                <span className="text-sm font-semibold">
+                  {show.isAvailable === false ? 'Trailer' : isSeries ? `Play ${firstEpisodeButtonLabel}` : 'Play Movie'}
+                </span>
               </button>
 
               <button

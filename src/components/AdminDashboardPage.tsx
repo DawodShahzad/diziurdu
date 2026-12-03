@@ -14,7 +14,8 @@ import {
   UserProfile,
   ProfilePictureGroup,
   NotificationItem,
-  ManagedGenreItem
+  ManagedGenreItem,
+  SettingsSheetLinkItem
 } from '../types';
 import {
   Film,
@@ -60,19 +61,42 @@ import {
   ChevronUp,
   Info,
   Bell,
-  Megaphone
+  Megaphone,
+  MessageSquarePlus,
+  Mail
 } from 'lucide-react';
 import { DiziLogo } from './DiziLogo';
 import { AdminArtworkManager } from './AdminArtworkManager';
 import { AdminLivePreviewEngine } from './AdminLivePreviewEngine';
 import { AdminAdsManagerTab } from './AdminAdsManagerTab';
 import { DEFAULT_GENRES } from './BrowseByGenreRow';
+import { getDefaultHelpCenterItems, getDefaultAboutSocialItems } from './AppSettingsModal';
 import fullBackupData from '../full_backup.json';
+import {
+  auth,
+  ADMIN_EMAIL,
+  isVerifiedAdminUser,
+  onAuthStateChanged,
+  signInWithGooglePopup,
+  fetchAllUsersFromFirestore,
+  fetchAllContentRequestsFromFirestore,
+  updateContentRequestStatusInFirestore,
+  deleteContentRequestFromFirestore,
+  fetchAllSupportMessagesFromFirestore,
+  updateSupportMessageStatusInFirestore,
+  deleteSupportMessageFromFirestore,
+  type FirestoreUserDirectoryRecord,
+  type FirestoreContentRequestRecord,
+  type ContentRequestStatus,
+  type FirestoreSupportMessageRecord,
+  type SupportMessageStatus,
+  type SupportMessageType,
+} from '../firebase';
 
 const INITIAL_CATEGORIES = ((fullBackupData as any)?.categoriesList as CategoryItem[]) || [];
 const INITIAL_PROFILE_PICTURE_GROUPS = ((fullBackupData as any)?.profilePictureGroups as ProfilePictureGroup[]) || [];
 
-export type AdminTab = 'overview' | 'shows' | 'feeds' | 'categories' | 'profiles' | 'notifications' | 'image_health' | 'video_health' | 'ads' | 'settings' | 'export_import';
+export type AdminTab = 'overview' | 'shows' | 'feeds' | 'categories' | 'profiles' | 'users' | 'requests' | 'messages' | 'notifications' | 'image_health' | 'video_health' | 'ads' | 'settings' | 'export_import';
 
 interface AdminDashboardPageProps {
   shows: Show[];
@@ -108,6 +132,225 @@ export const AdminDashboardPage: React.FC<AdminDashboardPageProps> = ({
   useEffect(() => {
     window.scrollTo({ top: 0, behavior: 'instant' });
   }, [activeTab]);
+
+  // Firestore Registered Users Directory State
+  const [registeredUsers, setRegisteredUsers] = useState<FirestoreUserDirectoryRecord[]>([]);
+  const [usersLoading, setUsersLoading] = useState<boolean>(false);
+  const [usersError, setUsersError] = useState<string | null>(null);
+  const [userSearchQuery, setUserSearchQuery] = useState<string>('');
+  const [adminAuthLoading, setAdminAuthLoading] = useState<boolean>(false);
+
+  const loadRegisteredUsers = async () => {
+    const currentUser = auth.currentUser;
+    if (!isVerifiedAdminUser(currentUser)) {
+      setRegisteredUsers([]);
+      setUsersLoading(false);
+      setUsersError(
+        currentUser?.email
+          ? `Signed in as ${currentUser.email}. For security, only the verified Admin Google account (${ADMIN_EMAIL}) can list registered users from Firestore.`
+          : `Sign in with your verified Admin Google account (${ADMIN_EMAIL}) to view registered users from Firestore.`
+      );
+      return;
+    }
+
+    setUsersLoading(true);
+    setUsersError(null);
+    try {
+      const list = await fetchAllUsersFromFirestore();
+      setRegisteredUsers(list);
+    } catch {
+      setUsersError(
+        `Unable to load users directory. Please sign in with the verified Admin Google account (${ADMIN_EMAIL}).`
+      );
+    } finally {
+      setUsersLoading(false);
+    }
+  };
+
+  // Firestore Content Requests State (lands directly from user Profile/Settings Request Content sheet)
+  const [contentRequests, setContentRequests] = useState<FirestoreContentRequestRecord[]>([]);
+  const [requestsLoading, setRequestsLoading] = useState<boolean>(false);
+  const [requestsError, setRequestsError] = useState<string | null>(null);
+  const [requestSearchQuery, setRequestSearchQuery] = useState<string>('');
+  const [requestStatusFilter, setRequestStatusFilter] = useState<'all' | ContentRequestStatus>('all');
+  const [requestBusyId, setRequestBusyId] = useState<string | null>(null);
+
+  const loadContentRequests = async () => {
+    const currentUser = auth.currentUser;
+    if (!isVerifiedAdminUser(currentUser)) {
+      setContentRequests([]);
+      setRequestsLoading(false);
+      setRequestsError(
+        currentUser?.email
+          ? `Signed in as ${currentUser.email}. For security, only the verified Admin Google account (${ADMIN_EMAIL}) can view user content requests from Firestore.`
+          : `Sign in with your verified Admin Google account (${ADMIN_EMAIL}) to view user content requests from Firestore.`
+      );
+      return;
+    }
+
+    setRequestsLoading(true);
+    setRequestsError(null);
+    try {
+      const list = await fetchAllContentRequestsFromFirestore();
+      setContentRequests(list);
+    } catch {
+      setRequestsError(
+        `Unable to load content requests. Please sign in with the verified Admin Google account (${ADMIN_EMAIL}).`
+      );
+    } finally {
+      setRequestsLoading(false);
+    }
+  };
+
+  const handleUpdateContentRequestStatus = async (
+    requestId: string,
+    nextStatus: ContentRequestStatus
+  ) => {
+    setRequestBusyId(requestId);
+    try {
+      await updateContentRequestStatusInFirestore(requestId, nextStatus);
+      setContentRequests((prev) =>
+        prev.map((r) => (r.id === requestId ? { ...r, status: nextStatus, updatedAtMs: Date.now() } : r))
+      );
+    } catch {
+      setRequestsError('Could not update request status. Make sure you are signed in as Admin.');
+    } finally {
+      setRequestBusyId(null);
+    }
+  };
+
+  const handleDeleteContentRequest = async (requestId: string) => {
+    setRequestBusyId(requestId);
+    try {
+      await deleteContentRequestFromFirestore(requestId);
+      setContentRequests((prev) => prev.filter((r) => r.id !== requestId));
+    } catch {
+      setRequestsError('Could not delete content request. Make sure you are signed in as Admin.');
+    } finally {
+      setRequestBusyId(null);
+    }
+  };
+
+  // Firestore DMCA Takedown & Contact Us Inbox State
+  const [supportMessages, setSupportMessages] = useState<FirestoreSupportMessageRecord[]>([]);
+  const [messagesLoading, setMessagesLoading] = useState<boolean>(false);
+  const [messagesError, setMessagesError] = useState<string | null>(null);
+  const [messageSearchQuery, setMessageSearchQuery] = useState<string>('');
+  const [messageTypeFilter, setMessageTypeFilter] = useState<'all' | SupportMessageType>('all');
+  const [messageStatusFilter, setMessageStatusFilter] = useState<'all' | SupportMessageStatus>('all');
+  const [messageBusyId, setMessageBusyId] = useState<string | null>(null);
+
+  const loadSupportMessages = async () => {
+    const currentUser = auth.currentUser;
+    if (!isVerifiedAdminUser(currentUser)) {
+      setSupportMessages([]);
+      setMessagesLoading(false);
+      setMessagesError(
+        currentUser?.email
+          ? `Signed in as ${currentUser.email}. For security, only the verified Admin Google account (${ADMIN_EMAIL}) can view DMCA & Contact messages from Firestore.`
+          : `Sign in with your verified Admin Google account (${ADMIN_EMAIL}) to view DMCA & Contact messages from Firestore.`
+      );
+      return;
+    }
+
+    setMessagesLoading(true);
+    setMessagesError(null);
+    try {
+      const list = await fetchAllSupportMessagesFromFirestore();
+      setSupportMessages(list);
+    } catch {
+      setMessagesError(
+        `Unable to load DMCA & Contact messages. Please sign in with the verified Admin Google account (${ADMIN_EMAIL}).`
+      );
+    } finally {
+      setMessagesLoading(false);
+    }
+  };
+
+  const handleUpdateSupportMessageStatus = async (
+    messageId: string,
+    nextStatus: SupportMessageStatus
+  ) => {
+    setMessageBusyId(messageId);
+    try {
+      await updateSupportMessageStatusInFirestore(messageId, nextStatus);
+      setSupportMessages((prev) =>
+        prev.map((m) => (m.id === messageId ? { ...m, status: nextStatus, updatedAtMs: Date.now() } : m))
+      );
+    } catch {
+      setMessagesError('Could not update message status. Make sure you are signed in as Admin.');
+    } finally {
+      setMessageBusyId(null);
+    }
+  };
+
+  const handleDeleteSupportMessage = async (messageId: string) => {
+    setMessageBusyId(messageId);
+    try {
+      await deleteSupportMessageFromFirestore(messageId);
+      setSupportMessages((prev) => prev.filter((m) => m.id !== messageId));
+    } catch {
+      setMessagesError('Could not delete message. Make sure you are signed in as Admin.');
+    } finally {
+      setMessageBusyId(null);
+    }
+  };
+
+  const handleAdminGoogleSignIn = async () => {
+    setAdminAuthLoading(true);
+    setUsersError(null);
+    setRequestsError(null);
+    setMessagesError(null);
+    try {
+      await signInWithGooglePopup();
+      await Promise.all([loadRegisteredUsers(), loadContentRequests(), loadSupportMessages()]);
+    } catch {
+      const msg = `Could not complete Google sign-in. Please sign in with ${ADMIN_EMAIL}.`;
+      setUsersError(msg);
+      setRequestsError(msg);
+      setMessagesError(msg);
+    } finally {
+      setAdminAuthLoading(false);
+    }
+  };
+
+  useEffect(() => {
+    if (activeTab !== 'users') return;
+    void loadRegisteredUsers();
+    const unsub = onAuthStateChanged(auth, () => {
+      void loadRegisteredUsers();
+    });
+    return () => unsub();
+  }, [activeTab]);
+
+  useEffect(() => {
+    if (activeTab !== 'requests') return;
+    void loadContentRequests();
+    const unsub = onAuthStateChanged(auth, () => {
+      void loadContentRequests();
+    });
+    return () => unsub();
+  }, [activeTab]);
+
+  useEffect(() => {
+    if (activeTab !== 'messages') return;
+    void loadSupportMessages();
+    const unsub = onAuthStateChanged(auth, () => {
+      void loadSupportMessages();
+    });
+    return () => unsub();
+  }, [activeTab]);
+
+  // Preload badge counts silently when verified admin opens dashboard
+  useEffect(() => {
+    const unsub = onAuthStateChanged(auth, (u) => {
+      if (isVerifiedAdminUser(u)) {
+        void loadContentRequests();
+        void loadSupportMessages();
+      }
+    });
+    return () => unsub();
+  }, []);
 
   // Search & Filters for Shows Table
   const [showSearch, setShowSearch] = useState('');
@@ -611,6 +854,7 @@ export const AdminDashboardPage: React.FC<AdminDashboardPageProps> = ({
     slug: (type === 'series' ? 'new-series-' : 'new-movie-') + Math.floor(Math.random() * 9000 + 1000),
     announcementPill: type === 'series' ? 'Season 1 Streaming Now' : 'Premiere Feature Film',
     is_recommended: true,
+    isAvailable: true,
     isSpecialSingleFeedEligible: false,
     fullSizeMoreInfoFixedWidthPoster: false,
     fullSizeMoreInfoFixedWidthVideo: false,
@@ -936,12 +1180,18 @@ export const AdminDashboardPage: React.FC<AdminDashboardPageProps> = ({
       return;
     }
 
+    const normalizedFormData: Show = {
+      ...formData,
+      movieStreamEnabled: formData.type === 'movie',
+      hasEpisodicContent: formData.type === 'series'
+    };
+
     if (isEditingExisting) {
-      onUpdateShows(shows.map((s) => (s.id === formData.id ? formData : s)));
-      notify(`Updated "${formData.title}" successfully.`);
+      onUpdateShows(shows.map((s) => (s.id === normalizedFormData.id ? normalizedFormData : s)));
+      notify(`Updated "${normalizedFormData.title}" successfully.`);
     } else {
-      onUpdateShows([formData, ...shows]);
-      notify(`Created new ${formData.type === 'movie' ? 'movie' : 'series'} "${formData.title}"!`);
+      onUpdateShows([normalizedFormData, ...shows]);
+      notify(`Created new ${normalizedFormData.type === 'movie' ? 'movie' : 'series'} "${normalizedFormData.title}"!`);
     }
 
     setModalMode('none');
@@ -1652,6 +1902,75 @@ export const AdminDashboardPage: React.FC<AdminDashboardPageProps> = ({
           </button>
 
           <button
+            onClick={() => setActiveTab('users')}
+            className={`w-full flex items-center gap-3 px-3.5 py-2.5 rounded-xl text-xs font-medium transition-colors cursor-pointer text-left justify-between ${
+              activeTab === 'users'
+                ? 'bg-[#272727] text-white font-semibold'
+                : 'text-zinc-400 hover:text-white hover:bg-[#1f1f1f]'
+            }`}
+          >
+            <div className="flex items-center gap-3">
+              <Shield className={`w-4 h-4 ${activeTab === 'users' ? 'text-red-500' : 'text-zinc-400'}`} />
+              <span>Registered Users</span>
+            </div>
+            {registeredUsers.length > 0 && (
+              <span className="text-[11px] px-1.5 py-0.2 rounded bg-black/40 text-zinc-400 font-mono">
+                {registeredUsers.length}
+              </span>
+            )}
+          </button>
+
+          <button
+            onClick={() => setActiveTab('requests')}
+            className={`w-full flex items-center gap-3 px-3.5 py-2.5 rounded-xl text-xs font-medium transition-colors cursor-pointer text-left justify-between ${
+              activeTab === 'requests'
+                ? 'bg-[#272727] text-white font-semibold'
+                : 'text-zinc-400 hover:text-white hover:bg-[#1f1f1f]'
+            }`}
+          >
+            <div className="flex items-center gap-3">
+              <MessageSquarePlus className={`w-4 h-4 ${activeTab === 'requests' ? 'text-red-500' : 'text-zinc-400'}`} />
+              <span>Content Requests</span>
+            </div>
+            {contentRequests.length > 0 && (
+              <span
+                className={`text-[11px] px-1.5 py-0.2 rounded font-mono ${
+                  contentRequests.some((r) => r.status === 'pending')
+                    ? 'bg-red-950 text-red-400 font-bold'
+                    : 'bg-black/40 text-zinc-400'
+                }`}
+              >
+                {contentRequests.filter((r) => r.status === 'pending').length || contentRequests.length}
+              </span>
+            )}
+          </button>
+
+          <button
+            onClick={() => setActiveTab('messages')}
+            className={`w-full flex items-center gap-3 px-3.5 py-2.5 rounded-xl text-xs font-medium transition-colors cursor-pointer text-left justify-between ${
+              activeTab === 'messages'
+                ? 'bg-[#272727] text-white font-semibold'
+                : 'text-zinc-400 hover:text-white hover:bg-[#1f1f1f]'
+            }`}
+          >
+            <div className="flex items-center gap-3">
+              <Mail className={`w-4 h-4 ${activeTab === 'messages' ? 'text-red-500' : 'text-zinc-400'}`} />
+              <span>DMCA & Contact</span>
+            </div>
+            {supportMessages.length > 0 && (
+              <span
+                className={`text-[11px] px-1.5 py-0.2 rounded font-mono ${
+                  supportMessages.some((m) => m.status === 'pending')
+                    ? 'bg-red-950 text-red-400 font-bold'
+                    : 'bg-black/40 text-zinc-400'
+                }`}
+              >
+                {supportMessages.filter((m) => m.status === 'pending').length || supportMessages.length}
+              </span>
+            )}
+          </button>
+
+          <button
             onClick={() => setActiveTab('notifications')}
             className={`w-full flex items-center gap-3 px-3.5 py-2.5 rounded-xl text-xs font-medium transition-colors cursor-pointer text-left justify-between ${
               activeTab === 'notifications'
@@ -1775,6 +2094,555 @@ export const AdminDashboardPage: React.FC<AdminDashboardPageProps> = ({
         {/* Right Main Panel Content - Single Clean Scroll Container (YouTube Studio Dark #0f0f0f) */}
         <main className="flex-1 p-4 sm:p-6 lg:p-8 w-full overflow-y-auto bg-[#0f0f0f] space-y-6 scroll-smooth min-h-0 [scrollbar-width:thin] [scrollbar-color:#333_transparent]">
           <div className="max-w-7xl mx-auto w-full space-y-6">
+          {/* ========================================================================= */}
+          {/* TAB: REGISTERED USERS DIRECTORY (FIRESTORE)                               */}
+          {/* ========================================================================= */}
+          {activeTab === 'users' && (
+            <div className="space-y-6 animate-in fade-in duration-150">
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+                <div>
+                  <h1 className="text-2xl font-bold text-white tracking-tight">Registered Users</h1>
+                  <p className="text-xs text-zinc-400 mt-1">
+                    Live Firestore directory showing user names, emails, phone numbers, handles, and account creation timestamps.
+                  </p>
+                </div>
+                <div className="flex items-center gap-2.5">
+                  <div className="relative">
+                    <Search className="w-3.5 h-3.5 text-zinc-400 absolute left-3 top-1/2 -translate-y-1/2" />
+                    <input
+                      type="text"
+                      value={userSearchQuery}
+                      onChange={(e) => setUserSearchQuery(e.target.value)}
+                      placeholder="Search name, email, phone, @handle..."
+                      className="bg-[#181818] border border-[#2c2c2c] focus:border-zinc-500 rounded-lg pl-8 pr-3 py-2 text-xs text-white placeholder-zinc-500 outline-none w-60"
+                    />
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => void loadRegisteredUsers()}
+                    disabled={usersLoading}
+                    className="flex items-center gap-1.5 px-3 py-2 rounded-lg bg-[#222] hover:bg-[#2d2d2d] text-xs font-semibold text-white border border-white/10 cursor-pointer disabled:opacity-50"
+                  >
+                    <RefreshCw className={`w-3.5 h-3.5 ${usersLoading ? 'animate-spin' : ''}`} />
+                    <span>Refresh</span>
+                  </button>
+                </div>
+              </div>
+
+              {usersError ? (
+                <div className="rounded-xl bg-amber-500/10 border border-amber-500/25 p-5 text-xs text-amber-200 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+                  <div className="flex items-start sm:items-center gap-3">
+                    <AlertTriangle className="w-4 h-4 text-amber-400 shrink-0 mt-0.5 sm:mt-0" />
+                    <span>{usersError}</span>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => void handleAdminGoogleSignIn()}
+                    disabled={adminAuthLoading}
+                    className="shrink-0 inline-flex items-center justify-center gap-2 px-4 py-2 rounded-lg bg-white text-black hover:bg-zinc-200 font-semibold text-xs transition-colors cursor-pointer disabled:opacity-60"
+                  >
+                    <Shield className="w-3.5 h-3.5" />
+                    <span>{adminAuthLoading ? 'Signing in...' : 'Sign in as Admin (Google)'}</span>
+                  </button>
+                </div>
+              ) : (
+                <div className="rounded-2xl bg-[#161616] border border-[#262626] overflow-hidden">
+                  <div className="overflow-x-auto">
+                    <table className="w-full text-left border-collapse">
+                      <thead>
+                        <tr className="border-b border-[#262626] bg-[#1c1c1c] text-[11px] uppercase tracking-wider text-zinc-400">
+                          <th className="py-3 px-4 font-semibold">Name</th>
+                          <th className="py-3 px-4 font-semibold">Email</th>
+                          <th className="py-3 px-4 font-semibold">Phone Number</th>
+                          <th className="py-3 px-4 font-semibold">Handle</th>
+                          <th className="py-3 px-4 font-semibold">Provider</th>
+                          <th className="py-3 px-4 font-semibold">Account Created</th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-[#222] text-xs">
+                        {usersLoading && registeredUsers.length === 0 ? (
+                          <tr>
+                            <td colSpan={6} className="py-10 text-center text-zinc-400">
+                              Loading registered users from Firestore...
+                            </td>
+                          </tr>
+                        ) : (
+                          (() => {
+                            const q = userSearchQuery.trim().toLowerCase();
+                            const filtered = q
+                              ? registeredUsers.filter((u) =>
+                                  [u.name, u.email, u.phone, u.handle, u.provider, u.uid]
+                                    .join(' ')
+                                    .toLowerCase()
+                                    .includes(q)
+                                )
+                              : registeredUsers;
+                            if (filtered.length === 0) {
+                              return (
+                                <tr>
+                                  <td colSpan={6} className="py-10 text-center text-zinc-500">
+                                    No registered users found.
+                                  </td>
+                                </tr>
+                              );
+                            }
+                            return filtered.map((u) => (
+                              <tr key={u.uid} className="hover:bg-white/[0.03] transition-colors">
+                                <td className="py-3 px-4 font-semibold text-white">
+                                  {u.name || <span className="text-zinc-500 font-normal">—</span>}
+                                </td>
+                                <td className="py-3 px-4 text-zinc-300 font-mono text-[11px]">
+                                  {u.email || '—'}
+                                </td>
+                                <td className="py-3 px-4 text-zinc-300">
+                                  {u.phone || <span className="text-zinc-600">—</span>}
+                                </td>
+                                <td className="py-3 px-4 text-zinc-300">
+                                  {u.handle ? `@${u.handle.replace(/^@/, '')}` : <span className="text-zinc-600">—</span>}
+                                </td>
+                                <td className="py-3 px-4">
+                                  <span className="px-2 py-0.5 rounded bg-white/[0.07] text-zinc-200 text-[11px] font-medium">
+                                    {u.provider || 'email'}
+                                  </span>
+                                </td>
+                                <td className="py-3 px-4 text-zinc-400 whitespace-nowrap">
+                                  {u.createdAtMs
+                                    ? new Date(u.createdAtMs).toLocaleString()
+                                    : '—'}
+                                </td>
+                              </tr>
+                            ));
+                          })()
+                        )}
+                      </tbody>
+                    </table>
+                  </div>
+                </div>
+              )}
+            </div>
+          )}
+
+          {/* ========================================================================= */}
+          {/* TAB: USER CONTENT REQUESTS (FIRESTORE)                                    */}
+          {/* ========================================================================= */}
+          {activeTab === 'requests' && (
+            <div className="space-y-6 animate-in fade-in duration-150">
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+                <div>
+                  <h1 className="text-2xl font-bold text-white tracking-tight">Content Requests</h1>
+                  <p className="text-xs text-zinc-400 mt-1">
+                    Live Firestore inbox of movie, series, and episode requests submitted directly by users from Profile &amp; Settings.
+                  </p>
+                </div>
+                <div className="flex flex-wrap items-center gap-2.5">
+                  <div className="relative">
+                    <Search className="w-3.5 h-3.5 text-zinc-400 absolute left-3 top-1/2 -translate-y-1/2" />
+                    <input
+                      type="text"
+                      value={requestSearchQuery}
+                      onChange={(e) => setRequestSearchQuery(e.target.value)}
+                      placeholder="Search request, user, @handle..."
+                      className="bg-[#181818] border border-[#2c2c2c] focus:border-zinc-500 rounded-lg pl-8 pr-3 py-2 text-xs text-white placeholder-zinc-500 outline-none w-56"
+                    />
+                  </div>
+                  <div className="flex items-center gap-1 bg-[#181818] p-1 rounded-lg border border-[#2c2c2c]">
+                    {(['all', 'pending', 'reviewed', 'added'] as const).map((statusKey) => (
+                      <button
+                        key={statusKey}
+                        type="button"
+                        onClick={() => setRequestStatusFilter(statusKey)}
+                        className={`px-2.5 py-1 rounded-md text-[11px] font-semibold capitalize transition-colors cursor-pointer ${
+                          requestStatusFilter === statusKey
+                            ? 'bg-red-600 text-white'
+                            : 'text-zinc-400 hover:text-white'
+                        }`}
+                      >
+                        {statusKey}
+                      </button>
+                    ))}
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => void loadContentRequests()}
+                    disabled={requestsLoading}
+                    className="flex items-center gap-1.5 px-3 py-2 rounded-lg bg-[#222] hover:bg-[#2d2d2d] text-xs font-semibold text-white border border-white/10 cursor-pointer disabled:opacity-50"
+                  >
+                    <RefreshCw className={`w-3.5 h-3.5 ${requestsLoading ? 'animate-spin' : ''}`} />
+                    <span>Refresh</span>
+                  </button>
+                </div>
+              </div>
+
+              {requestsError ? (
+                <div className="rounded-xl bg-amber-500/10 border border-amber-500/25 p-5 text-xs text-amber-200 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+                  <div className="flex items-start sm:items-center gap-3">
+                    <AlertTriangle className="w-4 h-4 text-amber-400 shrink-0 mt-0.5 sm:mt-0" />
+                    <span>{requestsError}</span>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => void handleAdminGoogleSignIn()}
+                    disabled={adminAuthLoading}
+                    className="shrink-0 inline-flex items-center justify-center gap-2 px-4 py-2 rounded-lg bg-white text-black hover:bg-zinc-200 font-semibold text-xs transition-colors cursor-pointer disabled:opacity-60"
+                  >
+                    <Shield className="w-3.5 h-3.5" />
+                    <span>{adminAuthLoading ? 'Signing in...' : 'Sign in as Admin (Google)'}</span>
+                  </button>
+                </div>
+              ) : (
+                <div className="rounded-2xl bg-[#161616] border border-[#262626] overflow-hidden">
+                  <div className="overflow-x-auto">
+                    <table className="w-full text-left border-collapse">
+                      <thead>
+                        <tr className="border-b border-[#262626] bg-[#1c1c1c] text-[11px] uppercase tracking-wider text-zinc-400">
+                          <th className="py-3 px-4 font-semibold">User</th>
+                          <th className="py-3 px-4 font-semibold">Requested Content</th>
+                          <th className="py-3 px-4 font-semibold">Device</th>
+                          <th className="py-3 px-4 font-semibold">Status</th>
+                          <th className="py-3 px-4 font-semibold">Submitted</th>
+                          <th className="py-3 px-4 font-semibold text-right">Actions</th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-[#222] text-xs">
+                        {requestsLoading && contentRequests.length === 0 ? (
+                          <tr>
+                            <td colSpan={6} className="py-10 text-center text-zinc-400">
+                              Loading content requests from Firestore...
+                            </td>
+                          </tr>
+                        ) : (
+                          (() => {
+                            const q = requestSearchQuery.trim().toLowerCase();
+                            const filtered = contentRequests.filter((r) => {
+                              if (requestStatusFilter !== 'all' && r.status !== requestStatusFilter) {
+                                return false;
+                              }
+                              if (!q) return true;
+                              return [r.message, r.userName, r.userEmail, r.userHandle, r.platform, r.status]
+                                .join(' ')
+                                .toLowerCase()
+                                .includes(q);
+                            });
+
+                            if (filtered.length === 0) {
+                              return (
+                                <tr>
+                                  <td colSpan={6} className="py-10 text-center text-zinc-500">
+                                    No content requests found.
+                                  </td>
+                                </tr>
+                              );
+                            }
+
+                            return filtered.map((req) => (
+                              <tr key={req.id} className="hover:bg-white/[0.03] transition-colors align-top">
+                                <td className="py-3.5 px-4 whitespace-nowrap">
+                                  <div className="font-semibold text-white">
+                                    {req.userName || 'Viewer'}
+                                  </div>
+                                  <div className="text-[11px] text-zinc-400 mt-0.5">
+                                    {req.userHandle ? `@${req.userHandle.replace(/^@/, '')}` : req.userEmail || '—'}
+                                  </div>
+                                  {req.userHandle && req.userEmail && (
+                                    <div className="text-[10px] text-zinc-500 font-mono">
+                                      {req.userEmail}
+                                    </div>
+                                  )}
+                                </td>
+                                <td className="py-3.5 px-4 max-w-md">
+                                  <p className="text-zinc-100 leading-relaxed whitespace-pre-wrap break-words">
+                                    {req.message}
+                                  </p>
+                                </td>
+                                <td className="py-3.5 px-4 whitespace-nowrap">
+                                  <span className="px-2 py-0.5 rounded bg-white/[0.07] text-zinc-300 text-[11px] font-medium capitalize">
+                                    {req.platform}
+                                  </span>
+                                </td>
+                                <td className="py-3.5 px-4 whitespace-nowrap">
+                                  <select
+                                    value={req.status}
+                                    disabled={requestBusyId === req.id}
+                                    onChange={(e) =>
+                                      void handleUpdateContentRequestStatus(
+                                        req.id,
+                                        e.target.value as ContentRequestStatus
+                                      )
+                                    }
+                                    className={`rounded-lg px-2.5 py-1 text-[11px] font-bold border outline-none cursor-pointer disabled:opacity-50 ${
+                                      req.status === 'added'
+                                        ? 'bg-emerald-500/15 border-emerald-500/40 text-emerald-300'
+                                        : req.status === 'reviewed'
+                                        ? 'bg-sky-500/15 border-sky-500/40 text-sky-300'
+                                        : 'bg-amber-500/15 border-amber-500/40 text-amber-300'
+                                    }`}
+                                  >
+                                    <option value="pending" className="bg-[#181818] text-white">Pending</option>
+                                    <option value="reviewed" className="bg-[#181818] text-white">Reviewed</option>
+                                    <option value="added" className="bg-[#181818] text-white">Added</option>
+                                  </select>
+                                </td>
+                                <td className="py-3.5 px-4 text-zinc-400 whitespace-nowrap">
+                                  {req.createdAtMs ? new Date(req.createdAtMs).toLocaleString() : '—'}
+                                </td>
+                                <td className="py-3.5 px-4 text-right whitespace-nowrap">
+                                  <button
+                                    type="button"
+                                    disabled={requestBusyId === req.id}
+                                    onClick={() => void handleDeleteContentRequest(req.id)}
+                                    className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-red-600/15 hover:bg-red-600/30 text-red-400 text-[11px] font-semibold cursor-pointer disabled:opacity-50 transition-colors"
+                                    title="Delete request"
+                                  >
+                                    <Trash2 className="w-3.5 h-3.5" />
+                                    <span>Delete</span>
+                                  </button>
+                                </td>
+                              </tr>
+                            ));
+                          })()
+                        )}
+                      </tbody>
+                    </table>
+                  </div>
+                </div>
+              )}
+            </div>
+          )}
+
+          {/* ========================================================================= */}
+          {/* TAB: DMCA TAKEDOWN & CONTACT US INBOX (FIRESTORE)                         */}
+          {/* ========================================================================= */}
+          {activeTab === 'messages' && (
+            <div className="space-y-6 animate-in fade-in duration-150">
+              <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4">
+                <div>
+                  <h1 className="text-2xl font-bold text-white tracking-tight">DMCA & Contact Inbox</h1>
+                  <p className="text-xs text-zinc-400 mt-1">
+                    DMCA takedown notices and Contact Us submissions delivered directly from your website footer.
+                  </p>
+                </div>
+
+                <div className="flex flex-wrap items-center gap-2">
+                  <div className="relative">
+                    <Search className="w-3.5 h-3.5 text-zinc-400 absolute left-3 top-1/2 -translate-y-1/2" />
+                    <input
+                      type="text"
+                      value={messageSearchQuery}
+                      onChange={(e) => setMessageSearchQuery(e.target.value)}
+                      placeholder="Search sender, subject, URL..."
+                      className="pl-8 pr-3 py-2 rounded-lg bg-[#181818] border border-[#2c2c2c] text-xs text-white placeholder-zinc-500 focus:outline-none focus:border-red-500 w-52"
+                    />
+                  </div>
+                  <div className="flex items-center gap-1 bg-[#181818] p-1 rounded-lg border border-[#2c2c2c]">
+                    {(['all', 'dmca', 'contact'] as const).map((typeKey) => (
+                      <button
+                        key={typeKey}
+                        type="button"
+                        onClick={() => setMessageTypeFilter(typeKey)}
+                        className={`px-2.5 py-1 rounded-md text-[11px] font-semibold transition-colors cursor-pointer ${
+                          messageTypeFilter === typeKey
+                            ? 'bg-white text-black'
+                            : 'text-zinc-400 hover:text-white'
+                        }`}
+                      >
+                        {typeKey === 'all' ? 'All' : typeKey === 'dmca' ? 'DMCA' : 'Contact'}
+                      </button>
+                    ))}
+                  </div>
+                  <div className="flex items-center gap-1 bg-[#181818] p-1 rounded-lg border border-[#2c2c2c]">
+                    {(['all', 'pending', 'reviewed', 'resolved'] as const).map((statusKey) => (
+                      <button
+                        key={statusKey}
+                        type="button"
+                        onClick={() => setMessageStatusFilter(statusKey)}
+                        className={`px-2.5 py-1 rounded-md text-[11px] font-semibold capitalize transition-colors cursor-pointer ${
+                          messageStatusFilter === statusKey
+                            ? 'bg-red-600 text-white'
+                            : 'text-zinc-400 hover:text-white'
+                        }`}
+                      >
+                        {statusKey}
+                      </button>
+                    ))}
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => void loadSupportMessages()}
+                    disabled={messagesLoading}
+                    className="flex items-center gap-1.5 px-3 py-2 rounded-lg bg-[#222] hover:bg-[#2d2d2d] text-xs font-semibold text-white border border-white/10 cursor-pointer disabled:opacity-50"
+                  >
+                    <RefreshCw className={`w-3.5 h-3.5 ${messagesLoading ? 'animate-spin' : ''}`} />
+                    <span>Refresh</span>
+                  </button>
+                </div>
+              </div>
+
+              {messagesError ? (
+                <div className="rounded-xl bg-amber-500/10 border border-amber-500/25 p-5 text-xs text-amber-200 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+                  <div className="flex items-start sm:items-center gap-3">
+                    <AlertTriangle className="w-4 h-4 text-amber-400 shrink-0 mt-0.5 sm:mt-0" />
+                    <span>{messagesError}</span>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => void handleAdminGoogleSignIn()}
+                    disabled={adminAuthLoading}
+                    className="shrink-0 inline-flex items-center justify-center gap-2 px-4 py-2 rounded-lg bg-white text-black hover:bg-zinc-200 font-semibold text-xs transition-colors cursor-pointer disabled:opacity-60"
+                  >
+                    <Shield className="w-3.5 h-3.5" />
+                    <span>{adminAuthLoading ? 'Signing in...' : 'Sign in as Admin (Google)'}</span>
+                  </button>
+                </div>
+              ) : (
+                <div className="rounded-2xl bg-[#161616] border border-[#262626] overflow-hidden">
+                  <div className="overflow-x-auto">
+                    <table className="w-full text-left border-collapse">
+                      <thead>
+                        <tr className="border-b border-[#262626] bg-[#1c1c1c] text-[11px] uppercase tracking-wider text-zinc-400">
+                          <th className="py-3 px-4 font-semibold">Type</th>
+                          <th className="py-3 px-4 font-semibold">Sender</th>
+                          <th className="py-3 px-4 font-semibold">Details & Message</th>
+                          <th className="py-3 px-4 font-semibold">Status</th>
+                          <th className="py-3 px-4 font-semibold">Submitted</th>
+                          <th className="py-3 px-4 font-semibold text-right">Actions</th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-[#222] text-xs">
+                        {messagesLoading && supportMessages.length === 0 ? (
+                          <tr>
+                            <td colSpan={6} className="py-10 text-center text-zinc-400">
+                              Loading DMCA & Contact messages from Firestore...
+                            </td>
+                          </tr>
+                        ) : (
+                          (() => {
+                            const q = messageSearchQuery.trim().toLowerCase();
+                            const filtered = supportMessages.filter((m) => {
+                              if (messageTypeFilter !== 'all' && m.type !== messageTypeFilter) {
+                                return false;
+                              }
+                              if (messageStatusFilter !== 'all' && m.status !== messageStatusFilter) {
+                                return false;
+                              }
+                              if (!q) return true;
+                              return [m.type, m.name, m.email, m.subject, m.url, m.message, m.status]
+                                .join(' ')
+                                .toLowerCase()
+                                .includes(q);
+                            });
+
+                            if (filtered.length === 0) {
+                              return (
+                                <tr>
+                                  <td colSpan={6} className="py-10 text-center text-zinc-500">
+                                    No DMCA notices or Contact messages found.
+                                  </td>
+                                </tr>
+                              );
+                            }
+
+                            return filtered.map((msg) => {
+                              const isSafeHttpUrl = /^https?:\/\//i.test(msg.url.trim());
+                              return (
+                                <tr key={msg.id} className="hover:bg-white/[0.03] transition-colors align-top">
+                                  <td className="py-3.5 px-4 whitespace-nowrap">
+                                    <span
+                                      className={`inline-flex items-center gap-1 px-2 py-0.5 rounded text-[11px] font-bold uppercase tracking-wide border ${
+                                        msg.type === 'dmca'
+                                          ? 'bg-rose-500/15 border-rose-500/35 text-rose-300'
+                                          : 'bg-sky-500/15 border-sky-500/35 text-sky-300'
+                                      }`}
+                                    >
+                                      {msg.type === 'dmca' ? 'DMCA' : 'Contact'}
+                                    </span>
+                                  </td>
+                                  <td className="py-3.5 px-4 whitespace-nowrap">
+                                    <div className="font-semibold text-white">
+                                      {msg.name || 'Visitor'}
+                                    </div>
+                                    <div className="text-[11px] text-zinc-400 font-mono mt-0.5">
+                                      {msg.email || '—'}
+                                    </div>
+                                  </td>
+                                  <td className="py-3.5 px-4 max-w-md space-y-1.5">
+                                    {msg.subject && (
+                                      <div className="font-semibold text-white">
+                                        {msg.subject}
+                                      </div>
+                                    )}
+                                    {msg.url && (
+                                      <div className="text-[11px] text-amber-300 break-all">
+                                        <span className="text-zinc-500 mr-1">Target:</span>
+                                        {isSafeHttpUrl ? (
+                                          <a
+                                            href={msg.url.trim()}
+                                            target="_blank"
+                                            rel="noopener noreferrer"
+                                            className="underline hover:text-amber-200 inline-flex items-center gap-1"
+                                          >
+                                            <span>{msg.url}</span>
+                                            <ExternalLink className="w-3 h-3 shrink-0" />
+                                          </a>
+                                        ) : (
+                                          <span>{msg.url}</span>
+                                        )}
+                                      </div>
+                                    )}
+                                    <p className="text-zinc-200 leading-relaxed whitespace-pre-wrap break-words">
+                                      {msg.message}
+                                    </p>
+                                  </td>
+                                  <td className="py-3.5 px-4 whitespace-nowrap">
+                                    <select
+                                      value={msg.status}
+                                      disabled={messageBusyId === msg.id}
+                                      onChange={(e) =>
+                                        void handleUpdateSupportMessageStatus(
+                                          msg.id,
+                                          e.target.value as SupportMessageStatus
+                                        )
+                                      }
+                                      className={`rounded-lg px-2.5 py-1 text-[11px] font-bold border outline-none cursor-pointer disabled:opacity-50 ${
+                                        msg.status === 'resolved'
+                                          ? 'bg-emerald-500/15 border-emerald-500/40 text-emerald-300'
+                                          : msg.status === 'reviewed'
+                                          ? 'bg-sky-500/15 border-sky-500/40 text-sky-300'
+                                          : 'bg-amber-500/15 border-amber-500/40 text-amber-300'
+                                      }`}
+                                    >
+                                      <option value="pending" className="bg-[#181818] text-white">Pending</option>
+                                      <option value="reviewed" className="bg-[#181818] text-white">Reviewed</option>
+                                      <option value="resolved" className="bg-[#181818] text-white">Resolved</option>
+                                    </select>
+                                  </td>
+                                  <td className="py-3.5 px-4 text-zinc-400 whitespace-nowrap">
+                                    {msg.createdAtMs ? new Date(msg.createdAtMs).toLocaleString() : '—'}
+                                  </td>
+                                  <td className="py-3.5 px-4 text-right whitespace-nowrap">
+                                    <button
+                                      type="button"
+                                      disabled={messageBusyId === msg.id}
+                                      onClick={() => void handleDeleteSupportMessage(msg.id)}
+                                      className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-red-600/15 hover:bg-red-600/30 text-red-400 text-[11px] font-semibold cursor-pointer disabled:opacity-50 transition-colors"
+                                      title="Delete message"
+                                    >
+                                      <Trash2 className="w-3.5 h-3.5" />
+                                      <span>Delete</span>
+                                    </button>
+                                  </td>
+                                </tr>
+                              );
+                            });
+                          })()
+                        )}
+                      </tbody>
+                    </table>
+                  </div>
+                </div>
+              )}
+            </div>
+          )}
+
           {/* ========================================================================= */}
           {/* TAB 1: OVERVIEW & 24H TOP 10 METRICS                                      */}
           {/* ========================================================================= */}
@@ -1907,9 +2775,14 @@ export const AdminDashboardPage: React.FC<AdminDashboardPageProps> = ({
                           <div className="min-w-0">
                             <p className="text-xs font-bold text-white truncate flex items-center gap-2">
                               {show.title}
-                              {show.is_recommended && (
+                              {show.is_recommended && show.isAvailable !== false && (
                                 <span className="text-[9px] px-1.5 py-0.2 rounded bg-amber-950 text-amber-400 border border-amber-800/60">
                                   Hero Eligible
+                                </span>
+                              )}
+                              {show.isAvailable === false && (
+                                <span className="text-[9px] px-1.5 py-0.2 rounded bg-red-950 text-red-400 border border-red-800/60">
+                                  Not Available
                                 </span>
                               )}
                               {show.isSpecialSingleFeedEligible && (
@@ -3033,6 +3906,110 @@ export const AdminDashboardPage: React.FC<AdminDashboardPageProps> = ({
                     <Plus className="w-4 h-4" />
                     <span>Add Category</span>
                   </button>
+                </div>
+              </div>
+
+              {/* Trending Card Custom Artwork (1st Card in Categories) */}
+              <div className="p-5 bg-zinc-900/90 rounded-2xl border border-zinc-800 space-y-4">
+                <div>
+                  <h4 className="text-sm font-bold text-white">
+                    Trending Card Custom Images (1st Card in Categories)
+                  </h4>
+                  <p className="text-xs text-zinc-400 mt-0.5">
+                    Optionally override the auto-picked artwork for the "Trending" Top 10 card with custom Landscape (Desktop & Mobile Stacked Cards) and Portrait (Mobile 2:3 Grid) images.
+                  </p>
+                </div>
+
+                <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                  <div className="space-y-2">
+                    <label className="block text-[11px] text-zinc-400 font-semibold">
+                      Trending Card Landscape Image URL (16:9 / Desktop & Stacked)
+                    </label>
+                    <input
+                      type="text"
+                      placeholder="https://... (leave empty for auto top trending artwork)"
+                      value={adminSettings.trendingCardLandscapeImageUrl || ''}
+                      onChange={(e) => {
+                        const updated = {
+                          ...adminSettings,
+                          trendingCardLandscapeImageUrl: e.target.value
+                        };
+                        onUpdateSettings(updated);
+                        try {
+                          localStorage.setItem('cineflix_settings', JSON.stringify(updated));
+                        } catch {}
+                      }}
+                      className="w-full bg-zinc-800 border border-zinc-700 rounded-lg px-3 py-2 text-xs text-white font-mono outline-none focus:border-red-500"
+                    />
+                    {adminSettings.trendingCardLandscapeImageUrl?.trim() && (
+                      <div className="flex items-center gap-2.5 pt-0.5">
+                        <img
+                          src={adminSettings.trendingCardLandscapeImageUrl.trim()}
+                          alt="Trending Landscape Preview"
+                          referrerPolicy="no-referrer"
+                          className="h-12 w-20 object-cover rounded border border-zinc-700"
+                        />
+                        <button
+                          type="button"
+                          onClick={() => {
+                            const updated = { ...adminSettings, trendingCardLandscapeImageUrl: '' };
+                            onUpdateSettings(updated);
+                            try {
+                              localStorage.setItem('cineflix_settings', JSON.stringify(updated));
+                            } catch {}
+                          }}
+                          className="text-[11px] text-red-400 hover:text-red-300 font-semibold cursor-pointer"
+                        >
+                          Clear
+                        </button>
+                      </div>
+                    )}
+                  </div>
+
+                  <div className="space-y-2">
+                    <label className="block text-[11px] text-zinc-400 font-semibold">
+                      Trending Card Portrait Image URL (2:3 / Mobile Grid)
+                    </label>
+                    <input
+                      type="text"
+                      placeholder="https://... (leave empty for auto top trending poster)"
+                      value={adminSettings.trendingCardPortraitImageUrl || ''}
+                      onChange={(e) => {
+                        const updated = {
+                          ...adminSettings,
+                          trendingCardPortraitImageUrl: e.target.value
+                        };
+                        onUpdateSettings(updated);
+                        try {
+                          localStorage.setItem('cineflix_settings', JSON.stringify(updated));
+                        } catch {}
+                      }}
+                      className="w-full bg-zinc-800 border border-zinc-700 rounded-lg px-3 py-2 text-xs text-white font-mono outline-none focus:border-red-500"
+                    />
+                    {adminSettings.trendingCardPortraitImageUrl?.trim() && (
+                      <div className="flex items-center gap-2.5 pt-0.5">
+                        <img
+                          src={adminSettings.trendingCardPortraitImageUrl.trim()}
+                          alt="Trending Portrait Preview"
+                          referrerPolicy="no-referrer"
+                          className="h-14 w-10 object-cover rounded border border-zinc-700"
+                        />
+                        <button
+                          type="button"
+                          onClick={() => {
+                            const updated = { ...adminSettings, trendingCardPortraitImageUrl: '' };
+                            onUpdateSettings(updated);
+                            try {
+                              localStorage.setItem('cineflix_settings', JSON.stringify(updated));
+                            } catch {}
+                          }}
+                          className="text-[11px] text-red-400 hover:text-red-300 font-semibold cursor-pointer"
+                        >
+                          Clear
+                        </button>
+                      </div>
+                    )}
+                  </div>
                 </div>
               </div>
 
@@ -5782,7 +6759,7 @@ export const AdminDashboardPage: React.FC<AdminDashboardPageProps> = ({
                           Mobile Categories Page Style
                         </h4>
                         <p className="text-xs text-zinc-400">
-                          Display categories on mobile as a 2:3 portrait grid or full-width stacked landscape cards with narrow artwork strips.
+                          Choose between 2:3 portrait grid, stacked landscape cards, or wide rectangle Trending card with squarish category cards.
                         </p>
                       </div>
 
@@ -5826,7 +6803,28 @@ export const AdminDashboardPage: React.FC<AdminDashboardPageProps> = ({
                               : 'text-zinc-400 hover:text-white'
                           }`}
                         >
-                          Stacked Landscape Cards
+                          Stacked Landscape
+                        </button>
+
+                        <button
+                          type="button"
+                          onClick={() => {
+                            const updated = {
+                              ...adminSettings,
+                              mobileCategoriesStyle: 'featured_squares' as const
+                            };
+                            onUpdateSettings(updated);
+                            try {
+                              localStorage.setItem('cineflix_settings', JSON.stringify(updated));
+                            } catch {}
+                          }}
+                          className={`px-3 py-1.5 rounded-lg text-xs font-bold transition-all cursor-pointer ${
+                            adminSettings.mobileCategoriesStyle === 'featured_squares'
+                              ? 'bg-red-600 text-white shadow'
+                              : 'text-zinc-400 hover:text-white'
+                          }`}
+                        >
+                          Featured &amp; Squares
                         </button>
                       </div>
                     </div>
@@ -6215,6 +7213,62 @@ export const AdminDashboardPage: React.FC<AdminDashboardPageProps> = ({
                           }`}
                         >
                           Floating Glass Bar
+                        </button>
+                      </div>
+                    </div>
+
+                    {/* Option 9b: Desktop Feed Row Scrolling Mode */}
+                    <div className="p-4 rounded-xl bg-zinc-900/90 border border-zinc-800 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                      <div>
+                        <h4 className="text-sm font-bold text-white">
+                          Desktop Feed Row Scrolling
+                        </h4>
+                        <p className="text-xs text-zinc-400">
+                          Choose Free Scrolling or Fixed Infinite Scrolling (normal, stretchable, and special feed rows step smoothly by fully visible cards in an infinite loop).
+                        </p>
+                      </div>
+
+                      <div className="flex items-center gap-1.5 bg-zinc-800/90 p-1 rounded-xl border border-zinc-700 shrink-0">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            const updated = {
+                              ...adminSettings,
+                              desktopFeedScrollMode: 'free' as const
+                            };
+                            onUpdateSettings(updated);
+                            try {
+                              localStorage.setItem('cineflix_settings', JSON.stringify(updated));
+                            } catch {}
+                          }}
+                          className={`px-3 py-1.5 rounded-lg text-xs font-bold transition-all cursor-pointer ${
+                            (adminSettings.desktopFeedScrollMode || 'free') === 'free'
+                              ? 'bg-red-600 text-white shadow'
+                              : 'text-zinc-400 hover:text-white'
+                          }`}
+                        >
+                          Free Scrolling
+                        </button>
+
+                        <button
+                          type="button"
+                          onClick={() => {
+                            const updated = {
+                              ...adminSettings,
+                              desktopFeedScrollMode: 'fixed' as const
+                            };
+                            onUpdateSettings(updated);
+                            try {
+                              localStorage.setItem('cineflix_settings', JSON.stringify(updated));
+                            } catch {}
+                          }}
+                          className={`px-3 py-1.5 rounded-lg text-xs font-bold transition-all cursor-pointer ${
+                            adminSettings.desktopFeedScrollMode === 'fixed'
+                              ? 'bg-red-600 text-white shadow'
+                              : 'text-zinc-400 hover:text-white'
+                          }`}
+                        >
+                          Fixed Scrolling
                         </button>
                       </div>
                     </div>
@@ -7556,6 +8610,381 @@ export const AdminDashboardPage: React.FC<AdminDashboardPageProps> = ({
                     </div>
                   </div>
                 </div>
+
+                {/* Option 17: Mobile Settings — Help Center & About Links (Custom PNG Icons & Links) */}
+                {(() => {
+                  const pName = adminSettings.platformName || 'Dizi Urdu';
+                  const currentHelpItems: SettingsSheetLinkItem[] =
+                    adminSettings.helpCenterItems && adminSettings.helpCenterItems.length > 0
+                      ? adminSettings.helpCenterItems
+                      : getDefaultHelpCenterItems(pName);
+                  const currentAboutItems: SettingsSheetLinkItem[] =
+                    adminSettings.aboutSocialItems && adminSettings.aboutSocialItems.length > 0
+                      ? adminSettings.aboutSocialItems
+                      : getDefaultAboutSocialItems(pName);
+
+                  const saveSettingsPatch = (patch: Partial<AdminSettings>) => {
+                    const updated = { ...adminSettings, ...patch };
+                    onUpdateSettings(updated);
+                    try {
+                      localStorage.setItem('cineflix_settings', JSON.stringify(updated));
+                    } catch {}
+                  };
+
+                  const updateListItem = (
+                    listKey: 'helpCenterItems' | 'aboutSocialItems',
+                    items: SettingsSheetLinkItem[],
+                    idx: number,
+                    patch: Partial<SettingsSheetLinkItem>
+                  ) => {
+                    const next = items.map((it, i) => (i === idx ? { ...it, ...patch } : it));
+                    saveSettingsPatch({ [listKey]: next });
+                  };
+
+                  const addListItem = (
+                    listKey: 'helpCenterItems' | 'aboutSocialItems',
+                    items: SettingsSheetLinkItem[]
+                  ) => {
+                    const next: SettingsSheetLinkItem[] = [
+                      ...items,
+                      {
+                        id: `${listKey}-${Date.now()}`,
+                        title: listKey === 'helpCenterItems' ? 'Support Channel' : 'Social Link',
+                        subtitle: '',
+                        url: 'https://',
+                        iconUrl: ''
+                      }
+                    ];
+                    saveSettingsPatch({ [listKey]: next });
+                  };
+
+                  const removeListItem = (
+                    listKey: 'helpCenterItems' | 'aboutSocialItems',
+                    items: SettingsSheetLinkItem[],
+                    idx: number
+                  ) => {
+                    const next = items.filter((_, i) => i !== idx);
+                    saveSettingsPatch({ [listKey]: next });
+                  };
+
+                  const handlePngFileUpload = (
+                    listKey: 'helpCenterItems' | 'aboutSocialItems',
+                    items: SettingsSheetLinkItem[],
+                    idx: number,
+                    file?: File | null
+                  ) => {
+                    if (!file) return;
+                    const reader = new FileReader();
+                    reader.onload = () => {
+                      if (typeof reader.result === 'string') {
+                        updateListItem(listKey, items, idx, { iconUrl: reader.result });
+                      }
+                    };
+                    reader.readAsDataURL(file);
+                  };
+
+                  return (
+                    <div className="p-4 sm:p-5 rounded-xl bg-black/40 border border-zinc-800/80 space-y-5">
+                      <div>
+                        <h4 className="text-sm font-bold text-white flex items-center gap-2">
+                          <span>17. Mobile Settings: Help Center &amp; About Links (Custom PNGs &amp; Links)</span>
+                          <span className="text-[10px] px-1.5 py-0.5 rounded bg-red-600/20 text-red-400 font-semibold border border-red-500/30">
+                            Mobile &amp; Settings
+                          </span>
+                        </h4>
+                        <p className="text-xs text-zinc-400 mt-0.5">
+                          Add your own PNG icons (paste PNG URL or upload PNG file) and destination links for the &quot;Help center&quot; (Contact support) and &quot;About {pName}&quot; (Socials &amp; website) bottom sheets in Mobile Settings.
+                        </p>
+                      </div>
+
+                      {/* A) Help Center / Contact Support Items */}
+                      <div className="p-3.5 rounded-xl bg-zinc-950/75 border border-zinc-800 space-y-3">
+                        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                          <div>
+                            <p className="text-xs font-bold text-white">Help Center (Contact Support Sheet)</p>
+                            <p className="text-[11px] text-zinc-400">
+                              Row subtitle shown in Settings &amp; clickable support channels inside the sheet.
+                            </p>
+                          </div>
+                          <button
+                            type="button"
+                            onClick={() => addListItem('helpCenterItems', currentHelpItems)}
+                            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-red-600 hover:bg-red-500 text-white text-xs font-bold cursor-pointer shrink-0 self-start sm:self-auto"
+                          >
+                            <Plus className="w-3.5 h-3.5" />
+                            <span>Add Support Link</span>
+                          </button>
+                        </div>
+
+                        <div>
+                          <label className="text-[11px] text-zinc-400 font-semibold block mb-1">
+                            Help Center Row Subtitle
+                          </label>
+                          <input
+                            type="text"
+                            value={adminSettings.helpCenterSubtitle ?? 'WhatsApp or email support'}
+                            onChange={(e) => saveSettingsPatch({ helpCenterSubtitle: e.target.value })}
+                            placeholder="WhatsApp or email support"
+                            className="w-full rounded-lg bg-zinc-900 border border-zinc-800 px-3 py-2 text-xs text-white focus:border-zinc-500 outline-none"
+                          />
+                        </div>
+
+                        <div className="space-y-2.5">
+                          {currentHelpItems.map((item, idx) => (
+                            <div
+                              key={item.id}
+                              className="p-3 rounded-xl bg-zinc-900/80 border border-zinc-800/90 space-y-2.5"
+                            >
+                              <div className="flex items-center justify-between gap-3">
+                                <div className="flex items-center gap-2.5 min-w-0">
+                                  <div className="w-10 h-10 rounded-xl bg-black/60 border border-zinc-700/80 flex items-center justify-center overflow-hidden shrink-0">
+                                    {item.iconUrl ? (
+                                      <img
+                                        src={item.iconUrl}
+                                        alt={item.title}
+                                        referrerPolicy="no-referrer"
+                                        className="w-8 h-8 object-contain"
+                                      />
+                                    ) : (
+                                      <ImageIcon className="w-4 h-4 text-zinc-500" />
+                                    )}
+                                  </div>
+                                  <span className="text-xs font-bold text-white truncate">
+                                    {item.title || `Item #${idx + 1}`}
+                                  </span>
+                                </div>
+                                <div className="flex items-center gap-1.5">
+                                  <label className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-zinc-800 hover:bg-zinc-700 text-zinc-200 text-[11px] font-semibold cursor-pointer">
+                                    <Upload className="w-3 h-3" />
+                                    <span>Upload PNG</span>
+                                    <input
+                                      type="file"
+                                      accept="image/png,image/webp,image/svg+xml,image/*"
+                                      className="hidden"
+                                      onChange={(e) =>
+                                        handlePngFileUpload(
+                                          'helpCenterItems',
+                                          currentHelpItems,
+                                          idx,
+                                          e.target.files?.[0]
+                                        )
+                                      }
+                                    />
+                                  </label>
+                                  <button
+                                    type="button"
+                                    onClick={() => removeListItem('helpCenterItems', currentHelpItems, idx)}
+                                    className="p-1.5 rounded-lg bg-red-600/15 hover:bg-red-600/30 text-red-400 cursor-pointer"
+                                    title="Remove item"
+                                  >
+                                    <Trash2 className="w-3.5 h-3.5" />
+                                  </button>
+                                </div>
+                              </div>
+
+                              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                                <input
+                                  type="text"
+                                  value={item.title}
+                                  onChange={(e) =>
+                                    updateListItem('helpCenterItems', currentHelpItems, idx, {
+                                      title: e.target.value
+                                    })
+                                  }
+                                  placeholder="Title (e.g. WhatsApp, Email)"
+                                  className="rounded-lg bg-zinc-950 border border-zinc-800 px-3 py-1.5 text-xs text-white outline-none focus:border-zinc-500"
+                                />
+                                <input
+                                  type="text"
+                                  value={item.subtitle}
+                                  onChange={(e) =>
+                                    updateListItem('helpCenterItems', currentHelpItems, idx, {
+                                      subtitle: e.target.value
+                                    })
+                                  }
+                                  placeholder="Subtitle (e.g. Chat with us instantly)"
+                                  className="rounded-lg bg-zinc-950 border border-zinc-800 px-3 py-1.5 text-xs text-white outline-none focus:border-zinc-500"
+                                />
+                                <input
+                                  type="text"
+                                  value={item.url}
+                                  onChange={(e) =>
+                                    updateListItem('helpCenterItems', currentHelpItems, idx, {
+                                      url: e.target.value
+                                    })
+                                  }
+                                  placeholder="Link URL (https://wa.me/... or mailto:...)"
+                                  className="rounded-lg bg-zinc-950 border border-zinc-800 px-3 py-1.5 text-xs text-white outline-none focus:border-zinc-500"
+                                />
+                                <input
+                                  type="text"
+                                  value={item.iconUrl}
+                                  onChange={(e) =>
+                                    updateListItem('helpCenterItems', currentHelpItems, idx, {
+                                      iconUrl: e.target.value
+                                    })
+                                  }
+                                  placeholder="Custom PNG Icon URL (optional)"
+                                  className="rounded-lg bg-zinc-950 border border-zinc-800 px-3 py-1.5 text-xs text-white outline-none focus:border-zinc-500"
+                                />
+                              </div>
+                            </div>
+                          ))}
+                        </div>
+                      </div>
+
+                      {/* B) About Platform / Socials & Website Items */}
+                      <div className="p-3.5 rounded-xl bg-zinc-950/75 border border-zinc-800 space-y-3">
+                        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                          <div>
+                            <p className="text-xs font-bold text-white">About {pName} (Socials &amp; Website Sheet)</p>
+                            <p className="text-[11px] text-zinc-400">
+                              Add Instagram, Website, YouTube, LinkedIn, or any custom PNG icon &amp; link.
+                            </p>
+                          </div>
+                          <button
+                            type="button"
+                            onClick={() => addListItem('aboutSocialItems', currentAboutItems)}
+                            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-red-600 hover:bg-red-500 text-white text-xs font-bold cursor-pointer shrink-0 self-start sm:self-auto"
+                          >
+                            <Plus className="w-3.5 h-3.5" />
+                            <span>Add Social / Link</span>
+                          </button>
+                        </div>
+
+                        <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                          <div>
+                            <label className="text-[11px] text-zinc-400 font-semibold block mb-1">
+                              Settings Row Subtitle
+                            </label>
+                            <input
+                              type="text"
+                              value={adminSettings.aboutSectionSubtitle ?? 'Socials and website'}
+                              onChange={(e) => saveSettingsPatch({ aboutSectionSubtitle: e.target.value })}
+                              placeholder="Socials and website"
+                              className="w-full rounded-lg bg-zinc-900 border border-zinc-800 px-3 py-2 text-xs text-white focus:border-zinc-500 outline-none"
+                            />
+                          </div>
+                          <div>
+                            <label className="text-[11px] text-zinc-400 font-semibold block mb-1">
+                              Bottom Sheet Tagline
+                            </label>
+                            <input
+                              type="text"
+                              value={adminSettings.aboutSheetHeadingSubtitle ?? 'Find us across the web.'}
+                              onChange={(e) => saveSettingsPatch({ aboutSheetHeadingSubtitle: e.target.value })}
+                              placeholder="Find us across the web."
+                              className="w-full rounded-lg bg-zinc-900 border border-zinc-800 px-3 py-2 text-xs text-white focus:border-zinc-500 outline-none"
+                            />
+                          </div>
+                        </div>
+
+                        <div className="space-y-2.5">
+                          {currentAboutItems.map((item, idx) => (
+                            <div
+                              key={item.id}
+                              className="p-3 rounded-xl bg-zinc-900/80 border border-zinc-800/90 space-y-2.5"
+                            >
+                              <div className="flex items-center justify-between gap-3">
+                                <div className="flex items-center gap-2.5 min-w-0">
+                                  <div className="w-10 h-10 rounded-xl bg-black/60 border border-zinc-700/80 flex items-center justify-center overflow-hidden shrink-0">
+                                    {item.iconUrl ? (
+                                      <img
+                                        src={item.iconUrl}
+                                        alt={item.title}
+                                        referrerPolicy="no-referrer"
+                                        className="w-8 h-8 object-contain"
+                                      />
+                                    ) : (
+                                      <ImageIcon className="w-4 h-4 text-zinc-500" />
+                                    )}
+                                  </div>
+                                  <span className="text-xs font-bold text-white truncate">
+                                    {item.title || `Link #${idx + 1}`}
+                                  </span>
+                                </div>
+                                <div className="flex items-center gap-1.5">
+                                  <label className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-zinc-800 hover:bg-zinc-700 text-zinc-200 text-[11px] font-semibold cursor-pointer">
+                                    <Upload className="w-3 h-3" />
+                                    <span>Upload PNG</span>
+                                    <input
+                                      type="file"
+                                      accept="image/png,image/webp,image/svg+xml,image/*"
+                                      className="hidden"
+                                      onChange={(e) =>
+                                        handlePngFileUpload(
+                                          'aboutSocialItems',
+                                          currentAboutItems,
+                                          idx,
+                                          e.target.files?.[0]
+                                        )
+                                      }
+                                    />
+                                  </label>
+                                  <button
+                                    type="button"
+                                    onClick={() => removeListItem('aboutSocialItems', currentAboutItems, idx)}
+                                    className="p-1.5 rounded-lg bg-red-600/15 hover:bg-red-600/30 text-red-400 cursor-pointer"
+                                    title="Remove item"
+                                  >
+                                    <Trash2 className="w-3.5 h-3.5" />
+                                  </button>
+                                </div>
+                              </div>
+
+                              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                                <input
+                                  type="text"
+                                  value={item.title}
+                                  onChange={(e) =>
+                                    updateListItem('aboutSocialItems', currentAboutItems, idx, {
+                                      title: e.target.value
+                                    })
+                                  }
+                                  placeholder="Title (e.g. Instagram, Website, LinkedIn)"
+                                  className="rounded-lg bg-zinc-950 border border-zinc-800 px-3 py-1.5 text-xs text-white outline-none focus:border-zinc-500"
+                                />
+                                <input
+                                  type="text"
+                                  value={item.subtitle}
+                                  onChange={(e) =>
+                                    updateListItem('aboutSocialItems', currentAboutItems, idx, {
+                                      subtitle: e.target.value
+                                    })
+                                  }
+                                  placeholder="Subtitle (e.g. @diziurdu, diziurdu.com)"
+                                  className="rounded-lg bg-zinc-950 border border-zinc-800 px-3 py-1.5 text-xs text-white outline-none focus:border-zinc-500"
+                                />
+                                <input
+                                  type="text"
+                                  value={item.url}
+                                  onChange={(e) =>
+                                    updateListItem('aboutSocialItems', currentAboutItems, idx, {
+                                      url: e.target.value
+                                    })
+                                  }
+                                  placeholder="Destination URL (https://...)"
+                                  className="rounded-lg bg-zinc-950 border border-zinc-800 px-3 py-1.5 text-xs text-white outline-none focus:border-zinc-500"
+                                />
+                                <input
+                                  type="text"
+                                  value={item.iconUrl}
+                                  onChange={(e) =>
+                                    updateListItem('aboutSocialItems', currentAboutItems, idx, {
+                                      iconUrl: e.target.value
+                                    })
+                                  }
+                                  placeholder="Custom PNG Icon URL (optional)"
+                                  className="rounded-lg bg-zinc-950 border border-zinc-800 px-3 py-1.5 text-xs text-white outline-none focus:border-zinc-500"
+                                />
+                              </div>
+                            </div>
+                          ))}
+                        </div>
+                      </div>
+                    </div>
+                  );
+                })()}
               </div>
             </div>
           )}
@@ -8003,6 +9432,36 @@ export const AdminDashboardPage: React.FC<AdminDashboardPageProps> = ({
                         placeholder="e.g. Season 4 Trending #1 This Week"
                       />
                     </div>
+                  </div>
+
+                  {/* Availability Toggle (Applies to both Movies and Series) */}
+                  <div className="p-3.5 rounded-xl bg-zinc-900 border border-zinc-800 flex items-center justify-between gap-3">
+                    <div>
+                      <div className="flex items-center gap-2">
+                        <h5 className="text-xs font-bold text-white">Availability</h5>
+                        <span
+                          className={`text-[10px] font-bold px-2 py-0.5 rounded-full ${
+                            formData.isAvailable !== false
+                              ? 'bg-emerald-500/15 text-emerald-400 border border-emerald-500/30'
+                              : 'bg-red-500/15 text-red-400 border border-red-500/30'
+                          }`}
+                        >
+                          {formData.isAvailable !== false ? 'Available' : 'Not Available'}
+                        </span>
+                      </div>
+                      <p className="text-[11px] text-zinc-400 mt-0.5">
+                        When turned off (Not Available), Play buttons change to "Trailer" and this title is never selected as Hero Recommendation.
+                      </p>
+                    </div>
+                    <label className="relative inline-flex items-center cursor-pointer shrink-0">
+                      <input
+                        type="checkbox"
+                        checked={formData.isAvailable !== false}
+                        onChange={(e) => setFormData({ ...formData, isAvailable: e.target.checked })}
+                        className="sr-only peer"
+                      />
+                      <div className="w-11 h-6 bg-zinc-700 peer-focus:outline-none rounded-full peer peer-checked:after:translate-x-full peer-checked:after:border-white after:content-[''] after:absolute after:top-[2px] after:left-[2px] after:bg-white after:border-zinc-300 after:border after:rounded-full after:h-5 after:w-5 after:transition-all peer-checked:bg-emerald-600"></div>
+                    </label>
                   </div>
 
                   {/* Recommendation Eligibility Checkbox */}
@@ -8455,6 +9914,32 @@ export const AdminDashboardPage: React.FC<AdminDashboardPageProps> = ({
                           className="w-full bg-zinc-800 border border-zinc-700 rounded-lg px-3 py-2 text-white outline-none focus:border-red-500 font-mono text-xs"
                         />
                       </div>
+
+                      {/* 1b. First Episode Trailer Preview Link (Series Only) */}
+                      {formData.type === 'series' && (
+                        <div>
+                          <div className="flex items-center justify-between mb-1">
+                            <label className="text-xs font-semibold text-zinc-300">
+                              First Episode Trailer Preview Link
+                            </label>
+                            <span className="text-[10px] text-zinc-500">
+                              Plays on hover in &ldquo;Start from 1st Episode&rdquo; popout cards
+                            </span>
+                          </div>
+                          <input
+                            type="text"
+                            value={formData.firstEpisodeTrailerUrl || ''}
+                            onChange={(e) =>
+                              setFormData({
+                                ...formData,
+                                firstEpisodeTrailerUrl: e.target.value
+                              })
+                            }
+                            placeholder="https://.../ep1-trailer-preview.m3u8 or .mp4"
+                            className="w-full bg-zinc-800 border border-zinc-700 rounded-lg px-3 py-2 text-white outline-none focus:border-red-500 font-mono text-xs"
+                          />
+                        </div>
+                      )}
 
                       {/* 2. More Info Modal Preview Link */}
                       <div>
@@ -8966,107 +10451,155 @@ export const AdminDashboardPage: React.FC<AdminDashboardPageProps> = ({
               {activeFormTab === 'episodes_stream' && (
                 <div className="space-y-4">
                   {formData.type === 'movie' ? (
-                    /* FOR MOVIES: Movie Video Source Toggle */
+                    /* FOR MOVIES: Movie Video Source (Always Enabled; availability controls storefront playback) */
                     <div className="p-4 rounded-xl bg-zinc-900 border border-zinc-800 space-y-4">
-                      <div className="flex items-center justify-between">
-                        <div>
-                          <h5 className="text-xs font-bold text-white">Movie Video Stream Source</h5>
-                          <p className="text-[11px] text-zinc-400">
-                            When toggled ON, clicking &quot;Play&quot; opens direct stream. When OFF, defaults to &quot;Where to Watch&quot; providers.
-                          </p>
-                        </div>
-                        <label className="relative inline-flex items-center cursor-pointer">
-                          <input
-                            type="checkbox"
-                            checked={formData.movieStreamEnabled ?? true}
-                            onChange={(e) => setFormData({ ...formData, movieStreamEnabled: e.target.checked })}
-                            className="sr-only peer"
-                          />
-                          <div className="w-11 h-6 bg-zinc-700 peer-focus:outline-none rounded-full peer peer-checked:after:translate-x-full peer-checked:after:border-white after:content-[''] after:absolute after:top-[2px] after:left-[2px] after:bg-white after:border-zinc-300 after:border after:rounded-full after:h-5 after:w-5 after:transition-all peer-checked:bg-red-600"></div>
-                        </label>
+                      <div>
+                        <h5 className="text-xs font-bold text-white">Movie Video Stream Source</h5>
+                        <p className="text-[11px] text-zinc-400">
+                          Always active for movies. Use the &quot;Availability&quot; switch in General Info to mark a movie unavailable (plays trailer only).
+                        </p>
                       </div>
 
-                      {formData.movieStreamEnabled && (
-                        <div className="space-y-3 p-3.5 rounded-xl bg-zinc-900 border border-zinc-800">
-                          <div>
-                            <label className="block text-zinc-300 font-semibold mb-1 text-xs">
-                              Movie Source Type (4 Playback Modes)
-                            </label>
-                            <select
-                              value={formData.movieStreamType || 'direct'}
-                              onChange={(e) =>
-                                setFormData({
-                                  ...formData,
-                                  movieStreamType: e.target.value as VideoSourceType
-                                })
-                              }
-                              className="w-full bg-zinc-950 border border-zinc-700 rounded-lg px-3 py-2 text-white text-xs outline-none focus:border-red-500 font-medium"
-                            >
-                              <option value="direct">Direct video link (.mp4 / stream)</option>
-                              <option value="youtube">YouTube (Embed player)</option>
-                              <option value="dailymotion">Dailymotion (Embed player)</option>
-                              <option value="external">Direct target link (Plays official trailer on site)</option>
-                            </select>
-                            {formData.movieStreamType === 'external' && (
-                              <p className="text-[11px] text-amber-400/90 mt-1.5 leading-relaxed">
-                                ℹ️ Direct target link active: Clicking play on hero recommendation, card popout preview, or more info modal (+backdrop) will safely load the official trailer for viewers.
-                              </p>
-                            )}
-                          </div>
+                      <div className="space-y-3 p-3.5 rounded-xl bg-zinc-900 border border-zinc-800">
+                        <div>
+                          <label className="block text-zinc-300 font-semibold mb-1 text-xs">
+                            Movie Source Type (4 Playback Modes)
+                          </label>
+                          <select
+                            value={formData.movieStreamType || 'direct'}
+                            onChange={(e) =>
+                              setFormData({
+                                ...formData,
+                                movieStreamEnabled: true,
+                                movieStreamType: e.target.value as VideoSourceType
+                              })
+                            }
+                            className="w-full bg-zinc-950 border border-zinc-700 rounded-lg px-3 py-2 text-white text-xs outline-none focus:border-red-500 font-medium"
+                          >
+                            <option value="direct">Direct video link (.mp4 / stream)</option>
+                            <option value="youtube">YouTube (Embed player)</option>
+                            <option value="dailymotion">Dailymotion (Embed player)</option>
+                            <option value="external">Direct target link (Plays official trailer on site)</option>
+                          </select>
+                          {formData.movieStreamType === 'external' && (
+                            <p className="text-[11px] text-amber-400/90 mt-1.5 leading-relaxed">
+                              ℹ️ Direct target link active: Clicking play on hero recommendation, card popout preview, or more info modal (+backdrop) will safely load the official trailer for viewers.
+                            </p>
+                          )}
+                        </div>
 
-                          <div>
-                            <label className="block text-zinc-400 font-semibold mb-1 text-xs">
-                              {formData.movieStreamType === 'youtube'
-                                ? 'YouTube Embed Video ID / URL'
+                        <div>
+                          <label className="block text-zinc-400 font-semibold mb-1 text-xs">
+                            {formData.movieStreamType === 'youtube'
+                              ? 'YouTube Embed Video ID / URL'
+                              : formData.movieStreamType === 'dailymotion'
+                              ? 'Dailymotion Embed Video ID / URL'
+                              : formData.movieStreamType === 'external'
+                              ? 'Direct Target URL (External Link)'
+                              : 'Direct Video Stream Link (.mp4 / stream URL)'}
+                          </label>
+                          <input
+                            type="text"
+                            value={formData.movieStreamUrl || ''}
+                            onChange={(e) =>
+                              setFormData({ ...formData, movieStreamEnabled: true, movieStreamUrl: e.target.value })
+                            }
+                            className="w-full bg-zinc-800 border border-zinc-700 rounded-lg px-3 py-2 text-white outline-none focus:border-red-500 font-mono text-xs"
+                            placeholder={
+                              formData.movieStreamType === 'youtube'
+                                ? 'e.g. dQw4w9WgXcQ or https://youtube.com/watch?v=...'
                                 : formData.movieStreamType === 'dailymotion'
-                                ? 'Dailymotion Embed Video ID / URL'
+                                ? 'e.g. x8m1234 or https://dailymotion.com/video/...'
                                 : formData.movieStreamType === 'external'
-                                ? 'Direct Target URL (External Link)'
-                                : 'Direct Video Stream Link (.mp4 / stream URL)'}
-                            </label>
-                            <input
-                              type="text"
-                              value={formData.movieStreamUrl || ''}
-                              onChange={(e) => setFormData({ ...formData, movieStreamUrl: e.target.value })}
-                              className="w-full bg-zinc-800 border border-zinc-700 rounded-lg px-3 py-2 text-white outline-none focus:border-red-500 font-mono text-xs"
-                              placeholder={
-                                formData.movieStreamType === 'youtube'
-                                  ? 'e.g. dQw4w9WgXcQ or https://youtube.com/watch?v=...'
-                                  : formData.movieStreamType === 'dailymotion'
-                                  ? 'e.g. x8m1234 or https://dailymotion.com/video/...'
-                                  : formData.movieStreamType === 'external'
-                                  ? 'https://example.com/watch/target-movie'
-                                  : 'https://vjs.zencdn.net/v/oceans.mp4'
-                              }
-                            />
+                                ? 'https://example.com/watch/target-movie'
+                                : 'https://vjs.zencdn.net/v/oceans.mp4'
+                            }
+                          />
+                        </div>
+
+                        {/* Optional Movie Skip Timer */}
+                        <div className="pt-3 border-t border-zinc-800 space-y-2">
+                          <div className="flex items-center justify-between">
+                            <span className="text-[11px] font-bold text-zinc-300">
+                              Skip Button Timer (Optional)
+                            </span>
+                            <span className="text-[10px] text-zinc-500">
+                              Leave blank to disable
+                            </span>
+                          </div>
+                          <div className="grid grid-cols-1 sm:grid-cols-4 gap-2.5">
+                            <div>
+                              <label className="block text-[10px] text-zinc-400 font-semibold mb-1">
+                                Button Label
+                              </label>
+                              <input
+                                type="text"
+                                placeholder="Skip Intro"
+                                value={formData.movieSkipLabel || ''}
+                                onChange={(e) =>
+                                  setFormData({ ...formData, movieSkipLabel: e.target.value })
+                                }
+                                className="w-full bg-zinc-800 border border-zinc-700 rounded-lg px-2.5 py-1.5 text-xs text-white outline-none focus:border-red-500"
+                              />
+                            </div>
+                            <div>
+                              <label className="block text-[10px] text-zinc-400 font-semibold mb-1">
+                                Show From (sec / mm:ss)
+                              </label>
+                              <input
+                                type="text"
+                                placeholder="e.g. 0:05"
+                                value={formData.movieSkipStartTime || ''}
+                                onChange={(e) =>
+                                  setFormData({ ...formData, movieSkipStartTime: e.target.value })
+                                }
+                                className="w-full bg-zinc-800 border border-zinc-700 rounded-lg px-2.5 py-1.5 text-xs text-white font-mono outline-none focus:border-red-500"
+                              />
+                            </div>
+                            <div>
+                              <label className="block text-[10px] text-zinc-400 font-semibold mb-1">
+                                Show Until (sec / mm:ss)
+                              </label>
+                              <input
+                                type="text"
+                                placeholder="e.g. 1:25"
+                                value={formData.movieSkipEndTime || ''}
+                                onChange={(e) =>
+                                  setFormData({ ...formData, movieSkipEndTime: e.target.value })
+                                }
+                                className="w-full bg-zinc-800 border border-zinc-700 rounded-lg px-2.5 py-1.5 text-xs text-white font-mono outline-none focus:border-red-500"
+                              />
+                            </div>
+                            <div>
+                              <label className="block text-[10px] text-zinc-400 font-semibold mb-1">
+                                Skip Drop To (sec / mm:ss)
+                              </label>
+                              <input
+                                type="text"
+                                placeholder="e.g. 1:30"
+                                value={formData.movieSkipToTime || ''}
+                                onChange={(e) =>
+                                  setFormData({ ...formData, movieSkipToTime: e.target.value })
+                                }
+                                className="w-full bg-zinc-800 border border-zinc-700 rounded-lg px-2.5 py-1.5 text-xs text-white font-mono outline-none focus:border-red-500"
+                              />
+                            </div>
                           </div>
                         </div>
-                      )}
+                      </div>
                     </div>
                   ) : (
-                    /* FOR SHOWS: Episodic Toggle & Season / Episode Manager */
+                    /* FOR SHOWS: Season / Episode Manager (Always Enabled; availability controls storefront visibility) */
                     <div className="space-y-4">
-                      <div className="p-4 rounded-xl bg-zinc-900 border border-zinc-800 flex items-center justify-between">
-                        <div>
-                          <h5 className="text-xs font-bold text-white">Episodic Architecture (Episodes Toggle)</h5>
-                          <p className="text-[11px] text-zinc-400">
-                            Controls visibility of episodes on the detail page and video carousel.
-                          </p>
-                        </div>
-                        <label className="relative inline-flex items-center cursor-pointer">
-                          <input
-                            type="checkbox"
-                            checked={formData.hasEpisodicContent ?? true}
-                            onChange={(e) => setFormData({ ...formData, hasEpisodicContent: e.target.checked })}
-                            className="sr-only peer"
-                          />
-                          <div className="w-11 h-6 bg-zinc-700 peer-focus:outline-none rounded-full peer peer-checked:after:translate-x-full peer-checked:after:border-white after:content-[''] after:absolute after:top-[2px] after:left-[2px] after:bg-white after:border-zinc-300 after:border after:rounded-full after:h-5 after:w-5 after:transition-all peer-checked:bg-red-600"></div>
-                        </label>
+                      <div className="p-4 rounded-xl bg-zinc-900 border border-zinc-800">
+                        <h5 className="text-xs font-bold text-white">Seasons &amp; Episodes</h5>
+                        <p className="text-[11px] text-zinc-400">
+                          Always active for series. Use the &quot;Availability&quot; switch in General Info to hide episodes when a series is unavailable.
+                        </p>
                       </div>
 
-                      {formData.hasEpisodicContent && (
-                        <div className="space-y-3">
-                          {/* Season Selector Bar */}
+                      <div className="space-y-3">
+                        {/* Season Selector Bar */}
                           <div className="flex items-center justify-between bg-zinc-850 p-2.5 rounded-xl border border-zinc-700">
                             <div className="flex items-center gap-2">
                               {(formData.seasons || []).map((s, sIdx) => (
@@ -9348,13 +10881,106 @@ export const AdminDashboardPage: React.FC<AdminDashboardPageProps> = ({
                                         />
                                       </div>
                                     </div>
+
+                                    {/* Optional Skip Button Timer & Next Episode Trigger Time */}
+                                    <div className="pt-2 border-t border-zinc-700/60 space-y-1.5">
+                                      <div className="flex items-center justify-between">
+                                        <span className="text-[10px] font-bold text-zinc-300 uppercase tracking-wider">
+                                          Skip Button &amp; Next Episode Timing (Optional)
+                                        </span>
+                                        <span className="text-[10px] text-zinc-500">
+                                          Leave blank if not needed
+                                        </span>
+                                      </div>
+                                      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-2">
+                                        <div>
+                                          <label className="block text-[10px] text-zinc-400 font-semibold mb-1">
+                                            Skip Label
+                                          </label>
+                                          <input
+                                            type="text"
+                                            placeholder="Skip Intro"
+                                            value={ep.skipLabel || ''}
+                                            onChange={(e) => {
+                                              const sc = [...formData.seasons!];
+                                              sc[selectedSeasonIdx].episodes[epIdx].skipLabel = e.target.value;
+                                              setFormData({ ...formData, seasons: sc });
+                                            }}
+                                            className="w-full bg-zinc-900 border border-zinc-700 rounded px-2.5 py-1 text-xs text-white outline-none focus:border-red-500"
+                                          />
+                                        </div>
+                                        <div>
+                                          <label className="block text-[10px] text-zinc-400 font-semibold mb-1">
+                                            Skip Show From
+                                          </label>
+                                          <input
+                                            type="text"
+                                            placeholder="e.g. 0:05"
+                                            value={ep.skipStartTime || ''}
+                                            onChange={(e) => {
+                                              const sc = [...formData.seasons!];
+                                              sc[selectedSeasonIdx].episodes[epIdx].skipStartTime = e.target.value;
+                                              setFormData({ ...formData, seasons: sc });
+                                            }}
+                                            className="w-full bg-zinc-900 border border-zinc-700 rounded px-2.5 py-1 text-xs text-white font-mono outline-none focus:border-red-500"
+                                          />
+                                        </div>
+                                        <div>
+                                          <label className="block text-[10px] text-zinc-400 font-semibold mb-1">
+                                            Skip Show Until
+                                          </label>
+                                          <input
+                                            type="text"
+                                            placeholder="e.g. 1:20"
+                                            value={ep.skipEndTime || ''}
+                                            onChange={(e) => {
+                                              const sc = [...formData.seasons!];
+                                              sc[selectedSeasonIdx].episodes[epIdx].skipEndTime = e.target.value;
+                                              setFormData({ ...formData, seasons: sc });
+                                            }}
+                                            className="w-full bg-zinc-900 border border-zinc-700 rounded px-2.5 py-1 text-xs text-white font-mono outline-none focus:border-red-500"
+                                          />
+                                        </div>
+                                        <div>
+                                          <label className="block text-[10px] text-zinc-400 font-semibold mb-1">
+                                            Skip Drop To
+                                          </label>
+                                          <input
+                                            type="text"
+                                            placeholder="e.g. 1:30"
+                                            value={ep.skipToTime || ''}
+                                            onChange={(e) => {
+                                              const sc = [...formData.seasons!];
+                                              sc[selectedSeasonIdx].episodes[epIdx].skipToTime = e.target.value;
+                                              setFormData({ ...formData, seasons: sc });
+                                            }}
+                                            className="w-full bg-zinc-900 border border-zinc-700 rounded px-2.5 py-1 text-xs text-white font-mono outline-none focus:border-red-500"
+                                          />
+                                        </div>
+                                        <div>
+                                          <label className="block text-[10px] text-zinc-400 font-semibold mb-1">
+                                            Next Ep Appears At
+                                          </label>
+                                          <input
+                                            type="text"
+                                            placeholder="e.g. 42:15"
+                                            value={ep.nextEpisodeAppearTime || ''}
+                                            onChange={(e) => {
+                                              const sc = [...formData.seasons!];
+                                              sc[selectedSeasonIdx].episodes[epIdx].nextEpisodeAppearTime = e.target.value;
+                                              setFormData({ ...formData, seasons: sc });
+                                            }}
+                                            className="w-full bg-zinc-900 border border-zinc-700 rounded px-2.5 py-1 text-xs text-white font-mono outline-none focus:border-red-500"
+                                          />
+                                        </div>
+                                      </div>
+                                    </div>
                                   </div>
                                 ))}
                               </div>
                             </div>
                           )}
                         </div>
-                      )}
                     </div>
                   )}
                 </div>

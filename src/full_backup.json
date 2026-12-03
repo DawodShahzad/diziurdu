@@ -1,5 +1,5 @@
 {
-  "exported_at": "2026-11-23T19:32:37.438Z",
+  "exported_at": "2026-12-03T13:45:20.718Z",
   "app": "Dizi Urdu",
   "version": "2.0",
   "shows": [
@@ -428,7 +428,8 @@
           "Authentic medieval armor hand-forged for the actors.",
           "Original orchestral symphonic scores."
         ]
-      }
+      },
+      "isSpecialSingleFeedEligible": true
     },
     {
       "id": "movie-1792665922404",
@@ -499,8 +500,8 @@
         "HDR10",
         "Dolby Atmos"
       ],
-      "points": 1220,
-      "all_time_score": 1220,
+      "points": 1218,
+      "all_time_score": 1218,
       "play_events": [
         {
           "timestamp": 1792667322711
@@ -555,12 +556,6 @@
         },
         {
           "timestamp": 1793705684320
-        },
-        {
-          "timestamp": 1795461369569
-        },
-        {
-          "timestamp": 1795461369573
         }
       ],
       "whereToWatchEnabled": false,
@@ -583,7 +578,7 @@
         }
       ],
       "hasEpisodicContent": false,
-      "movieStreamEnabled": false,
+      "movieStreamEnabled": true,
       "movieStreamType": "youtube",
       "movieStreamUrl": "https://youtu.be/PnXHFVktS0w?si=IdiR-bRx8KlFR7J0",
       "cast": [
@@ -749,7 +744,8 @@
           "Authentic medieval armor hand-forged for the actors.",
           "Original orchestral symphonic scores."
         ]
-      }
+      },
+      "isSpecialSingleFeedEligible": true
     },
     {
       "id": "series-1792259059848",
@@ -1040,7 +1036,8 @@
           "Original orchestral symphonic scores."
         ]
       },
-      "recommendationBackdropColor": "#c20000"
+      "recommendationBackdropColor": "#c20000",
+      "isSpecialSingleFeedEligible": true
     },
     {
       "id": "series-1792043680095",
@@ -1324,7 +1321,8 @@
           "Original orchestral symphonic scores."
         ]
       },
-      "recommendationBackdropColor": "#c8b86a"
+      "recommendationBackdropColor": "#c8b86a",
+      "isSpecialSingleFeedEligible": true
     },
     {
       "id": "series-1791979910788",
@@ -1606,7 +1604,8 @@
           "Original orchestral symphonic scores."
         ]
       },
-      "recommendationBackdropColor": "#b10b0b"
+      "recommendationBackdropColor": "#b10b0b",
+      "isSpecialSingleFeedEligible": true
     },
     {
       "id": "series-1791670205480",
@@ -1662,8 +1661,8 @@
         "HDR10",
         "Dolby Atmos"
       ],
-      "points": 1361,
-      "all_time_score": 1361,
+      "points": 305621,
+      "all_time_score": 305621,
       "play_events": [
         {
           "timestamp": 1791681347224
@@ -1860,7 +1859,7 @@
           "freeOrSub": "Official Channel"
         }
       ],
-      "hasEpisodicContent": false,
+      "hasEpisodicContent": true,
       "seasons": [
         {
           "seasonNumber": 1,
@@ -2268,7 +2267,8 @@
       },
       "recommendationBackdropColor": "#ff9924",
       "backdropDarkness": 0,
-      "sourceWatermarkUrl": ""
+      "sourceWatermarkUrl": "",
+      "isSpecialSingleFeedEligible": true
     },
     {
       "id": "series-1791669283849",
@@ -2324,7 +2324,7 @@
         "Dolby Atmos"
       ],
       "points": 1263,
-      "all_time_score": 1263,
+      "all_time_score": 305796,
       "play_events": [
         {
           "timestamp": 1791669768935
@@ -4793,7 +4793,7 @@
       "title": "Ertugrul Ghazi",
       "turkishTitle": "Diriliş: Ertuğrul",
       "type": "series",
-      "backdropUrl": "https://image.tmdb.org/t/p/original/xTwCPMFshsjtA0firQMe3GapQz9.jpg",
+      "backdropUrl": "https://idsb.tmgrup.com.tr/ly/uploads/images/2022/01/05/172462.jpg",
       "posterLandscapeUrl": "https://encrypted-tbn0.gstatic.com/images?q=tbn:ANd9GcTr8lYDqeFqc8O0XQlUNbiYWBufl3LAIUchwiwQK_00Cax_2B9Y-OwVefI&s=10",
       "logoText": "DİRİLİŞ",
       "logoSubtext": "ERTUĞRUL",
@@ -4818,7 +4818,7 @@
         "Dolby Atmos",
         "5.1 Audio"
       ],
-      "points": 5079,
+      "points": 5080,
       "cast": [
         {
           "id": "cast-120879",
@@ -5834,7 +5834,7 @@
           "Nelson Mandela’s grandson Nkosi Zwelivelile Mandela traveled to Turkey specifically to meet the cast."
         ]
       },
-      "all_time_score": 5079,
+      "all_time_score": 5080,
       "play_events": [
         {
           "timestamp": 1791645737019
@@ -6495,6 +6495,9 @@
         },
         {
           "timestamp": 1793011849171
+        },
+        {
+          "timestamp": 1796305463680
         }
       ],
       "titleLogoUrl": "https://res.cloudinary.com/hxk2tqpu/image/upload/v1791664054/maxresdefdfault-removebg-preview.png",
@@ -6525,7 +6528,13 @@
       "embedBackdropUrl": "https://mir-s3-cdn-cf.behance.net/project_modules/1400/6416b722266513.5630f6fc1d0ab.jpg",
       "embedBackdropDarkness": 85,
       "embedBackdropBlur": 1,
-      "sourceWatermarkUrl": ""
+      "sourceWatermarkUrl": "",
+      "moreInfoBackdropUrl": "https://idsb.tmgrup.com.tr/ly/uploads/images/2022/01/05/172462.jpg",
+      "desktopRecommendationBackdropUrl": "https://idsb.tmgrup.com.tr/ly/uploads/images/2022/01/05/172462.jpg",
+      "desktopSpecialSingleFeedUrl": "https://images-eu.ssl-images-amazon.com/images/S/pv-target-images/5f594d11c944c9396885b7de0d8a2bf40b26cb444dc9604ca9079a8a37d366b8._BR-6_AC_SX1080_FMavif_PQ65_.jpg",
+      "backdropUrl2": "https://images-eu.ssl-images-amazon.com/images/S/pv-target-images/5f594d11c944c9396885b7de0d8a2bf40b26cb444dc9604ca9079a8a37d366b8._BR-6_AC_SX1080_FMavif_PQ65_.jpg",
+      "stretchableFeedBackdropUrl": "https://images-eu.ssl-images-amazon.com/images/S/pv-target-images/5f594d11c944c9396885b7de0d8a2bf40b26cb444dc9604ca9079a8a37d366b8._BR-6_AC_SX1080_FMavif_PQ65_.jpg",
+      "movieStreamEnabled": false
     },
     {
       "id": "barbaroslar",
@@ -6556,7 +6565,7 @@
         "HDR10",
         "5.1 Audio"
       ],
-      "points": 4633,
+      "points": 305625,
       "cast": [
         {
           "id": "cast-120879",
@@ -6882,7 +6891,7 @@
           "Hollywood stunt coordinator Dusan Hyska directed the sword and boarding choreographies."
         ]
       },
-      "all_time_score": 4633,
+      "all_time_score": 305625,
       "play_events": [
         {
           "timestamp": 1791649029070
@@ -7072,12 +7081,6 @@
         },
         {
           "timestamp": 1793019374246
-        },
-        {
-          "timestamp": 1795462257248
-        },
-        {
-          "timestamp": 1795462257249
         }
       ],
       "titleLogoUrl": "https://ik.imagekit.io/dizi/61d56190-af4c-4b72-9b2e-c82cd0eb71dd%20(1).png",
@@ -7245,9 +7248,12 @@
       "specialTagline": "The Epic of History",
       "specialExploreText": "Explore All",
       "specialExploreAction": "showcase",
-      "specialBgImageUrl": "https://wallpapers.com/images/hd/ertugrul-gazi-and-men-on-battlefield-3gcuzmc9p4qu0vkf.webp",
-      "specialBgDarkness": 45,
-      "showIds": []
+      "specialBgImageUrl": "https://media.senscritique.com/media/000022006769/0/medcezir.jpg",
+      "specialBgDarkness": 50,
+      "showIds": [],
+      "isStretchableFeed": false,
+      "specialShowActionButton": false,
+      "specialLogoUrl": "https://occ-0-3631-2773.1.nflxso.net/dnm/api/v6/NQMscAviTbcSthK7LRWw8ctgi78/AAAABWsyMhEuvdXObTGWVqWENZvWrxxjyqPKp4drVuahDEHImPvg0Iftoj1pne3gT0cUob-PSTs0H8I1-375WlQ-TEoP-nxXLmgseWSAjyFv_JQ.webp?r=9b3"
     },
     {
       "id": "feed-1792858142234",
@@ -7266,7 +7272,8 @@
         "dirilis-ertugrul",
         "barbaroslar",
         "show-1791644500391",
-        "series-1791669283849"
+        "series-1791669283849",
+        "series-1795523207206"
       ],
       "hasSecondSource": false,
       "isSpecialFeed": false,
@@ -7277,7 +7284,8 @@
         "dirilis-ertugrul",
         "barbaroslar",
         "show-1791644500391",
-        "series-1791669283849"
+        "series-1791669283849",
+        "series-1795523207206"
       ]
     }
   ],
@@ -7331,9 +7339,9 @@
       }
     ],
     "useCustomLogo": true,
-    "customLogoUrl": "https://res.cloudinary.com/hxk2tqpu/image/upload/v1793092247/Untitled_-_November_15_2025_at_12.sdf25.58-6.png",
+    "customLogoUrl": "https://res.cloudinary.com/hxk2tqpu/image/upload/v1792642595/new-Photoroom.png",
     "showTop10Badges": false,
-    "mobileNavbarStyle": "floating",
+    "mobileNavbarStyle": "bottom_fixed",
     "mobileNavbarShowLabels": false,
     "mobileRecommendationStyle": "portrait",
     "pwaStatusBarConfig": {
@@ -7351,7 +7359,7 @@
     "top10RankStyle": "classic",
     "modernTop10RankList": false,
     "useFullSizeMoreInfoByDefault": true,
-    "useNoPreviewButtonsFor2x3Recommendation": true,
+    "useNoPreviewButtonsFor2x3Recommendation": false,
     "desktopPopoutStyle": "immersive_fade",
     "desktopNavbarStyle": "floating_glass",
     "signupTileEnabled": true,
@@ -7361,7 +7369,7 @@
       "mobile"
     ],
     "signupTileContainerMode": "contained",
-    "signupTileImageUrl": "https://assets.nflxext.com/ffe/siteui/akira/games/education/games-tab-education-07-16-25-ltr.webp",
+    "signupTileImageUrl": "https://encrypted-tbn0.gstatic.com/images?q=tbn:ANd9GcTI91ScF5EJciqkNRPXMdKBjzCutCx3rtVQ5VrbwNLQng&s",
     "signupTileUseCustomLogo": true,
     "signupTileCustomLogoUrl": "https://res.cloudinary.com/hxk2tqpu/image/upload/v1795019888/Untitled_-_November_15_2025_at_12.sdsefdaf25.58-6.png",
     "signupTileButtonText": "Sign Up Now",
@@ -7500,7 +7508,9 @@
         ],
         "enabled": true
       }
-    ]
+    ],
+    "signupTileMobileContainerMode": "full_bleed",
+    "desktopFeedScrollMode": "free"
   },
   "categoriesList": [
     {

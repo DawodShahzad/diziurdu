@@ -1,32 +1,65 @@
 import React, { useState, useMemo, useEffect, useRef } from 'react';
-import { Show, AdminSettings } from '../types';
-import { Search, ChevronLeft, ChevronRight, Play, Plus, Check, X } from 'lucide-react';
+import { createPortal } from 'react-dom';
+import { Show, AdminSettings, CategoryItem, ManagedGenreItem } from '../types';
+import { Search, ChevronLeft, ChevronRight, X, MoreVertical, SlidersHorizontal, Check } from 'lucide-react';
 import { MediaImage } from './MediaImage';
 import { SearchAdCard } from './SearchAdCard';
+import { DEFAULT_GENRES, GenreItem } from './BrowseByGenreRow';
 import { useDeviceLayout } from '../utils/deviceLayout';
+import { isShowAvailableToWatch } from '../utils/episodeLabel';
+import { acquireScrollLock, releaseScrollLock } from '../utils/scrollLock';
+
+const SEARCH_HISTORY_STORAGE_KEY = 'cineflix_mobile_search_history_v1';
+const MAX_SEARCH_HISTORY = 12;
+
+type ContentTypeFilter = 'all' | 'movie' | 'series';
+type AvailabilityFilter = 'all' | 'available' | 'unavailable';
 
 interface MobileSearchModalProps {
   isOpen: boolean;
   onClose: () => void;
   shows: Show[];
+  categories?: CategoryItem[];
+  managedGenres?: ManagedGenreItem[];
   watchlist?: string[];
   onToggleWatchlist?: (showId: string) => void;
   onOpenDetails: (show: Show) => void;
   onPlayShow: (show: Show) => void;
+  onOpenPosterActionSheet?: (show: Show) => void;
+  onSelectGenre?: (genre: GenreItem) => void;
   initialQuery?: string;
   onQueryChange?: (q: string) => void;
   adminSettings?: AdminSettings;
   onNavigateInternal?: (path: string) => void;
 }
 
+function loadSearchHistory(): string[] {
+  try {
+    const raw = localStorage.getItem(SEARCH_HISTORY_STORAGE_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    if (Array.isArray(parsed)) {
+      return parsed.filter((item): item is string => typeof item === 'string' && item.trim().length > 0).slice(0, MAX_SEARCH_HISTORY);
+    }
+  } catch {}
+  return [];
+}
+
+function saveSearchHistory(items: string[]) {
+  try {
+    localStorage.setItem(SEARCH_HISTORY_STORAGE_KEY, JSON.stringify(items.slice(0, MAX_SEARCH_HISTORY)));
+  } catch {}
+}
+
 export const MobileSearchModal: React.FC<MobileSearchModalProps> = ({
   isOpen,
   onClose,
   shows,
-  watchlist = [],
-  onToggleWatchlist,
+  categories = [],
+  managedGenres,
   onOpenDetails,
-  onPlayShow,
+  onOpenPosterActionSheet,
+  onSelectGenre,
   initialQuery = '',
   onQueryChange,
   adminSettings,
@@ -34,124 +67,251 @@ export const MobileSearchModal: React.FC<MobileSearchModalProps> = ({
 }) => {
   const { isMobile, isLandscape } = useDeviceLayout();
   const isMobileLandscape = isMobile && isLandscape;
+
   const [query, setQuery] = useState<string>(initialQuery);
-  const [committedExactQuery, setCommittedExactQuery] = useState<string>('');
+  const [isInputFocused, setIsInputFocused] = useState<boolean>(false);
+  const [isSubmitted, setIsSubmitted] = useState<boolean>(Boolean(initialQuery?.trim()));
+  const [activeGenreKeywords, setActiveGenreKeywords] = useState<string[] | null>(null);
+  const [searchHistory, setSearchHistory] = useState<string[]>(() => loadSearchHistory());
+  const [typeFilter, setTypeFilter] = useState<ContentTypeFilter>('all');
+  const [availabilityFilter, setAvailabilityFilter] = useState<AvailabilityFilter>('all');
+  const [isFilterSheetOpen, setIsFilterSheetOpen] = useState<boolean>(false);
+  const [keyboardOffset, setKeyboardOffset] = useState<number>(0);
   const [randomSearchAdIdx, setRandomSearchAdIdx] = useState<number>(() => Math.floor(Math.random() * 6));
+
   const inputRef = useRef<HTMLInputElement>(null);
   const scrollYRef = useRef<number>(0);
 
+  // Sync external initialQuery if opened with a deep link search query
   useEffect(() => {
     if (isOpen && initialQuery && initialQuery !== query) {
       setQuery(initialQuery);
+      setIsSubmitted(true);
+      setIsInputFocused(false);
     }
   }, [isOpen, initialQuery]);
 
+  // Track virtual keyboard height via visualViewport so scrollable lists clear the lifted bottom navbar + keyboard
+  useEffect(() => {
+    if (!isOpen || isMobileLandscape || typeof window === 'undefined' || !window.visualViewport) {
+      setKeyboardOffset(0);
+      return;
+    }
+
+    const vv = window.visualViewport;
+    const handleViewportUpdate = () => {
+      const rawOffset = Math.max(0, Math.round(window.innerHeight - vv.height - vv.offsetTop));
+      setKeyboardOffset(rawOffset > 90 ? rawOffset : 0);
+    };
+
+    handleViewportUpdate();
+    vv.addEventListener('resize', handleViewportUpdate);
+    vv.addEventListener('scroll', handleViewportUpdate);
+    window.addEventListener('resize', handleViewportUpdate);
+    return () => {
+      vv.removeEventListener('resize', handleViewportUpdate);
+      vv.removeEventListener('scroll', handleViewportUpdate);
+      window.removeEventListener('resize', handleViewportUpdate);
+    };
+  }, [isOpen, isMobileLandscape]);
+
+  // Body scroll lock while open (IMPORTANT: do NOT auto-focus input on open so Idle state displays first!)
   useEffect(() => {
     if (isOpen) {
       setRandomSearchAdIdx(Math.floor(Math.random() * 6));
-      setTimeout(() => inputRef.current?.focus(), 150);
+      setSearchHistory(loadSearchHistory());
+      setIsFilterSheetOpen(false);
+      setTypeFilter('all');
+      setAvailabilityFilter('all');
+
+      if (!initialQuery?.trim()) {
+        setIsInputFocused(false);
+        setIsSubmitted(false);
+        setActiveGenreKeywords(null);
+      }
 
       scrollYRef.current = window.scrollY;
       const scrollY = window.scrollY;
       document.body.dataset.mobileSearchScrollY = String(scrollY);
+      acquireScrollLock();
       document.body.style.position = 'fixed';
       document.body.style.top = `-${scrollY}px`;
       document.body.style.left = '0';
       document.body.style.right = '0';
       document.body.style.width = '100%';
-      document.body.style.overflow = 'hidden';
-      document.documentElement.style.overflow = 'hidden';
+
+      return () => {
+        const stored = document.body.dataset.mobileSearchScrollY;
+        const targetY = stored !== undefined && stored !== '' ? parseInt(stored, 10) : scrollYRef.current;
+        document.body.style.position = '';
+        document.body.style.top = '';
+        document.body.style.left = '';
+        document.body.style.right = '';
+        document.body.style.width = '';
+        delete document.body.dataset.mobileSearchScrollY;
+        releaseScrollLock();
+        if (typeof targetY === 'number' && !isNaN(targetY)) {
+          window.scrollTo(0, targetY);
+        }
+      };
     } else {
-      const stored = document.body.dataset.mobileSearchScrollY;
-      const targetY = stored !== undefined && stored !== '' ? parseInt(stored, 10) : scrollYRef.current;
-
-      document.body.style.position = '';
-      document.body.style.top = '';
-      document.body.style.left = '';
-      document.body.style.right = '';
-      document.body.style.width = '';
-      document.body.style.overflow = '';
-      document.documentElement.style.overflow = '';
-      delete document.body.dataset.mobileSearchScrollY;
-
-      if (typeof targetY === 'number' && !isNaN(targetY)) {
-        window.scrollTo(0, targetY);
-      }
       setQuery('');
-      setCommittedExactQuery('');
+      setIsInputFocused(false);
+      setIsSubmitted(false);
+      setActiveGenreKeywords(null);
+      setIsFilterSheetOpen(false);
     }
-
-    return () => {
-      const stored = document.body.dataset.mobileSearchScrollY;
-      const targetY = stored !== undefined && stored !== '' ? parseInt(stored, 10) : scrollYRef.current;
-      document.body.style.position = '';
-      document.body.style.top = '';
-      document.body.style.left = '';
-      document.body.style.right = '';
-      document.body.style.width = '';
-      document.body.style.overflow = '';
-      document.documentElement.style.overflow = '';
-      delete document.body.dataset.mobileSearchScrollY;
-      if (typeof targetY === 'number' && !isNaN(targetY)) {
-        window.scrollTo(0, targetY);
-      }
-    };
   }, [isOpen]);
 
-  const updateQuery = (next: string, committedExact = '') => {
+  const addHistoryTerm = (rawTerm: string) => {
+    const clean = rawTerm.trim();
+    if (!clean) return;
+    setSearchHistory((prev) => {
+      const next = [clean, ...prev.filter((item) => item.toLowerCase() !== clean.toLowerCase())].slice(
+        0,
+        MAX_SEARCH_HISTORY
+      );
+      saveSearchHistory(next);
+      return next;
+    });
+  };
+
+  const removeHistoryTerm = (term: string) => {
+    setSearchHistory((prev) => {
+      const next = prev.filter((item) => item !== term);
+      saveSearchHistory(next);
+      return next;
+    });
+  };
+
+  const updateQuery = (next: string, submitted = false, genreKeywords: string[] | null = null) => {
     setQuery(next);
-    setCommittedExactQuery(committedExact);
+    setIsSubmitted(submitted);
+    setActiveGenreKeywords(genreKeywords);
     onQueryChange?.(next);
   };
 
-  // Build ordered prediction candidates (shows prioritized by popularity/points, then genres/actors)
-  const predictionCandidates = useMemo(() => {
-    const sorted = [...shows].sort((a, b) => (b.points || 0) - (a.points || 0));
-    const terms: string[] = [];
-    const seen = new Set<string>();
-    const add = (val?: string) => {
-      if (!val) return;
-      const clean = val.trim();
-      if (!clean || seen.has(clean.toLowerCase())) return;
-      seen.add(clean.toLowerCase());
-      terms.push(clean);
-    };
-    sorted.forEach((s) => {
-      add(s.title);
-      add(s.turkishTitle);
-      s.supportingTitles?.forEach(add);
-    });
-    sorted.forEach((s) => {
-      s.genres?.forEach(add);
-      s.categories?.forEach(add);
-      s.cast?.slice(0, 2).forEach((c) => add(c.name));
-    });
-    return terms;
-  }, [shows]);
+  const commitSearch = (term: string, genreKeywords: string[] | null = null) => {
+    const clean = term.trim();
+    if (!clean) return;
+    addHistoryTerm(clean);
+    updateQuery(clean, true, genreKeywords);
+    setIsInputFocused(false);
+    setTypeFilter('all');
+    setAvailabilityFilter('all');
+    inputRef.current?.blur();
+  };
 
-  // Inline dull predictive autocomplete
-  const { fullPrediction, ghostSuffix } = useMemo(() => {
-    const raw = query;
-    if (!raw.trim()) return { fullPrediction: '', ghostSuffix: '' };
-    const lowerRaw = raw.toLowerCase();
-    const match = predictionCandidates.find(
-      (term) => term.toLowerCase().startsWith(lowerRaw) && term.length > raw.length
-    );
-    if (!match) return { fullPrediction: '', ghostSuffix: '' };
-    return {
-      fullPrediction: match,
-      ghostSuffix: match.slice(raw.length)
-    };
-  }, [query, predictionCandidates]);
+  const handleBackToIdle = () => {
+    setQuery('');
+    setIsSubmitted(false);
+    setIsInputFocused(false);
+    setActiveGenreKeywords(null);
+    setTypeFilter('all');
+    setAvailabilityFilter('all');
+    onQueryChange?.('');
+    inputRef.current?.blur();
+  };
 
-  // Real-time matching results + exact title spotlight detection
-  const { exactSpotlightShow, searchResults, relatedToSpotlight } = useMemo(() => {
-    const q = query.trim().toLowerCase();
-    if (!q) {
-      return { exactSpotlightShow: null as Show | null, searchResults: [] as Show[], relatedToSpotlight: [] as Show[] };
+  // Horizontal Genres list matching Home Page BrowseByGenreRow
+  const displayGenres: GenreItem[] = useMemo(() => {
+    if (managedGenres && managedGenres.length > 0) {
+      return managedGenres
+        .filter((g) => g.enabled !== false)
+        .map((g) => ({
+          id: g.id,
+          name: g.name,
+          displayName: g.displayName || g.name.toUpperCase(),
+          imageUrl:
+            g.imageUrl ||
+            'https://images.unsplash.com/photo-1578632767115-351597cf2477?auto=format&fit=crop&w=600&q=80',
+          keywords: g.keywords && g.keywords.length > 0 ? g.keywords : [g.name.toLowerCase()],
+          enabled: g.enabled !== false
+        }));
     }
 
+    const list: GenreItem[] = DEFAULT_GENRES.map((g) => ({ ...g }));
+    if (categories && categories.length > 0) {
+      categories.forEach((cat) => {
+        const found = list.find(
+          (g) =>
+            g.name.toLowerCase() === cat.name.toLowerCase() ||
+            cat.name.toLowerCase().includes(g.name.toLowerCase()) ||
+            g.name.toLowerCase().includes(cat.name.toLowerCase())
+        );
+        if (found && cat.imageUrl) {
+          found.imageUrl = cat.imageUrl;
+        } else if (!found) {
+          list.push({
+            id: cat.id,
+            name: cat.name,
+            displayName: cat.name.toUpperCase(),
+            imageUrl:
+              cat.imageUrl ||
+              'https://images.unsplash.com/photo-1578632767115-351597cf2477?auto=format&fit=crop&w=600&q=80',
+            keywords: cat.genreKeywords || [cat.name.toLowerCase()]
+          });
+        }
+      });
+    }
+    return list;
+  }, [categories, managedGenres]);
+
+  // All search candidates for top-3 text suggestions while typing
+  const textSuggestions = useMemo(() => {
+    const q = query.trim().toLowerCase();
+    if (!q) return [] as string[];
+
+    const sortedShows = [...shows].sort((a, b) => (b.points || 0) - (a.points || 0));
+    const seen = new Set<string>();
+    const startsWithList: string[] = [];
+    const containsList: string[] = [];
+
+    const consider = (raw?: string) => {
+      if (!raw) return;
+      const clean = raw.trim();
+      const lower = clean.toLowerCase();
+      if (!clean || seen.has(lower)) return;
+      if (lower.startsWith(q)) {
+        seen.add(lower);
+        startsWithList.push(clean);
+      } else if (lower.includes(q)) {
+        seen.add(lower);
+        containsList.push(clean);
+      }
+    };
+
+    sortedShows.forEach((s) => {
+      consider(s.title);
+      consider(s.turkishTitle);
+      s.supportingTitles?.forEach(consider);
+    });
+    sortedShows.forEach((s) => {
+      s.genres?.forEach(consider);
+      s.categories?.forEach(consider);
+      s.cast?.slice(0, 3).forEach((c) => consider(c.name));
+    });
+
+    return [...startsWithList, ...containsList].slice(0, 3);
+  }, [query, shows]);
+
+  // Raw query matches (supports genre keyword sets or text search across title/turkishTitle/cast/genres/categories/supportingTitles)
+  const rawMatches = useMemo(() => {
+    const q = query.trim().toLowerCase();
+    if (!q) return [] as Show[];
+
     const matches = shows.filter((s) => {
+      if (activeGenreKeywords && activeGenreKeywords.length > 0) {
+        const lowerGenres = s.genres.map((g) => g.toLowerCase());
+        const lowerCats = (s.categories || []).map((c) => c.toLowerCase());
+        const kwMatch = activeGenreKeywords.some(
+          (kw) =>
+            lowerGenres.some((g) => g.includes(kw.toLowerCase())) ||
+            lowerCats.some((c) => c.includes(kw.toLowerCase()))
+        );
+        if (kwMatch) return true;
+      }
+
       const titleMatch = s.title.toLowerCase().includes(q);
       const turkishTitleMatch = Boolean(s.turkishTitle && s.turkishTitle.toLowerCase().includes(q));
       const castMatch = s.cast.some(
@@ -177,167 +337,343 @@ export const MobileSearchModal: React.FC<MobileSearchModalProps> = ({
       return (b.points || 0) - (a.points || 0);
     });
 
-    const exactMatch = shows.find(
-      (s) =>
-        s.title.toLowerCase() === q ||
-        (s.turkishTitle && s.turkishTitle.toLowerCase() === q) ||
-        (s.supportingTitles && s.supportingTitles.some((st) => st.toLowerCase() === q))
-    ) || null;
+    return matches;
+  }, [query, shows, activeGenreKeywords]);
 
-    const spotlight = exactMatch;
+  // Filtered matches for Submitted Results state
+  const filteredResults = useMemo(() => {
+    return rawMatches.filter((s) => {
+      if (typeFilter !== 'all' && s.type !== typeFilter) return false;
+      if (availabilityFilter === 'available' && !isShowAvailableToWatch(s)) return false;
+      if (availabilityFilter === 'unavailable' && isShowAvailableToWatch(s)) return false;
+      return true;
+    });
+  }, [rawMatches, typeFilter, availabilityFilter]);
 
-    // Related titles for More Like This (9 rows x 3 cards = 27 max) when spotlight is active
-    let relatedList: Show[] = [];
-    if (spotlight) {
-      const spotGenres = new Set(spotlight.genres.map((g) => g.toLowerCase()));
-      const spotCast = new Set(spotlight.cast.map((c) => c.name.toLowerCase()));
-      relatedList = shows
-        .filter((s) => s.id !== spotlight.id)
-        .map((s) => {
-          let score = 0;
-          s.genres.forEach((g) => {
-            if (spotGenres.has(g.toLowerCase())) score += 3;
-          });
-          s.cast.forEach((c) => {
-            if (spotCast.has(c.name.toLowerCase())) score += 4;
-          });
-          if (s.type === spotlight.type) score += 1;
-          score += (s.points || 0) * 0.05;
-          return { s, score };
-        })
-        .sort((a, b) => b.score - a.score)
-        .map((x) => x.s)
-        .slice(0, 27);
-    }
+  // Horizontal recommendation rows in State 4 (Submitted Results):
+  // Row 1: Similar to <Top Match> (or Similar titles)
+  // Row 2: <Top Match> viewers also watched (or Viewers also watched)
+  const { primaryAnchorTitle, similarShows, alsoWatchedShows } = useMemo(() => {
+    const anchor = filteredResults[0] || rawMatches[0] || null;
+    const excludedIds = new Set(filteredResults.slice(0, 6).map((s) => s.id));
+    if (anchor) excludedIds.add(anchor.id);
+
+    const anchorGenres = new Set((anchor?.genres || []).map((g) => g.toLowerCase()));
+    const anchorCast = new Set((anchor?.cast || []).map((c) => c.name.toLowerCase()));
+
+    const scoredPool = shows
+      .filter((s) => !excludedIds.has(s.id))
+      .map((s) => {
+        let score = 0;
+        s.genres.forEach((g) => {
+          if (anchorGenres.has(g.toLowerCase())) score += 3;
+        });
+        s.cast.forEach((c) => {
+          if (anchorCast.has(c.name.toLowerCase())) score += 4;
+        });
+        if (anchor && s.type === anchor.type) score += 1.5;
+        score += (s.points || 0) * 0.04;
+        return { show: s, score };
+      })
+      .sort((a, b) => b.score - a.score)
+      .map((x) => x.show);
+
+    const similar = scoredPool.slice(0, 10);
+    const similarIds = new Set(similar.map((s) => s.id));
+    const alsoWatched = [...shows]
+      .filter((s) => !similarIds.has(s.id) && (!anchor || s.id !== anchor.id))
+      .sort((a, b) => (b.imdbRating || 0) * 10 + (b.points || 0) - ((a.imdbRating || 0) * 10 + (a.points || 0)))
+      .slice(0, 10);
 
     return {
-      exactSpotlightShow: spotlight,
-      searchResults: matches.slice(0, 30), // max 10 rows of 3 cards = 30
-      relatedToSpotlight: relatedList
+      primaryAnchorTitle: anchor?.title || query.trim(),
+      similarShows: similar,
+      alsoWatchedShows: alsoWatched
     };
-  }, [query, committedExactQuery, shows]);
+  }, [filteredResults, rawMatches, shows, query]);
 
-  // Popular suggestions when query is empty
-  const keywordSuggestions = useMemo(() => {
-    return ['Kuruluş: Osman', 'Barbaroslar', 'Diriliş: Ertuğrul', 'Aile', 'Yargı', 'Teşkilat'];
-  }, []);
+  const activeFilterCount = (typeFilter !== 'all' ? 1 : 0) + (availabilityFilter !== 'all' ? 1 : 0);
+
+  // Determine exact visual state (1: Idle, 2: Focused History, 3: Typing, 4: Submitted Results)
+  const searchState: 'idle' | 'history' | 'typing' | 'results' =
+    query.trim() === ''
+      ? isInputFocused
+        ? 'history'
+        : 'idle'
+      : isSubmitted
+      ? 'results'
+      : 'typing';
+
+  const formatShowMetaText = (show: Show) => {
+    const year = show.releaseYear ? show.releaseYear.split('-')[0].trim() : '';
+    const extra =
+      show.durationOrSeasons?.trim() ||
+      (show.type === 'series'
+        ? `${show.seasons?.length || 1} ${(show.seasons?.length || 1) === 1 ? 'Season' : 'Seasons'}`
+        : '');
+    return [year, extra].filter(Boolean).join('  ');
+  };
+
+  const renderLandscapeResultCard = (show: Show) => {
+    const ratingBadge = show.maturityRating?.trim();
+    const metaText = formatShowMetaText(show);
+
+    return (
+      <div
+        key={show.id}
+        data-show-id={show.id}
+        onClick={() => {
+          onClose();
+          onOpenDetails(show);
+        }}
+        className="flex items-start gap-3 py-2 cursor-pointer active:opacity-80 transition-opacity"
+      >
+        {/* 16:9 Landscape Thumbnail */}
+        <div className="w-[140px] sm:w-[158px] aspect-video rounded-[8px] overflow-hidden shrink-0 bg-[#181920]">
+          <MediaImage
+            src={show.posterLandscapeUrl || show.backdropUrl || show.posterVerticalUrl}
+            fallbackTitle={show.title}
+            fallbackClassName="w-full h-full bg-[#181920] flex items-center justify-center p-2 text-center select-none"
+            fallbackTextClassName="text-white/90 font-semibold text-xs leading-tight line-clamp-2"
+            className="w-full h-full object-cover"
+          />
+        </div>
+
+        {/* Title + Age Rating Badge + Year / Duration */}
+        <div className="flex-1 min-w-0 pt-0.5">
+          <p className="text-[15px] font-bold text-white leading-snug line-clamp-2">{show.title}</p>
+          <div className="flex items-center flex-wrap gap-1.5 mt-1.5">
+            {ratingBadge && (
+              <span className="inline-flex items-center justify-center px-1.5 py-[2px] rounded-[4px] bg-[#2f323a] text-white/95 text-[10.5px] font-bold leading-none shrink-0">
+                {ratingBadge}
+              </span>
+            )}
+            {metaText && <span className="text-[13px] text-zinc-400 font-normal truncate">{metaText}</span>}
+          </div>
+        </div>
+
+        {/* Three Dots Menu Button */}
+        <button
+          type="button"
+          onClick={(e) => {
+            e.stopPropagation();
+            if (onOpenPosterActionSheet) {
+              onOpenPosterActionSheet(show);
+            } else {
+              onClose();
+              onOpenDetails(show);
+            }
+          }}
+          className="p-1.5 -mr-1.5 text-zinc-300 hover:text-white active:scale-90 transition-transform cursor-pointer shrink-0"
+          aria-label={`More options for ${show.title}`}
+        >
+          <MoreVertical className="w-5 h-5" />
+        </button>
+      </div>
+    );
+  };
 
   if (!isOpen) return null;
 
+  const showLeftBackChevronInBox = searchState === 'history' || searchState === 'typing';
+  const showRightClearInBox = query.trim().length > 0 && (searchState === 'typing' || searchState === 'results');
+
   return (
     <div
-      className={`fixed top-0 right-0 bottom-0 ${isMobileLandscape ? 'left-14' : 'left-0'} z-50 bg-black flex flex-col animate-in fade-in duration-200 overscroll-contain`}
+      className={`fixed top-0 right-0 bottom-0 ${
+        isMobileLandscape ? 'left-14' : 'left-0'
+      } z-50 bg-black flex flex-col animate-in fade-in duration-150 overscroll-contain`}
       onTouchMove={(e) => {
         e.stopPropagation();
       }}
     >
-      {/* Top Search Bar (matching reference image_2dd20e86.png) */}
-      <div className="px-3.5 pt-3.5 pb-3 bg-black sticky top-0 z-10 flex items-center gap-2.5 touch-none">
-        {/* Back button */}
-        <button
-          onClick={onClose}
-          className="p-1 -ml-1 text-white hover:text-white/80 active:scale-90 transition-transform cursor-pointer shrink-0"
-          aria-label="Back"
-        >
-          <ChevronLeft className="w-7 h-7 stroke-[2.2]" />
-        </button>
+      {/* Top Header + Search Input (Matches Prime-style mobile search reference screenshots) */}
+      <div className="px-4 pt-[max(env(safe-area-inset-top),14px)] pb-3 bg-black sticky top-0 z-20 shrink-0">
+        {/* Bold "Search" Heading */}
+        <h1 className="text-[26px] font-black text-white tracking-tight leading-none mb-3.5 select-none">
+          Search
+        </h1>
 
-        {/* Flat rounded-rectangle Search Input Box */}
-        <div className="flex-1 relative flex items-center bg-[#333336] rounded-[6px] px-3 py-2.5">
-          <Search className="w-5 h-5 text-zinc-400 mr-2.5 shrink-0 stroke-[2]" />
-          <div className="relative flex-1 flex items-center overflow-hidden">
-            {ghostSuffix && (
-              <div
-                onClick={() => {
-                  updateQuery(fullPrediction, fullPrediction);
-                  inputRef.current?.blur();
-                }}
-                className="absolute inset-0 flex items-center text-[15px] font-normal whitespace-pre overflow-hidden z-20 pointer-events-none"
-              >
-                <span className="invisible">{query}</span>
-                <span
-                  onClick={(e) => {
-                    e.stopPropagation();
-                    updateQuery(fullPrediction, fullPrediction);
-                    inputRef.current?.blur();
-                  }}
-                  className="text-zinc-400/70 pointer-events-auto cursor-pointer pr-6"
-                >
-                  {ghostSuffix}
-                </span>
-              </div>
-            )}
-            <input
-              ref={inputRef}
-              type="text"
-              value={query}
-              onChange={(e) => updateQuery(e.target.value, '')}
-              onKeyDown={(e) => {
-                if ((e.key === 'Enter' || e.key === 'Tab') && fullPrediction) {
-                  e.preventDefault();
-                  updateQuery(fullPrediction, fullPrediction);
-                  inputRef.current?.blur();
-                } else if (e.key === 'Enter' && query.trim()) {
-                  e.preventDefault();
-                  setCommittedExactQuery(query.trim());
-                  inputRef.current?.blur();
-                }
-              }}
-              placeholder="Search shows, movies..."
-              className="relative z-10 w-full bg-transparent text-white placeholder-zinc-400 text-[15px] outline-none font-normal"
-            />
-          </div>
-          {query.trim() && (
+        {/* Dark Rounded Search Input Box (NO mic button) */}
+        <div className="w-full h-[46px] flex items-center bg-[#2c2e35] border border-white/[0.12] rounded-[8px] px-3 gap-2.5">
+          {showLeftBackChevronInBox ? (
             <button
+              type="button"
+              onMouseDown={(e) => e.preventDefault()}
+              onClick={handleBackToIdle}
+              className="p-1 -ml-1 text-zinc-300 hover:text-white active:scale-90 transition-transform cursor-pointer shrink-0"
+              aria-label="Back to search home"
+            >
+              <ChevronLeft className="w-5 h-5 stroke-[2.2]" />
+            </button>
+          ) : searchState === 'idle' ? (
+            <Search className="w-5 h-5 text-zinc-300 shrink-0 stroke-[2]" />
+          ) : null}
+
+          <input
+            ref={inputRef}
+            type="text"
+            enterKeyHint="search"
+            value={query}
+            onFocus={() => {
+              setIsInputFocused(true);
+              if (isSubmitted) {
+                setIsSubmitted(false);
+              }
+            }}
+            onChange={(e) => {
+              const nextVal = e.target.value;
+              setIsInputFocused(true);
+              updateQuery(nextVal, false, null);
+            }}
+            onKeyDown={(e) => {
+              if (e.key === 'Enter' && query.trim()) {
+                e.preventDefault();
+                commitSearch(query, null);
+              }
+            }}
+            placeholder="Search by actor, title.."
+            className="flex-1 min-w-0 bg-transparent text-white placeholder-zinc-400 text-[15.5px] font-normal outline-none"
+          />
+
+          {showRightClearInBox && (
+            <button
+              type="button"
+              onMouseDown={(e) => e.preventDefault()}
               onClick={() => {
-                updateQuery('', '');
+                updateQuery('', false, null);
+                setIsInputFocused(true);
                 inputRef.current?.focus();
               }}
-              className="relative z-30 p-1 text-zinc-400 hover:text-white cursor-pointer transition-colors shrink-0 active:scale-90"
+              className="p-1 -mr-1 text-zinc-300 hover:text-white active:scale-90 transition-transform cursor-pointer shrink-0"
               aria-label="Clear search"
             >
-              <X className="w-4 h-4 stroke-[2.2]" />
+              <X className="w-5 h-5 stroke-[2]" />
             </button>
           )}
         </div>
       </div>
 
-      {/* Results / Suggestions Container */}
-      <div className="flex-1 overflow-y-auto custom-scrollbar pb-36 overscroll-contain touch-pan-y bg-black">
-        {query.trim() === '' ? (
-          <div className="px-4 py-4 space-y-4">
-            <h4 className="text-xs uppercase tracking-wider text-zinc-400 font-semibold mb-3">
-              Popular Searches
-            </h4>
-            <div className="flex flex-wrap gap-2">
-              {keywordSuggestions.map((kw) => (
-                <button
-                  key={kw}
-                  onClick={() => updateQuery(kw, kw)}
-                  className="px-3.5 py-1.5 rounded-full bg-white/10 hover:bg-white/20 text-xs text-white/90 font-medium transition-colors cursor-pointer"
-                >
-                  {kw}
-                </button>
-              ))}
-            </div>
+      {/* Main Scrollable Content Area (adapts padding when virtual keyboard + lifted navbar are visible) */}
+      <div
+        style={{
+          paddingBottom: keyboardOffset > 0 ? `${keyboardOffset + 88}px` : '108px'
+        }}
+        className="flex-1 overflow-y-auto no-scrollbar overscroll-contain touch-pan-y bg-black"
+      >
+        {/* ===================================================================== */}
+        {/* STATE 1: IDLE — Horizontal Genres Row + 30%-larger 16:9 Recommended   */}
+        {/* ===================================================================== */}
+        {searchState === 'idle' && (
+          <div className="pt-2 space-y-6">
+            {/* Horizontal Genres Row (matches Home Page BrowseByGenreRow card styling) */}
+            <section className="w-full select-none">
+              <div className="px-4 mb-2.5">
+                <h2 className="text-[18px] font-bold text-white tracking-tight">Genres</h2>
+              </div>
+              <div className="flex items-center gap-2.5 overflow-x-auto no-scrollbar px-4 py-0.5 scroll-smooth">
+                {displayGenres.map((genre) => (
+                  <button
+                    key={genre.id}
+                    type="button"
+                    onClick={() => {
+                      if (onSelectGenre) {
+                        onSelectGenre(genre);
+                      } else {
+                        commitSearch(genre.name, genre.keywords);
+                      }
+                    }}
+                    className="relative aspect-square w-[calc((100vw-2rem)/3.22)] sm:w-[138px] max-w-[160px] shrink-0 rounded-lg overflow-hidden bg-[#181818] cursor-pointer shadow-lg active:scale-95 transition-transform"
+                  >
+                    <MediaImage
+                      src={genre.imageUrl}
+                      fallbackTitle={genre.displayName}
+                      hideFallback={true}
+                      className="w-full h-full object-cover"
+                    />
+                    <div className="absolute inset-0 bg-black/50" />
+                    <div className="absolute inset-0 bg-gradient-to-t from-black/85 via-black/30 to-black/40" />
+                    <div className="absolute inset-0 flex items-center justify-center p-2.5 text-center">
+                      <span className="text-white font-bold text-xs xs:text-sm tracking-wider uppercase drop-shadow-[0_2px_8px_rgba(0,0,0,0.95)] line-clamp-2 leading-tight">
+                        {genre.displayName}
+                      </span>
+                    </div>
+                  </button>
+                ))}
+              </div>
+            </section>
 
-            <h4 className="text-xs uppercase tracking-wider text-zinc-400 font-semibold mt-6 mb-3">
-              Recommended For You
-            </h4>
-            <div className="space-y-2.5">
-              {(() => {
-                const recShows = shows.slice(0, 5);
-                const canShowSearchAd = Boolean(
-                  adminSettings?.searchAdEnabled &&
-                    (adminSettings.searchAdLayouts || ['desktop', 'laptop', 'tablet', 'mobile']).includes('mobile') &&
-                    (adminSettings.searchAdTitle?.trim() ||
-                      adminSettings.searchAdImageUrl?.trim() ||
-                      adminSettings.searchAdSubtitle?.trim())
-                );
-                const adPos = canShowSearchAd ? Math.min(recShows.length, randomSearchAdIdx) : -1;
-                const items: React.ReactNode[] = [];
-                recShows.forEach((show, idx) => {
-                  if (idx === adPos) {
+            {/* Recommended For You (Old 16:9 mini card style with 30% larger thumbnail) */}
+            <section className="px-4">
+              <h2 className="text-[18px] font-bold text-white tracking-tight mb-3">
+                Recommended For You
+              </h2>
+              <div className="space-y-2.5">
+                {(() => {
+                  const recShows = [...shows]
+                    .sort((a, b) => (b.points || 0) - (a.points || 0))
+                    .slice(0, 8);
+                  const canShowSearchAd = Boolean(
+                    adminSettings?.searchAdEnabled &&
+                      (adminSettings.searchAdLayouts || ['desktop', 'laptop', 'tablet', 'mobile']).includes('mobile') &&
+                      (adminSettings.searchAdTitle?.trim() ||
+                        adminSettings.searchAdImageUrl?.trim() ||
+                        adminSettings.searchAdSubtitle?.trim())
+                  );
+                  const adPos = canShowSearchAd ? Math.min(recShows.length, randomSearchAdIdx) : -1;
+                  const items: React.ReactNode[] = [];
+
+                  recShows.forEach((show, idx) => {
+                    if (idx === adPos) {
+                      items.push(
+                        <SearchAdCard
+                          key="mobile-search-rec-ad"
+                          variant="mobile_row"
+                          imageUrl={adminSettings?.searchAdImageUrl}
+                          badgeText={adminSettings?.searchAdBadgeText || 'Ad'}
+                          title={adminSettings?.searchAdTitle}
+                          subtitle={adminSettings?.searchAdSubtitle}
+                          buttonUrl={adminSettings?.searchAdButtonUrl}
+                          onNavigateInternal={(path) => {
+                            onClose();
+                            onNavigateInternal?.(path);
+                          }}
+                        />
+                      );
+                    }
+
+                    items.push(
+                      <div
+                        key={show.id}
+                        data-show-id={show.id}
+                        onClick={() => {
+                          onClose();
+                          onOpenDetails(show);
+                        }}
+                        className="flex items-center gap-3 p-2 rounded-xl bg-white/[0.04] hover:bg-white/[0.08] cursor-pointer transition-all active:scale-[0.99]"
+                      >
+                        {/* 16:9 Thumbnail — 30% larger than old w-24 h-14 (96x56 -> 126x71) */}
+                        <div className="w-[126px] aspect-video rounded-md overflow-hidden shrink-0 bg-zinc-900">
+                          <MediaImage
+                            src={show.posterLandscapeUrl || show.backdropUrl}
+                            fallbackTitle={show.title}
+                            fallbackClassName="w-full h-full bg-[#181818] flex items-center justify-center p-1.5 text-center select-none"
+                            fallbackTextClassName="text-white/95 font-semibold text-[11px] leading-tight line-clamp-2 break-words font-sans"
+                            className="w-full h-full object-cover"
+                          />
+                        </div>
+                        <div className="flex-1 min-w-0">
+                          <p className="text-[14.5px] font-semibold text-white truncate">{show.title}</p>
+                          <p className="text-xs text-zinc-400 mt-0.5 truncate">
+                            {show.releaseYear.split('-')[0]} • {show.genres[0] || 'Drama'}
+                          </p>
+                        </div>
+                        <ChevronRight className="w-4 h-4 text-zinc-500 mr-0.5 shrink-0" />
+                      </div>
+                    );
+                  });
+
+                  if (canShowSearchAd && adPos >= recShows.length) {
                     items.push(
                       <SearchAdCard
                         key="mobile-search-rec-ad"
@@ -354,192 +690,350 @@ export const MobileSearchModal: React.FC<MobileSearchModalProps> = ({
                       />
                     );
                   }
-                  items.push(
-                    <div
-                      key={show.id}
-                      onClick={() => {
-                        onClose();
-                        onOpenDetails(show);
-                      }}
-                      className="flex items-center gap-3 p-2 rounded-xl bg-white/[0.04] hover:bg-white/[0.08] cursor-pointer transition-all active:scale-[0.99]"
-                    >
-                      <div className="w-24 h-14 rounded-md overflow-hidden shrink-0 bg-zinc-900">
-                        <MediaImage
-                          src={show.posterLandscapeUrl || show.backdropUrl}
-                          fallbackTitle={show.title}
-                          fallbackClassName="w-full h-full bg-[#181818] flex items-center justify-center p-1.5 text-center select-none"
-                          fallbackTextClassName="text-white/95 font-semibold text-[11px] leading-tight line-clamp-2 break-words font-sans"
-                          className="w-full h-full object-cover"
-                        />
-                      </div>
-                      <div className="flex-1 min-w-0">
-                        <p className="text-sm font-semibold text-white truncate">{show.title}</p>
-                        <p className="text-xs text-zinc-400 mt-0.5">
-                          {show.releaseYear.split('-')[0]} • {show.genres[0] || 'Drama'}
-                        </p>
-                      </div>
-                      <ChevronRight className="w-4 h-4 text-zinc-500 mr-1" />
-                    </div>
-                  );
-                });
-                if (canShowSearchAd && adPos >= recShows.length) {
-                  items.push(
-                    <SearchAdCard
-                      key="mobile-search-rec-ad"
-                      variant="mobile_row"
-                      imageUrl={adminSettings?.searchAdImageUrl}
-                      badgeText={adminSettings?.searchAdBadgeText || 'Ad'}
-                      title={adminSettings?.searchAdTitle}
-                      subtitle={adminSettings?.searchAdSubtitle}
-                      buttonUrl={adminSettings?.searchAdButtonUrl}
-                      onNavigateInternal={(path) => {
-                        onClose();
-                        onNavigateInternal?.(path);
-                      }}
-                    />
-                  );
-                }
-                return items;
-              })()}
-            </div>
-          </div>
-        ) : exactSpotlightShow ? (
-          /* EXACT TITLE SPOTLIGHT MODE: Recommendation card at top + 9 rows of 3 (27 cards) below */
-          <div className="pt-3 space-y-5">
-            {/* Mobile Recommendation Spotlight Card */}
-            <div className="px-2.5 sm:px-4">
-              <div
-                data-show-id={exactSpotlightShow.id}
-                onClick={() => {
-                  onClose();
-                  onOpenDetails(exactSpotlightShow);
-                }}
-                className="relative aspect-video w-full rounded-xl overflow-hidden bg-[#111] shadow-2xl cursor-pointer group"
-              >
-                <MediaImage
-                  src={exactSpotlightShow.mobileSpecialSingleFeedUrl || exactSpotlightShow.backdropUrl2 || exactSpotlightShow.backdropUrl || exactSpotlightShow.posterLandscapeUrl}
-                  fallbackTitle={exactSpotlightShow.title}
-                  fallbackClassName="absolute inset-0 w-full h-full bg-[#111] flex items-center justify-center p-4 text-center select-none"
-                  className="absolute inset-0 w-full h-full object-cover"
-                />
-                <div className="absolute inset-0 bg-gradient-to-t from-black/95 via-black/35 to-transparent pointer-events-none" />
-                <div className="absolute bottom-3 left-3.5 right-3.5 z-10 flex items-end justify-between gap-3">
-                  <div className="min-w-0 flex-1">
-                    {exactSpotlightShow.titleLogoUrl ? (
-                      <div className="relative w-[52%] max-w-[190px] aspect-[2.5/1] overflow-hidden shrink-0 mb-1.5">
-                        <img
-                          src={exactSpotlightShow.titleLogoUrl}
-                          alt={exactSpotlightShow.title}
-                          referrerPolicy="no-referrer"
-                          className="absolute inset-0 block w-full h-full max-w-full max-h-full object-contain object-bottom-left"
-                        />
-                      </div>
-                    ) : (
-                      <h3 className="text-white font-extrabold text-base tracking-tight mb-1 truncate">
-                        {exactSpotlightShow.title}
-                      </h3>
-                    )}
-                    <p className="text-[11px] text-zinc-300 font-medium truncate">
-                      {exactSpotlightShow.releaseYear.split('-')[0]} • {exactSpotlightShow.maturityRating} • {exactSpotlightShow.genres[0] || 'Drama'}
-                    </p>
-                  </div>
 
-                  <div className="flex items-center gap-2 shrink-0">
-                    {onToggleWatchlist && (
-                      <button
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          onToggleWatchlist(exactSpotlightShow.id);
-                        }}
-                        className="w-9 h-9 rounded-full bg-black/65 border border-white/25 text-white flex items-center justify-center cursor-pointer active:scale-90 transition-transform"
-                        aria-label="Toggle My List"
-                      >
-                        {watchlist.includes(exactSpotlightShow.id) ? (
-                          <Check className="w-4 h-4 text-emerald-400" />
-                        ) : (
-                          <Plus className="w-4 h-4 text-white" />
-                        )}
-                      </button>
-                    )}
+                  return items;
+                })()}
+              </div>
+            </section>
+          </div>
+        )}
+
+        {/* ===================================================================== */}
+        {/* STATE 2: INPUT FOCUSED (EMPTY QUERY) — Search History List            */}
+        {/* ===================================================================== */}
+        {searchState === 'history' && (
+          <div className="px-4 pt-1">
+            {searchHistory.length > 0 ? (
+              <div>
+                {searchHistory.map((term) => (
+                  <div
+                    key={term}
+                    className="flex items-center justify-between py-3.5 border-b border-white/20"
+                  >
                     <button
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        onClose();
-                        onPlayShow(exactSpotlightShow);
-                      }}
-                      className="px-4 py-2 rounded-full bg-white text-black font-bold text-xs flex items-center gap-1.5 shadow-lg cursor-pointer active:scale-95 transition-transform"
-                      aria-label={`Play ${exactSpotlightShow.title}`}
+                      type="button"
+                      onMouseDown={(e) => e.preventDefault()}
+                      onClick={() => commitSearch(term, null)}
+                      className="flex-1 text-left text-[16px] font-normal text-white truncate pr-3 cursor-pointer"
                     >
-                      <Play className="w-3.5 h-3.5 fill-black" />
-                      <span>Play</span>
+                      {term}
+                    </button>
+                    <button
+                      type="button"
+                      onMouseDown={(e) => e.preventDefault()}
+                      onClick={() => removeHistoryTerm(term)}
+                      className="p-1 -mr-1 text-zinc-400 hover:text-white active:scale-90 transition-transform cursor-pointer shrink-0"
+                      aria-label={`Remove ${term} from search history`}
+                    >
+                      <X className="w-5 h-5 stroke-[1.8]" />
                     </button>
                   </div>
-                </div>
+                ))}
               </div>
-            </div>
-
-            {/* 9 rows of 3 (27 cards) matching Mobile More Like This */}
-            {relatedToSpotlight.length > 0 && (
-              <div className="px-2.5 sm:px-4">
-                <h3 className="text-sm font-bold text-white tracking-tight mb-2.5">
-                  More Like This
-                </h3>
-                <div className="grid grid-cols-3 gap-2 sm:gap-2.5">
-                  {relatedToSpotlight.slice(0, 27).map((relShow) => (
-                    <div
-                      key={relShow.id}
-                      data-show-id={relShow.id}
-                      onClick={() => {
-                        onClose();
-                        onOpenDetails(relShow);
-                      }}
-                      className="aspect-[2/3] rounded-md overflow-hidden bg-black shadow cursor-pointer group active:scale-95 transition-transform"
-                    >
-                      <MediaImage
-                        src={relShow.posterVerticalUrl || relShow.posterUrl || relShow.posterLandscapeUrl}
-                        fallbackTitle={relShow.title}
-                        fallbackClassName="w-full h-full bg-[#111] flex items-center justify-center p-2.5 text-center select-none"
-                        className="w-full h-full object-cover group-hover:scale-105 transition-transform"
-                      />
-                    </div>
-                  ))}
-                </div>
+            ) : (
+              <div className="py-12 text-center">
+                <p className="text-sm text-zinc-500">No recent searches</p>
               </div>
             )}
           </div>
-        ) : searchResults.length > 0 ? (
-          /* TYPING RESULTS: 3 columns of 2:3 cards matching Mobile More Like This, max 10 rows (30 cards) */
-          <div className="px-2.5 sm:px-4 pt-3">
-            <div className="grid grid-cols-3 gap-2 sm:gap-2.5">
-              {searchResults.slice(0, 30).map((show) => (
-                <div
-                  key={show.id}
-                  data-show-id={show.id}
-                  onClick={() => {
-                    onClose();
-                    onOpenDetails(show);
-                  }}
-                  className="aspect-[2/3] rounded-md overflow-hidden bg-black shadow cursor-pointer group active:scale-95 transition-transform"
-                >
-                  <MediaImage
-                    src={show.posterVerticalUrl || show.posterUrl || show.posterLandscapeUrl}
-                    fallbackTitle={show.title}
-                    fallbackClassName="w-full h-full bg-[#111] flex items-center justify-center p-2.5 text-center select-none"
-                    className="w-full h-full object-cover group-hover:scale-105 transition-transform"
-                  />
-                </div>
-              ))}
-            </div>
+        )}
+
+        {/* ===================================================================== */}
+        {/* STATE 3: TYPING — Top 3 Text Suggestions + Live 16:9 Title Cards      */}
+        {/* ===================================================================== */}
+        {searchState === 'typing' && (
+          <div className="px-4 pt-1 space-y-2">
+            {/* Top 3 clickable text suggestions */}
+            {textSuggestions.length > 0 && (
+              <div className="pb-1">
+                {textSuggestions.map((suggestion) => (
+                  <button
+                    key={suggestion}
+                    type="button"
+                    onMouseDown={(e) => e.preventDefault()}
+                    onClick={() => commitSearch(suggestion, null)}
+                    className="w-full text-left py-2.5 text-[16px] font-normal text-zinc-300 hover:text-white active:opacity-75 transition-colors cursor-pointer truncate"
+                  >
+                    {suggestion}
+                  </button>
+                ))}
+              </div>
+            )}
+
+            {/* Matching 16:9 landscape title cards */}
+            {rawMatches.length > 0 ? (
+              <div className="space-y-1.5">
+                {rawMatches.slice(0, 20).map((show) => renderLandscapeResultCard(show))}
+              </div>
+            ) : (
+              <div className="py-12 text-center text-zinc-400">
+                <p className="text-base font-semibold text-white">No results found for &quot;{query}&quot;</p>
+                <p className="text-xs text-zinc-500 mt-1">
+                  Try searching with a different actor, genre, or title.
+                </p>
+              </div>
+            )}
           </div>
-        ) : (
-          <div className="py-12 px-4 text-center text-zinc-400">
-            <p className="text-base font-medium text-white">No results found for &quot;{query}&quot;</p>
-            <p className="text-xs text-zinc-500 mt-1">
-              Try searching with a different actor, genre, or Turkish title.
-            </p>
+        )}
+
+        {/* ===================================================================== */}
+        {/* STATE 4: SUBMITTED RESULTS — Results + Filter + Horizontal 16:9 Feeds */}
+        {/* ===================================================================== */}
+        {searchState === 'results' && (
+          <div className="pt-2 space-y-6">
+            {/* Results Header + Filter Pill Button */}
+            <div className="px-4 flex items-center justify-between gap-3">
+              <h2 className="text-[22px] font-extrabold text-white tracking-tight">Results</h2>
+              <button
+                type="button"
+                onClick={() => setIsFilterSheetOpen(true)}
+                className={`inline-flex items-center gap-1.5 px-4 py-1.5 rounded-full text-[14px] font-semibold transition-colors cursor-pointer active:scale-95 ${
+                  activeFilterCount > 0
+                    ? 'bg-white text-black'
+                    : 'bg-[#2c2e35] hover:bg-[#383b44] text-white'
+                }`}
+              >
+                <span>Filter</span>
+                {activeFilterCount > 0 && (
+                  <span className="inline-flex items-center justify-center min-w-[18px] h-[18px] px-1 rounded-full bg-black text-white text-[11px] font-bold">
+                    {activeFilterCount}
+                  </span>
+                )}
+              </button>
+            </div>
+
+            {/* Active Filter Summary Chips (if filters applied) */}
+            {activeFilterCount > 0 && (
+              <div className="px-4 -mt-3 flex items-center flex-wrap gap-2">
+                {typeFilter !== 'all' && (
+                  <button
+                    type="button"
+                    onClick={() => setTypeFilter('all')}
+                    className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-white/15 text-white text-xs font-medium cursor-pointer"
+                  >
+                    <span>{typeFilter === 'movie' ? 'Movies' : 'Series'}</span>
+                    <X className="w-3.5 h-3.5" />
+                  </button>
+                )}
+                {availabilityFilter !== 'all' && (
+                  <button
+                    type="button"
+                    onClick={() => setAvailabilityFilter('all')}
+                    className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-white/15 text-white text-xs font-medium cursor-pointer"
+                  >
+                    <span>{availabilityFilter === 'available' ? 'Available to Watch' : 'Not Available'}</span>
+                    <X className="w-3.5 h-3.5" />
+                  </button>
+                )}
+              </div>
+            )}
+
+            {/* Vertical 16:9 Results Cards */}
+            <div className="px-4">
+              {filteredResults.length > 0 ? (
+                <div className="space-y-1.5">
+                  {filteredResults.slice(0, 24).map((show) => renderLandscapeResultCard(show))}
+                </div>
+              ) : (
+                <div className="py-10 text-center text-zinc-400">
+                  <p className="text-base font-semibold text-white">No matching titles found</p>
+                  <p className="text-xs text-zinc-500 mt-1">
+                    {activeFilterCount > 0
+                      ? 'Try clearing or adjusting your active filters.'
+                      : `No results found for "${query}".`}
+                  </p>
+                </div>
+              )}
+            </div>
+
+            {/* Horizontal 16:9 Feed Row 1: Similar to <title> (ONLY when matching results exist) */}
+            {rawMatches.length > 0 && filteredResults.length > 0 && similarShows.length > 0 && (
+              <section className="w-full select-none">
+                <div className="px-4 mb-2.5">
+                  <h3 className="text-[15.5px] font-medium text-zinc-300 tracking-tight truncate">
+                    {primaryAnchorTitle ? `Similar to ${primaryAnchorTitle}` : 'Similar titles'}
+                  </h3>
+                </div>
+                <div className="flex items-start gap-2.5 overflow-x-auto no-scrollbar px-4 py-0.5 scroll-smooth">
+                  {similarShows.map((s) => (
+                    <div
+                      key={`sim-${s.id}`}
+                      data-show-id={s.id}
+                      onClick={() => {
+                        onClose();
+                        onOpenDetails(s);
+                      }}
+                      className="w-[172px] sm:w-[196px] shrink-0 cursor-pointer active:scale-95 transition-transform"
+                    >
+                      <div className="w-full aspect-video rounded-[8px] overflow-hidden bg-[#181920]">
+                        <MediaImage
+                          src={s.posterLandscapeUrl || s.backdropUrl || s.posterVerticalUrl}
+                          fallbackTitle={s.title}
+                          fallbackClassName="w-full h-full bg-[#181920] flex items-center justify-center p-2 text-center select-none"
+                          fallbackTextClassName="text-white/90 font-semibold text-xs leading-tight line-clamp-2"
+                          className="w-full h-full object-cover"
+                        />
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              </section>
+            )}
+
+            {/* Horizontal 16:9 Feed Row 2: <title> viewers also watched (ONLY when matching results exist) */}
+            {rawMatches.length > 0 && filteredResults.length > 0 && alsoWatchedShows.length > 0 && (
+              <section className="w-full select-none">
+                <div className="px-4 mb-2.5">
+                  <h3 className="text-[15.5px] font-medium text-zinc-300 tracking-tight truncate">
+                    {primaryAnchorTitle ? `${primaryAnchorTitle} viewers also watched` : 'Viewers also watched'}
+                  </h3>
+                </div>
+                <div className="flex items-start gap-2.5 overflow-x-auto no-scrollbar px-4 py-0.5 scroll-smooth">
+                  {alsoWatchedShows.map((s) => (
+                    <div
+                      key={`also-${s.id}`}
+                      data-show-id={s.id}
+                      onClick={() => {
+                        onClose();
+                        onOpenDetails(s);
+                      }}
+                      className="w-[172px] sm:w-[196px] shrink-0 cursor-pointer active:scale-95 transition-transform"
+                    >
+                      <div className="w-full aspect-video rounded-[8px] overflow-hidden bg-[#181920]">
+                        <MediaImage
+                          src={s.posterLandscapeUrl || s.backdropUrl || s.posterVerticalUrl}
+                          fallbackTitle={s.title}
+                          fallbackClassName="w-full h-full bg-[#181920] flex items-center justify-center p-2 text-center select-none"
+                          fallbackTextClassName="text-white/90 font-semibold text-xs leading-tight line-clamp-2"
+                          className="w-full h-full object-cover"
+                        />
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              </section>
+            )}
           </div>
         )}
       </div>
+
+      {/* Filter Bottom Sheet portaled to document.body at z-[250] so MobileBottomNav never overlaps it */}
+      {isFilterSheetOpen && typeof document !== 'undefined' && createPortal(
+        <div
+          className="fixed inset-0 z-[250] bg-black/60 flex flex-col justify-end animate-in fade-in duration-150"
+          onClick={() => setIsFilterSheetOpen(false)}
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="w-full bg-[#16171d] border-t border-white/10 rounded-t-3xl px-5 pt-3 pb-[max(env(safe-area-inset-bottom),24px)] shadow-2xl animate-in slide-in-from-bottom duration-200 select-none"
+          >
+            {/* Grab Handle */}
+            <div className="flex justify-center pb-3">
+              <div className="w-10 h-1 rounded-full bg-white/40" />
+            </div>
+
+            {/* Header */}
+            <div className="flex items-center justify-between pb-4 border-b border-white/[0.08]">
+              <div className="flex items-center gap-2">
+                <SlidersHorizontal className="w-4.5 h-4.5 text-white" />
+                <h3 className="text-lg font-bold text-white tracking-tight">Filter Results</h3>
+              </div>
+              <button
+                type="button"
+                onClick={() => setIsFilterSheetOpen(false)}
+                className="w-8 h-8 rounded-full bg-white/10 hover:bg-white/20 text-white flex items-center justify-center cursor-pointer"
+                aria-label="Close filter"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            {/* Filter 1: Content Type */}
+            <div className="py-4 space-y-2.5 border-b border-white/[0.08]">
+              <p className="text-xs uppercase tracking-wider text-zinc-400 font-semibold">Content Type</p>
+              <div className="grid grid-cols-3 gap-2">
+                {(
+                  [
+                    { id: 'all', label: 'All' },
+                    { id: 'movie', label: 'Movies' },
+                    { id: 'series', label: 'Series' }
+                  ] as const
+                ).map((opt) => {
+                  const selected = typeFilter === opt.id;
+                  return (
+                    <button
+                      key={opt.id}
+                      type="button"
+                      onClick={() => setTypeFilter(opt.id)}
+                      className={`py-2.5 px-3 rounded-xl text-sm font-semibold flex items-center justify-center gap-1.5 transition-colors cursor-pointer ${
+                        selected
+                          ? 'bg-white text-black'
+                          : 'bg-white/[0.07] text-zinc-200 hover:bg-white/[0.12]'
+                      }`}
+                    >
+                      {selected && <Check className="w-3.5 h-3.5 stroke-[2.6]" />}
+                      <span>{opt.label}</span>
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+
+            {/* Filter 2: Availability */}
+            <div className="py-4 space-y-2.5">
+              <p className="text-xs uppercase tracking-wider text-zinc-400 font-semibold">Availability</p>
+              <div className="flex flex-col gap-2">
+                {(
+                  [
+                    { id: 'all', label: 'All Titles' },
+                    { id: 'available', label: 'Available to Watch' },
+                    { id: 'unavailable', label: 'Not Available' }
+                  ] as const
+                ).map((opt) => {
+                  const selected = availabilityFilter === opt.id;
+                  return (
+                    <button
+                      key={opt.id}
+                      type="button"
+                      onClick={() => setAvailabilityFilter(opt.id)}
+                      className={`w-full py-2.5 px-3.5 rounded-xl text-sm font-semibold flex items-center justify-between transition-colors cursor-pointer ${
+                        selected
+                          ? 'bg-white text-black'
+                          : 'bg-white/[0.07] text-zinc-200 hover:bg-white/[0.12]'
+                      }`}
+                    >
+                      <span>{opt.label}</span>
+                      {selected && <Check className="w-4 h-4 stroke-[2.6]" />}
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+
+            {/* Footer Actions */}
+            <div className="pt-3 flex items-center gap-3">
+              <button
+                type="button"
+                onClick={() => {
+                  setTypeFilter('all');
+                  setAvailabilityFilter('all');
+                }}
+                className="flex-1 py-2.5 rounded-xl bg-white/10 hover:bg-white/15 text-white text-sm font-semibold cursor-pointer active:scale-98 transition-transform"
+              >
+                Reset
+              </button>
+              <button
+                type="button"
+                onClick={() => setIsFilterSheetOpen(false)}
+                className="flex-1 py-2.5 rounded-xl bg-white hover:bg-white/90 text-black text-sm font-bold cursor-pointer active:scale-98 transition-transform"
+              >
+                Apply
+              </button>
+            </div>
+          </div>
+        </div>,
+        document.body
+      )}
     </div>
   );
 };

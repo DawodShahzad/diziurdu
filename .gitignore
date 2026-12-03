@@ -6,4 +6,5 @@ coverage/
 *.log
 .env*
 !.env.example
-bun.lock
+.local-d1-dev.json
+.local-d1-dev.json.tmp

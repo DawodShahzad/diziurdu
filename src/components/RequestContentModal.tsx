@@ -1,131 +1,222 @@
-import React, { useState } from 'react';
-import { X, Plus, Film, Tv, Check, Send } from 'lucide-react';
+import React, { useEffect, useState } from 'react';
+import { createPortal } from 'react-dom';
+import { X, Check, Loader2, LogIn } from 'lucide-react';
+import { auth, submitContentRequestToFirestore } from '../firebase';
 
 interface RequestContentModalProps {
   isOpen: boolean;
   onClose: () => void;
+  userName?: string;
+  userHandle?: string;
+  isLoggedIn?: boolean;
+  onOpenLogin?: () => void;
 }
+
+const MAX_REQUEST_LENGTH = 500;
 
 export const RequestContentModal: React.FC<RequestContentModalProps> = ({
   isOpen,
-  onClose
+  onClose,
+  userName,
+  userHandle,
+  isLoggedIn = false,
+  onOpenLogin
 }) => {
+  const [message, setMessage] = useState('');
+  const [isSubmitting, setIsSubmitting] = useState(false);
+  const [isSubmitted, setIsSubmitted] = useState(false);
+  const [errorMsg, setErrorMsg] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (!isOpen) return;
+    setErrorMsg(null);
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape' && !isSubmitting) onClose();
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [isOpen, isSubmitting, onClose]);
+
   if (!isOpen) return null;
 
-  const [title, setTitle] = useState('');
-  const [type, setType] = useState<'series' | 'movie'>('series');
-  const [notes, setNotes] = useState('');
-  const [isSubmitted, setIsSubmitted] = useState(false);
+  const isSignedInWithFirebase = Boolean(auth.currentUser) && isLoggedIn;
+  const trimmed = message.trim();
+  const canSubmit = trimmed.length > 0 && !isSubmitting;
 
-  const handleSubmit = (e: React.FormEvent) => {
+  const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!title.trim()) return;
-    setIsSubmitted(true);
-    setTimeout(() => {
-      setIsSubmitted(false);
-      setTitle('');
-      setNotes('');
-      onClose();
-    }, 2000);
+    if (!trimmed || isSubmitting) return;
+
+    if (!auth.currentUser) {
+      setErrorMsg('Please sign in first so your request reaches our curation team.');
+      return;
+    }
+
+    setIsSubmitting(true);
+    setErrorMsg(null);
+    try {
+      const isMobileViewport = typeof window !== 'undefined' && window.innerWidth < 640;
+      await submitContentRequestToFirestore({
+        message: trimmed.slice(0, MAX_REQUEST_LENGTH),
+        userName: userName || auth.currentUser.displayName || 'Viewer',
+        userHandle: userHandle || '',
+        platform: isMobileViewport ? 'mobile' : 'desktop'
+      });
+      setIsSubmitted(true);
+      setTimeout(() => {
+        setIsSubmitted(false);
+        setMessage('');
+        setErrorMsg(null);
+        onClose();
+      }, 1600);
+    } catch (err: any) {
+      setErrorMsg(
+        err?.message && !String(err.message).startsWith('{')
+          ? String(err.message)
+          : 'Could not send your request right now. Please try again.'
+      );
+    } finally {
+      setIsSubmitting(false);
+    }
   };
 
-  return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/80 backdrop-blur-sm animate-modal-backdrop">
-      <div className="relative w-full max-w-md bg-[#18181b] border border-white/10 rounded-2xl shadow-2xl p-6 animate-modal-content select-none">
+  const formBody = isSubmitted ? (
+    <div className="py-10 text-center space-y-3 animate-in fade-in zoom-in-95 duration-200">
+      <div className="w-12 h-12 rounded-full bg-emerald-500/15 border border-emerald-500/35 text-emerald-400 flex items-center justify-center mx-auto">
+        <Check className="w-6 h-6 stroke-[2.6]" />
+      </div>
+      <h4 className="text-base font-bold text-white">Request Sent</h4>
+      <p className="text-xs text-zinc-400 max-w-[260px] mx-auto leading-relaxed">
+        Your content request has been delivered directly to our team.
+      </p>
+    </div>
+  ) : (
+    <form onSubmit={handleSubmit} className="space-y-4">
+      <div>
+        <textarea
+          rows={5}
+          maxLength={MAX_REQUEST_LENGTH}
+          placeholder="Movie, series, episode, or drama name..."
+          value={message}
+          onChange={(e) => {
+            setMessage(e.target.value.slice(0, MAX_REQUEST_LENGTH));
+            if (errorMsg) setErrorMsg(null);
+          }}
+          autoFocus
+          className="w-full min-h-[138px] resize-none rounded-2xl bg-[#222225] border border-white/[0.06] focus:border-white/20 px-4 py-3.5 text-[15px] text-white placeholder:text-zinc-500 focus:outline-none transition-colors leading-relaxed"
+        />
+        <div className="flex items-center justify-between mt-1.5 px-1">
+          <div className="text-[11px] text-red-400 min-h-[16px] pr-2">
+            {errorMsg || ''}
+          </div>
+          <span
+            className={`text-xs font-medium tabular-nums shrink-0 ${
+              message.length >= MAX_REQUEST_LENGTH ? 'text-red-400' : 'text-zinc-500'
+            }`}
+          >
+            {message.length}/{MAX_REQUEST_LENGTH}
+          </span>
+        </div>
+      </div>
+
+      {!isSignedInWithFirebase && onOpenLogin ? (
+        <div className="space-y-2.5">
+          <p className="text-xs text-zinc-400 text-center">
+            Sign in to submit your content request directly to our library queue.
+          </p>
+          <button
+            type="button"
+            onClick={() => {
+              onClose();
+              onOpenLogin();
+            }}
+            className="w-full py-3.5 rounded-2xl bg-white hover:bg-zinc-200 active:scale-[0.99] text-black font-semibold text-[15px] flex items-center justify-center gap-2 transition-all cursor-pointer"
+          >
+            <LogIn className="w-4 h-4" />
+            <span>Sign in to Request Content</span>
+          </button>
+        </div>
+      ) : (
         <button
+          type="submit"
+          disabled={!canSubmit}
+          className={`w-full py-3.5 rounded-2xl font-semibold text-[15px] flex items-center justify-center gap-2 transition-all ${
+            canSubmit
+              ? 'bg-white hover:bg-zinc-200 active:scale-[0.99] text-black cursor-pointer shadow-lg'
+              : 'bg-[#232326] text-zinc-500 cursor-not-allowed'
+          }`}
+        >
+          {isSubmitting ? (
+            <>
+              <Loader2 className="w-4 h-4 animate-spin" />
+              <span>Sending request...</span>
+            </>
+          ) : (
+            <span>Send request</span>
+          )}
+        </button>
+      )}
+    </form>
+  );
+
+  const modalContent = (
+    <div
+      className="fixed inset-0 z-[140] flex items-end sm:items-center justify-center bg-black/72 sm:p-4 animate-in fade-in duration-150 select-none"
+      onClick={() => {
+        if (!isSubmitting) onClose();
+      }}
+    >
+      {/* Mobile Bottom Sheet (overlays Profile Tab cleanly like reference) */}
+      <div
+        onClick={(e) => e.stopPropagation()}
+        className="w-full sm:hidden bg-[#151517] border-t border-white/[0.08] rounded-t-[26px] px-5 pt-3 pb-[max(env(safe-area-inset-bottom),24px)] shadow-[0_-18px_50px_rgba(0,0,0,0.85)] animate-in slide-in-from-bottom duration-200"
+      >
+        {/* Top Grab Handle */}
+        <div className="w-10 h-1 rounded-full bg-white/25 mx-auto mb-5" />
+
+        <div className="text-center mb-5 px-2">
+          <h3 className="text-[19px] font-bold text-white tracking-tight">
+            Request Content
+          </h3>
+          <p className="text-[13px] text-zinc-400 mt-1">
+            Movie, series, or episode — anything goes.
+          </p>
+        </div>
+
+        {formBody}
+      </div>
+
+      {/* Desktop Enhanced Dark Modal */}
+      <div
+        onClick={(e) => e.stopPropagation()}
+        className="hidden sm:block relative w-full max-w-[440px] bg-[#151517] border border-white/[0.09] rounded-[24px] p-6 shadow-[0_24px_70px_rgba(0,0,0,0.85)] animate-in zoom-in-95 fade-in duration-150"
+      >
+        <button
+          type="button"
           onClick={onClose}
-          className="absolute top-4 right-4 w-8 h-8 rounded-full bg-white/10 hover:bg-white/20 text-white flex items-center justify-center cursor-pointer transition-colors"
+          disabled={isSubmitting}
+          className="absolute top-4 right-4 w-8 h-8 rounded-full bg-white/[0.07] hover:bg-white/[0.14] text-zinc-300 hover:text-white flex items-center justify-center cursor-pointer transition-colors"
+          aria-label="Close Request Content"
         >
           <X className="w-4 h-4" />
         </button>
 
-        <div className="flex items-center gap-3 mb-5">
-          <div className="w-10 h-10 rounded-xl bg-red-600/20 border border-red-500/30 flex items-center justify-center text-red-500">
-            <Plus className="w-5 h-5" />
-          </div>
-          <div>
-            <h3 className="text-lg font-bold text-white font-display">Request Content</h3>
-            <p className="text-xs text-zinc-400">Can't find your favorite drama or movie? Let us know!</p>
-          </div>
+        <div className="text-center mb-5 pt-1 px-4">
+          <h3 className="text-xl font-bold text-white tracking-tight">
+            Request Content
+          </h3>
+          <p className="text-[13px] text-zinc-400 mt-1">
+            Movie, series, or episode — anything goes.
+          </p>
         </div>
 
-        {isSubmitted ? (
-          <div className="py-8 text-center space-y-3">
-            <div className="w-12 h-12 rounded-full bg-emerald-500/20 border border-emerald-500/40 text-emerald-400 flex items-center justify-center mx-auto">
-              <Check className="w-6 h-6" />
-            </div>
-            <h4 className="text-base font-bold text-white">Request Received!</h4>
-            <p className="text-xs text-zinc-400">We've added your request to our library curation queue.</p>
-          </div>
-        ) : (
-          <form onSubmit={handleSubmit} className="space-y-4 text-xs">
-            <div>
-              <label className="block text-zinc-300 font-semibold mb-1.5">
-                Title of Movie or Series *
-              </label>
-              <input
-                type="text"
-                required
-                placeholder="e.g. Kurulus Osman, Sahmaran, Winter Sun..."
-                value={title}
-                onChange={(e) => setTitle(e.target.value)}
-                className="w-full bg-[#111216] border border-white/15 rounded-lg px-3.5 py-2.5 text-white placeholder:text-zinc-600 focus:outline-none focus:border-red-500"
-              />
-            </div>
-
-            <div>
-              <label className="block text-zinc-300 font-semibold mb-1.5">Type</label>
-              <div className="grid grid-cols-2 gap-2">
-                <button
-                  type="button"
-                  onClick={() => setType('series')}
-                  className={`py-2 px-3 rounded-lg border flex items-center justify-center gap-2 cursor-pointer transition-all ${
-                    type === 'series'
-                      ? 'border-red-500 bg-red-500/10 text-white font-bold'
-                      : 'border-white/10 bg-[#111216] text-zinc-400 hover:text-white'
-                  }`}
-                >
-                  <Tv className="w-3.5 h-3.5 text-red-500" />
-                  <span>TV Series</span>
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setType('movie')}
-                  className={`py-2 px-3 rounded-lg border flex items-center justify-center gap-2 cursor-pointer transition-all ${
-                    type === 'movie'
-                      ? 'border-red-500 bg-red-500/10 text-white font-bold'
-                      : 'border-white/10 bg-[#111216] text-zinc-400 hover:text-white'
-                  }`}
-                >
-                  <Film className="w-3.5 h-3.5 text-red-500" />
-                  <span>Movie</span>
-                </button>
-              </div>
-            </div>
-
-            <div>
-              <label className="block text-zinc-300 font-semibold mb-1.5">
-                Additional Notes or Cast
-              </label>
-              <textarea
-                rows={3}
-                placeholder="e.g. Starring Burak Özçivit, Turkish audio with English subtitles..."
-                value={notes}
-                onChange={(e) => setNotes(e.target.value)}
-                className="w-full bg-[#111216] border border-white/15 rounded-lg px-3.5 py-2 text-white placeholder:text-zinc-600 focus:outline-none focus:border-red-500"
-              />
-            </div>
-
-            <button
-              type="submit"
-              className="w-full py-2.5 rounded-lg bg-red-600 hover:bg-red-700 text-white font-bold flex items-center justify-center gap-2 cursor-pointer shadow-lg transition-colors mt-2"
-            >
-              <Send className="w-3.5 h-3.5" />
-              <span>Submit Content Request</span>
-            </button>
-          </form>
-        )}
+        {formBody}
       </div>
     </div>
   );
+
+  if (typeof document !== 'undefined') {
+    return createPortal(modalContent, document.body);
+  }
+  return modalContent;
 };

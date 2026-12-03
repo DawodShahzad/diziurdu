@@ -21,6 +21,9 @@ import {
   Menu
 } from 'lucide-react';
 import { useDeviceLayout } from '../utils/deviceLayout';
+import { AccountProfile, MAX_ACCOUNT_PROFILES } from '../utils/profiles';
+import { ProfileLockIcon } from './ProfileIcons';
+import { acquireScrollLock, releaseScrollLock } from '../utils/scrollLock';
 
 interface NavbarProps {
   watchlistCount: number;
@@ -47,6 +50,7 @@ interface NavbarProps {
   onClearWatchlist?: () => void;
   onClearWatchHistory?: () => void;
   isSpecialFeedPage?: boolean;
+  onSpecialFeedBack?: () => void;
   isOffline?: boolean;
   hideMobileLogoBar?: boolean;
   isSharePage?: boolean;
@@ -64,6 +68,11 @@ interface NavbarProps {
   onOpenMobileNotifications?: () => void;
   onOpenTop10?: (mode?: 'series' | 'movies') => void;
   isTop10Page?: boolean;
+  profiles?: AccountProfile[];
+  activeProfileId?: string;
+  onSelectProfile?: (profileId: string) => void;
+  onOpenManageProfiles?: (editMode?: boolean) => void;
+  onOpenAddProfile?: () => void;
 }
 
 export const Navbar: React.FC<NavbarProps> = ({
@@ -91,6 +100,7 @@ export const Navbar: React.FC<NavbarProps> = ({
   onClearWatchlist,
   onClearWatchHistory,
   isSpecialFeedPage = false,
+  onSpecialFeedBack,
   isOffline = false,
   hideMobileLogoBar = false,
   isSharePage = false,
@@ -107,7 +117,12 @@ export const Navbar: React.FC<NavbarProps> = ({
   showMobileNotifications = true,
   onOpenMobileNotifications,
   onOpenTop10,
-  isTop10Page = false
+  isTop10Page = false,
+  profiles = [],
+  activeProfileId,
+  onSelectProfile,
+  onOpenManageProfiles,
+  onOpenAddProfile
 }) => {
   type ActiveMenu = 'none' | 'search' | 'notifications' | 'profile' | 'more';
   const [activeMenu, setActiveMenu] = useState<ActiveMenu>('none');
@@ -287,8 +302,8 @@ export const Navbar: React.FC<NavbarProps> = ({
       }
       lastScrollYRef.current = currentY;
       setScrollY(currentY);
-      // Smoothly activate solid background when scrolling beyond 20px threshold
-      setIsScrolled(currentY > 20);
+      // Smoothly activate floating / solid state with small hysteresis so threshold never flickers
+      setIsScrolled((prev) => (prev ? currentY > 8 : currentY > 24));
 
       // Mobile landscape top navbar hide on scroll down; reveal smoothly after scrolling up ~4cm (~150px)
       if (isMobileDevice && isLandscape) {
@@ -381,18 +396,14 @@ export const Navbar: React.FC<NavbarProps> = ({
       hasSearchText;
     if (!shouldLockScroll) return;
 
-    const prevBodyOverflow = document.body.style.overflow;
-    const prevHtmlOverflow = document.documentElement.style.overflow;
+    acquireScrollLock();
     const shareScroller = document.querySelector('[data-share-overlay-scroll="true"]') as HTMLElement | null;
     const prevShareOverflow = shareScroller ? shareScroller.style.overflowY : '';
 
-    document.body.style.overflow = 'hidden';
-    document.documentElement.style.overflow = 'hidden';
     if (shareScroller) shareScroller.style.overflowY = 'hidden';
 
     return () => {
-      document.body.style.overflow = prevBodyOverflow;
-      document.documentElement.style.overflow = prevHtmlOverflow;
+      releaseScrollLock();
       if (shareScroller) shareScroller.style.overflowY = prevShareOverflow;
     };
   }, [isMobileDevice, desktopNavbarStyle, floatingExpand, floatingSearchDraft, searchQuery]);
@@ -479,7 +490,7 @@ export const Navbar: React.FC<NavbarProps> = ({
         transform:
           isMobileDevice && isLandscape && mobileLandscapeNavHidden
             ? 'translate3d(0, -100%, 0)'
-            : 'translate3d(0, 0, 0)'
+            : undefined
       }}
       className={`${
         isMinimalScrollableShareHeader ? 'absolute' : 'fixed'
@@ -612,43 +623,74 @@ export const Navbar: React.FC<NavbarProps> = ({
           </div>
         </div>
       ) : desktopNavbarStyle === 'floating_glass' ? (
+        (() => {
+          const safeViewportW = Math.max(windowWidth || 1280, 640);
+          const floatingPillW = Math.min(
+            Math.round(Math.max(540, Math.min(920, safeViewportW * 0.58))),
+            Math.max(320, safeViewportW - 32)
+          );
+          const topPadX = safeViewportW >= 1280 ? 48 : safeViewportW >= 768 ? 32 : 16;
+          const pillRadius = isScrolled
+            ? floatingExpand !== 'none'
+              ? '24px'
+              : '28px'
+            : '0px';
+          const morphEase = '420ms cubic-bezier(0.22, 1, 0.36, 1)';
+          return (
         <div
-          className={`flex justify-center w-full pointer-events-none transition-[padding] duration-300 ease-out ${
-            isScrolled ? 'pt-[9px] px-4' : 'pt-0 px-0'
-          }`}
+          className="relative flex justify-center w-full pointer-events-none"
+          style={{
+            paddingTop: isScrolled ? '10px' : '0px',
+            transition: `padding-top ${morphEase}`
+          }}
         >
+          {/* Soft, diffused top glare spanning strictly from page top to bottom edge of floating navbar (10px top + 52px bar = 62px) */}
+          <div
+            aria-hidden="true"
+            className="fixed top-0 inset-x-0 h-[62px] pointer-events-none z-0"
+            style={{
+              opacity: isScrolled ? 1 : 0,
+              transition: `opacity ${morphEase}`,
+              background:
+                'linear-gradient(to bottom, rgba(0,0,0,0.34) 0%, rgba(0,0,0,0.25) 32%, rgba(0,0,0,0.13) 64%, rgba(0,0,0,0.04) 86%, rgba(0,0,0,0) 100%)'
+            }}
+          />
           <div
             ref={floatingBarRef}
-            className={`pointer-events-auto relative isolate flex flex-col transition-[width,padding,border-radius] duration-300 ease-out ${
-              isScrolled
-                ? 'w-[58%] min-w-[540px] max-w-[920px] px-5 overflow-hidden'
-                : 'w-full px-4 md:px-8 xl:px-12 overflow-visible'
-            } ${
-              isScrolled
-                ? floatingExpand !== 'none'
-                  ? 'rounded-[24px]'
-                  : 'rounded-[28px]'
-                : 'rounded-none'
+            className={`pointer-events-auto relative z-10 isolate w-full flex flex-col ${
+              isScrolled && floatingExpand !== 'none' ? 'overflow-hidden' : 'overflow-visible'
             }`}
+            style={{
+              maxWidth: isScrolled ? `${floatingPillW}px` : `${safeViewportW}px`,
+              paddingLeft: `${isScrolled ? 20 : topPadX}px`,
+              paddingRight: `${isScrolled ? 20 : topPadX}px`,
+              borderRadius: pillRadius,
+              transition: `max-width ${morphEase}, padding-left ${morphEase}, padding-right ${morphEase}, border-radius ${morphEase}`
+            }}
           >
-            {/* Dedicated Frosted Glass Backdrop Layer (isolated from foreground so icons, logo, search & profile remain 100% sharp) */}
+            {/* Dedicated Frosted Glass Backdrop Layer (opacity-composited, no downward shadow) */}
             <div
               aria-hidden="true"
-              className={`pointer-events-none absolute inset-0 z-0 transition-[background-color,border-color,box-shadow,border-radius,backdrop-filter] duration-300 ease-out ${
-                isScrolled
-                  ? floatingExpand !== 'none'
-                    ? 'rounded-[24px] bg-black/90 backdrop-blur-sm border border-white/15 shadow-[0_18px_48px_rgba(0,0,0,0.75)]'
-                    : 'rounded-[28px] bg-black/45 backdrop-blur-xl border border-white/15 shadow-[0_12px_40px_rgba(0,0,0,0.55)]'
-                  : 'rounded-none bg-transparent backdrop-blur-none border border-transparent shadow-none'
+              className={`pointer-events-none absolute inset-0 z-0 border border-white/15 shadow-none ${
+                floatingExpand !== 'none'
+                  ? 'bg-black/90 backdrop-blur-sm'
+                  : 'bg-black/45 backdrop-blur-xl'
               }`}
+              style={{
+                opacity: isScrolled ? 1 : 0,
+                borderRadius: pillRadius,
+                transition: `opacity ${morphEase}, border-radius ${morphEase}, background-color 260ms ease`
+              }}
             />
 
             {/* Primary Single-Row Header inside Floating Bar */}
             <div
               data-desktop-navbar-bar="true"
-              className={`relative z-10 flex items-center justify-between w-full shrink-0 transition-[height] duration-300 ${
-                isScrolled ? 'h-[52px]' : 'h-16'
-              }`}
+              className="relative z-10 flex items-center justify-between w-full shrink-0"
+              style={{
+                height: isScrolled ? '52px' : '64px',
+                transition: `height ${morphEase}`
+              }}
             >
               {/* Left: Back only on Full Size More Info, else Search->Back, Menu/Profile->Cross, Subpage->Back+Label, Home->Hamburger + Inline Links at top */}
               <div className="flex items-center gap-3 z-10">
@@ -657,6 +699,24 @@ export const Navbar: React.FC<NavbarProps> = ({
                     onClick={() => {
                       setFloatingExpand('none');
                       onShareBack?.();
+                    }}
+                    className="p-1.5 -ml-1.5 rounded-full hover:bg-white/10 text-white active:scale-90 transition-all cursor-pointer drop-shadow-[0_1px_2px_rgba(0,0,0,0.4)]"
+                    aria-label="Back"
+                  >
+                    <ChevronLeft className="w-6 h-6 stroke-[2.6]" />
+                  </button>
+                ) : isSpecialFeedPage && floatingExpand === 'none' ? (
+                  <button
+                    onClick={() => {
+                      setFloatingExpand('none');
+                      setFloatingSearchDraft('');
+                      if (onSpecialFeedBack) {
+                        onSpecialFeedBack();
+                      } else {
+                        onSearchChange('');
+                        onSelectCategory('all');
+                        setActiveMenu('none');
+                      }
                     }}
                     className="p-1.5 -ml-1.5 rounded-full hover:bg-white/10 text-white active:scale-90 transition-all cursor-pointer drop-shadow-[0_1px_2px_rgba(0,0,0,0.4)]"
                     aria-label="Back"
@@ -920,6 +980,48 @@ export const Navbar: React.FC<NavbarProps> = ({
                       <div className="absolute -top-1.5 right-3 w-3 h-3 bg-[#141414] border-t border-l border-[#333333] rotate-45 z-10" />
 
                       <div className="space-y-0.5">
+                        {/* Logged-in Profiles List with circular avatars & lock badges */}
+                        {isLoggedIn && profiles.length > 1 && (
+                          <div className="pb-1.5 mb-1.5 border-b border-zinc-800 space-y-0.5">
+                            {profiles.slice(0, MAX_ACCOUNT_PROFILES).map((prof) => {
+                              const isCurrent = prof.id === activeProfileId;
+                              return (
+                                <div
+                                  key={`float-prof-${prof.id}`}
+                                  onClick={() => {
+                                    onProfileMenuAction?.();
+                                    onSearchChange('');
+                                    onSelectProfile?.(prof.id);
+                                    setFloatingExpand('none');
+                                  }}
+                                  className={`flex items-center justify-between gap-2.5 px-4 py-2 cursor-pointer transition-colors ${
+                                    isCurrent
+                                      ? 'bg-white/[0.08] text-white'
+                                      : 'text-zinc-300 hover:text-white hover:bg-white/5'
+                                  }`}
+                                >
+                                  <div className="flex items-center gap-2.5 min-w-0">
+                                    <img
+                                      src={prof.avatarUrl}
+                                      alt={prof.name}
+                                      referrerPolicy="no-referrer"
+                                      className={`w-7 h-7 rounded-full object-cover shrink-0 ${
+                                        isCurrent ? 'ring-1.5 ring-white' : ''
+                                      }`}
+                                    />
+                                    <span className="text-[13.5px] font-medium truncate">
+                                      {prof.name}
+                                    </span>
+                                  </div>
+                                  {prof.pinEnabled && (
+                                    <ProfileLockIcon className="w-3.5 h-3.5 text-zinc-300 shrink-0" />
+                                  )}
+                                </div>
+                              );
+                            })}
+                          </div>
+                        )}
+
                         {isLoggedIn && (
                           <div
                             onClick={() => {
@@ -1098,29 +1200,28 @@ export const Navbar: React.FC<NavbarProps> = ({
                   </div>
                 )}
 
-                {/* Horizontal Row of 3 slightly bigger 16:9 Cards */}
+                {/* Horizontal Row of 3 slightly bigger 16:9 Cards (no tooltip, no hover fade/title overlay) */}
                 {floatingMatchedShows.length > 0 && (
                   <div className="grid grid-cols-3 gap-3.5 pt-1">
                     {floatingMatchedShows.map((s) => (
                       <button
                         key={s.id}
                         type="button"
+                        data-no-tooltip="true"
+                        aria-label={s.title}
                         onClick={() => {
                           setFloatingExpand('none');
                           onOpenShowById?.(s.id);
                         }}
-                        className="group relative aspect-video w-full rounded-md overflow-hidden bg-zinc-900 cursor-pointer text-left"
-                        title={s.title}
+                        className="relative aspect-video w-full rounded-md overflow-hidden bg-zinc-900 cursor-pointer text-left"
                       >
                         <img
                           src={s.posterLandscapeUrl || s.backdropUrl || s.posterVerticalUrl}
                           alt={s.title}
+                          data-no-tooltip="true"
                           referrerPolicy="no-referrer"
                           className="w-full h-full object-cover"
                         />
-                        <div className="absolute inset-0 bg-gradient-to-t from-black/70 via-transparent to-transparent opacity-0 group-hover:opacity-100 transition-opacity flex items-end p-2.5">
-                          <span className="text-xs sm:text-sm font-bold text-white line-clamp-1">{s.title}</span>
-                        </div>
                       </button>
                     ))}
                   </div>
@@ -1130,7 +1231,7 @@ export const Navbar: React.FC<NavbarProps> = ({
 
             {/* Scrolled Pill Expanded Section 3: Profile Horizontal Row (single row, hides Account when signed out) */}
             {isScrolled && floatingExpand === 'profile' && (
-              <div className="relative z-10 w-full pt-2.5 pb-4 border-t border-white/10 flex items-center justify-center gap-2 md:gap-3 lg:gap-5 flex-nowrap whitespace-nowrap animate-in fade-in duration-150">
+              <div className="relative z-10 w-full pt-2.5 pb-4 border-t border-white/10 flex items-center justify-center gap-2 md:gap-3 lg:gap-4 flex-wrap whitespace-nowrap animate-in fade-in duration-150">
                 {isLoggedIn && (
                   <button
                     type="button"
@@ -1206,6 +1307,8 @@ export const Navbar: React.FC<NavbarProps> = ({
             )}
           </div>
         </div>
+          );
+        })()
       ) : isSharePage ? (
         <div className="flex w-full px-4 md:px-8 xl:px-12 py-3.5 items-center justify-between bg-transparent">
           <div className="flex items-center gap-4">
@@ -1617,6 +1720,48 @@ export const Navbar: React.FC<NavbarProps> = ({
                 <div className="absolute -top-1.5 right-3 w-3 h-3 bg-[#141414] border-t border-l border-[#333333] rotate-45 z-10" />
 
                 <div className="space-y-0.5">
+                  {/* Logged-in Profiles List with circular avatars & lock badges */}
+                  {isLoggedIn && profiles.length > 1 && (
+                    <div className="pb-1.5 mb-1.5 border-b border-zinc-800 space-y-0.5">
+                      {profiles.slice(0, MAX_ACCOUNT_PROFILES).map((prof) => {
+                        const isCurrent = prof.id === activeProfileId;
+                        return (
+                          <div
+                            key={`classic-prof-${prof.id}`}
+                            onClick={() => {
+                              onProfileMenuAction?.();
+                              onSearchChange('');
+                              onSelectProfile?.(prof.id);
+                              setActiveMenu('none');
+                            }}
+                            className={`flex items-center justify-between gap-2.5 px-4 py-2 cursor-pointer transition-colors ${
+                              isCurrent
+                                ? 'bg-white/[0.08] text-white'
+                                : 'text-zinc-300 hover:text-white hover:bg-white/5'
+                            }`}
+                          >
+                            <div className="flex items-center gap-2.5 min-w-0">
+                              <img
+                                src={prof.avatarUrl}
+                                alt={prof.name}
+                                referrerPolicy="no-referrer"
+                                className={`w-7 h-7 rounded-full object-cover shrink-0 ${
+                                  isCurrent ? 'ring-1.5 ring-white' : ''
+                                }`}
+                              />
+                              <span className="text-[13.5px] font-medium truncate">
+                                {prof.name}
+                              </span>
+                            </div>
+                            {prof.pinEnabled && (
+                              <ProfileLockIcon className="w-3.5 h-3.5 text-zinc-300 shrink-0" />
+                            )}
+                          </div>
+                        );
+                      })}
+                    </div>
+                  )}
+
                   {/* Account (opens full page edit profile / account setting — hidden when signed out) */}
                   {isLoggedIn && (
                     <div

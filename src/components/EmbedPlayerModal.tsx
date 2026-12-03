@@ -2,6 +2,14 @@ import React, { useEffect, useRef, useState, useCallback } from 'react';
 import { ChevronLeft, SkipForward } from 'lucide-react';
 import { VideoSourceType } from '../types';
 import { detectIsMobileDevice } from '../utils/deviceLayout';
+import {
+  enterMobileImmersiveLandscape,
+  exitMobileImmersiveLandscape,
+  lockDeviceLandscape,
+  lockDevicePortrait
+} from '../utils/orientationLock';
+import { acquireScrollLock, releaseScrollLock } from '../utils/scrollLock';
+import { TitleLogoOrText } from './ShowTitleLogo';
 
 interface EmbedPlayerModalProps {
   isOpen: boolean;
@@ -15,6 +23,7 @@ interface EmbedPlayerModalProps {
   titleLogoUrl?: string;
   seasonNumber?: number;
   episodeNumber?: number;
+  hasMultipleSeasons?: boolean;
   hasNextEpisode?: boolean;
   onNextEpisode?: () => void;
   onClose: (skipHistoryBack?: boolean) => void;
@@ -176,6 +185,7 @@ export const EmbedPlayerModal: React.FC<EmbedPlayerModalProps> = ({
   titleLogoUrl,
   seasonNumber,
   episodeNumber,
+  hasMultipleSeasons = true,
   hasNextEpisode,
   onNextEpisode,
   onClose,
@@ -192,6 +202,7 @@ export const EmbedPlayerModal: React.FC<EmbedPlayerModalProps> = ({
   const containerRef = useRef<HTMLDivElement>(null);
   const dailymotionPlayerRef = useRef<any>(null);
   const iframeRef = useRef<HTMLIFrameElement>(null);
+  const ytIframeIdRef = useRef<string>(`dizi-yt-embed-${Math.random().toString(36).slice(2, 9)}`);
   const ytPlayerRef = useRef<any>(null);
   const [sdkFailed, setSdkFailed] = useState<boolean>(false);
   const [isMobile, setIsMobile] = useState<boolean>(() => detectIsMobileDevice());
@@ -199,6 +210,7 @@ export const EmbedPlayerModal: React.FC<EmbedPlayerModalProps> = ({
     typeof window !== 'undefined' ? { w: window.innerWidth, h: window.innerHeight } : { w: 1280, h: 720 }
   );
   const [mobileOrientationOverride, setMobileOrientationOverride] = useState<'landscape' | 'vertical'>('landscape');
+  const mobileOrientationOverrideRef = useRef<'landscape' | 'vertical'>('landscape');
   const [isNativeFullscreen, setIsNativeFullscreen] = useState<boolean>(false);
   const [isCursorHidden, setIsCursorHidden] = useState<boolean>(false);
   const [isClosing, setIsClosing] = useState<boolean>(false);
@@ -210,16 +222,58 @@ export const EmbedPlayerModal: React.FC<EmbedPlayerModalProps> = ({
   const lastRealVideoTimeRef = useRef<number>(initialCurrentTime || parseTimeToSeconds(startTime) || 0);
   const lastRealDurationRef = useRef<number>(0);
   const playerStateRef = useRef<number>(-1);
+  const lastProviderTimeMsgAtRef = useRef<number>(0);
+  const hasConfirmedPlaybackRef = useRef<boolean>(false);
+  const openedAtMsRef = useRef<number>(Date.now());
+  const openedInitialTimeRef = useRef<number>(initialCurrentTime || parseTimeToSeconds(startTime) || 0);
 
   const onProgressUpdateRef = useRef(onProgressUpdate);
   useEffect(() => {
     onProgressUpdateRef.current = onProgressUpdate;
   }, [onProgressUpdate]);
 
+  useEffect(() => {
+    mobileOrientationOverrideRef.current = mobileOrientationOverride;
+  }, [mobileOrientationOverride]);
+
+  // Reset tracked playback position when switching videos/episodes
+  useEffect(() => {
+    if (!isOpen) return;
+    const initSec = initialCurrentTime || parseTimeToSeconds(startTime) || 0;
+    lastRealVideoTimeRef.current = initSec;
+    openedInitialTimeRef.current = initSec;
+    lastRealDurationRef.current = 0;
+    playerStateRef.current = -1;
+    lastProviderTimeMsgAtRef.current = 0;
+    hasConfirmedPlaybackRef.current = false;
+    openedAtMsRef.current = Date.now();
+  }, [isOpen, videoUrl, startTime, initialCurrentTime]);
+
+  const sendYouTubeWidgetHandshake = useCallback(() => {
+    const win = iframeRef.current?.contentWindow;
+    if (!win) return;
+    try {
+      win.postMessage(
+        JSON.stringify({ event: 'listening', id: 1, channel: 'widget' }),
+        '*'
+      );
+      win.postMessage(
+        JSON.stringify({ event: 'command', func: 'addEventListener', args: ['onStateChange'] }),
+        '*'
+      );
+      win.postMessage(
+        JSON.stringify({ event: 'command', func: 'addEventListener', args: ['onReady'] }),
+        '*'
+      );
+    } catch {}
+  }, []);
+
   // Derive episode-relative progress from real video playback position and admin start/end times
   const emitCalculatedProgress = useCallback(
-    (realVideoTime: number, realVideoDuration: number) => {
+    (realVideoTime: number, realVideoDuration: number, forceAllow = false) => {
       if (realVideoTime < 0) return;
+      if (!forceAllow && !hasConfirmedPlaybackRef.current) return;
+
       const startSec = parseTimeToSeconds(startTime) || 0;
       const endSec = parseTimeToSeconds(endTime);
 
@@ -228,8 +282,11 @@ export const EmbedPlayerModal: React.FC<EmbedPlayerModalProps> = ({
         epDuration = endSec - startSec;
       } else if (realVideoDuration > startSec) {
         epDuration = realVideoDuration - startSec;
+      } else if (realVideoDuration > 0) {
+        epDuration = realVideoDuration;
       } else {
-        epDuration = realVideoDuration > 0 ? realVideoDuration : 45 * 60;
+        // Metadata hasn't loaded yet — never fabricate a fake duration or overwrite saved progress
+        return;
       }
 
       // Current time within this episode:
@@ -260,6 +317,35 @@ export const EmbedPlayerModal: React.FC<EmbedPlayerModalProps> = ({
     if (!isOpen) return;
     let isMounted = true;
 
+    const startSecNum = parseTimeToSeconds(startTime) || 0;
+    const endSecNum = parseTimeToSeconds(endTime) || 0;
+
+    const isTransientPreSeekZero = (cur: number): boolean =>
+      openedInitialTimeRef.current > startSecNum + 5 &&
+      cur <= startSecNum + 2 &&
+      Date.now() - openedAtMsRef.current < 4000;
+
+    const noteRealProviderPosition = (cur: number, dur: number, state?: number) => {
+      if (dur > 0) {
+        lastRealDurationRef.current = dur;
+      }
+      if (isTransientPreSeekZero(cur)) {
+        return false;
+      }
+      lastRealVideoTimeRef.current = cur;
+      lastProviderTimeMsgAtRef.current = Date.now();
+      const movedFromOpen = Math.abs(cur - openedInitialTimeRef.current) >= 2;
+      const elapsedSinceOpen = Date.now() - openedAtMsRef.current;
+      if (
+        state === 0 ||
+        movedFromOpen ||
+        (state === 1 && cur > startSecNum + 3 && elapsedSinceOpen >= 2000)
+      ) {
+        hasConfirmedPlaybackRef.current = true;
+      }
+      return true;
+    };
+
     // 1. Listen for postMessage from YouTube & Dailymotion iframe to track real playback time
     const handleWindowMessage = (e: MessageEvent) => {
       try {
@@ -276,13 +362,16 @@ export const EmbedPlayerModal: React.FC<EmbedPlayerModalProps> = ({
                 const d = params.get('videoDuration') || params.get('duration');
                 if (t) {
                   const sec = parseFloat(t);
+                  const durSec = d ? parseFloat(d) : 0;
                   if (!isNaN(sec) && sec >= 0) {
-                    lastRealVideoTimeRef.current = Math.floor(sec);
-                    if (d) {
-                      const durSec = parseFloat(d);
-                      if (!isNaN(durSec) && durSec > 0) lastRealDurationRef.current = Math.floor(durSec);
+                    const accepted = noteRealProviderPosition(
+                      Math.floor(sec),
+                      !isNaN(durSec) && durSec > 0 ? Math.floor(durSec) : 0,
+                      1
+                    );
+                    if (accepted) {
+                      emitCalculatedProgress(lastRealVideoTimeRef.current, lastRealDurationRef.current);
                     }
-                    emitCalculatedProgress(lastRealVideoTimeRef.current, lastRealDurationRef.current);
                   }
                 }
               } catch {}
@@ -293,16 +382,48 @@ export const EmbedPlayerModal: React.FC<EmbedPlayerModalProps> = ({
 
         if (!data || typeof data !== 'object') return;
 
-        // YouTube format
-        if (data.event === 'infoDelivery' && data.info) {
-          if (typeof data.info.currentTime === 'number') {
-            lastRealVideoTimeRef.current = data.info.currentTime;
+        // YouTube format: handles both initialDelivery and infoDelivery (including nested progressState)
+        if ((data.event === 'infoDelivery' || data.event === 'initialDelivery') && data.info) {
+          const info = data.info;
+          const ytCur =
+            typeof info.currentTime === 'number' && !isNaN(info.currentTime)
+              ? info.currentTime
+              : typeof info.progressState?.current === 'number' && !isNaN(info.progressState.current)
+              ? info.progressState.current
+              : null;
+          const ytDur =
+            typeof info.duration === 'number' && info.duration > 0
+              ? info.duration
+              : typeof info.progressState?.duration === 'number' && info.progressState.duration > 0
+              ? info.progressState.duration
+              : 0;
+
+          if (typeof info.playerState === 'number') {
+            playerStateRef.current = info.playerState;
           }
-          if (typeof data.info.duration === 'number' && data.info.duration > 0) {
-            lastRealDurationRef.current = data.info.duration;
+          if (ytDur > 0) {
+            lastRealDurationRef.current = ytDur;
           }
-          if (typeof data.info.playerState === 'number') {
-            playerStateRef.current = data.info.playerState;
+          if (ytCur !== null && ytCur >= 0) {
+            noteRealProviderPosition(ytCur, ytDur, playerStateRef.current);
+          }
+          if (typeof info.playerState === 'number') {
+            if (info.playerState === 0) {
+              hasConfirmedPlaybackRef.current = true;
+              const endPos = Math.max(
+                lastRealVideoTimeRef.current,
+                endSecNum > startSecNum ? endSecNum : lastRealDurationRef.current
+              );
+              if (endPos > 0) {
+                lastRealVideoTimeRef.current = endPos;
+                emitCalculatedProgress(Math.floor(endPos), Math.floor(lastRealDurationRef.current), true);
+              }
+            } else if (info.playerState === 2 && lastRealVideoTimeRef.current >= 0) {
+              emitCalculatedProgress(
+                Math.floor(lastRealVideoTimeRef.current),
+                Math.floor(lastRealDurationRef.current)
+              );
+            }
           }
           return;
         }
@@ -338,10 +459,29 @@ export const EmbedPlayerModal: React.FC<EmbedPlayerModalProps> = ({
             ? data.data.videoDuration
             : 0;
 
-        if (dmTime !== null && !isNaN(dmTime) && dmTime >= 0) {
-          lastRealVideoTimeRef.current = Math.floor(dmTime);
+        if (data.event === 'video_end' || data.event === 'end' || data.event === 'playback_end') {
+          hasConfirmedPlaybackRef.current = true;
+          const endPos = Math.max(
+            lastRealVideoTimeRef.current,
+            endSecNum > startSecNum ? endSecNum : dmDuration || lastRealDurationRef.current
+          );
           if (dmDuration > 0) lastRealDurationRef.current = Math.floor(dmDuration);
-          emitCalculatedProgress(lastRealVideoTimeRef.current, lastRealDurationRef.current);
+          if (endPos > 0) {
+            lastRealVideoTimeRef.current = Math.floor(endPos);
+            emitCalculatedProgress(lastRealVideoTimeRef.current, lastRealDurationRef.current, true);
+          }
+          return;
+        }
+
+        if (dmTime !== null && !isNaN(dmTime) && dmTime >= 0) {
+          const accepted = noteRealProviderPosition(
+            Math.floor(dmTime),
+            dmDuration > 0 ? Math.floor(dmDuration) : 0,
+            1
+          );
+          if (accepted) {
+            emitCalculatedProgress(lastRealVideoTimeRef.current, lastRealDurationRef.current);
+          }
         }
       } catch {}
     };
@@ -356,6 +496,9 @@ export const EmbedPlayerModal: React.FC<EmbedPlayerModalProps> = ({
         try {
           ytPlayerRef.current = new YT.Player(iframeRef.current, {
             events: {
+              onReady: () => {
+                sendYouTubeWidgetHandshake();
+              },
               onStateChange: (event: any) => {
                 if (!isMounted) return;
                 try {
@@ -363,12 +506,25 @@ export const EmbedPlayerModal: React.FC<EmbedPlayerModalProps> = ({
                   playerStateRef.current = state;
                   const cur = event.target.getCurrentTime();
                   const dur = event.target.getDuration();
-                  if (typeof cur === 'number' && !isNaN(cur)) {
-                    lastRealVideoTimeRef.current = cur;
-                    if (dur > 0) lastRealDurationRef.current = dur;
-                    // If video paused or ended, immediately flush progress
-                    if (state === 2 || state === 0) {
-                      emitCalculatedProgress(cur, lastRealDurationRef.current);
+                  if (typeof dur === 'number' && dur > 0) {
+                    lastRealDurationRef.current = dur;
+                  }
+                  if (state === 0) {
+                    hasConfirmedPlaybackRef.current = true;
+                    const endPos = Math.max(
+                      typeof cur === 'number' && !isNaN(cur) ? cur : 0,
+                      endSecNum > startSecNum ? endSecNum : lastRealDurationRef.current
+                    );
+                    if (endPos > 0) {
+                      lastRealVideoTimeRef.current = endPos;
+                      emitCalculatedProgress(Math.floor(endPos), Math.floor(lastRealDurationRef.current), true);
+                    }
+                    return;
+                  }
+                  if (typeof cur === 'number' && !isNaN(cur) && cur >= 0) {
+                    const accepted = noteRealProviderPosition(cur, dur > 0 ? dur : 0, state);
+                    if (accepted && (state === 1 || state === 2)) {
+                      emitCalculatedProgress(Math.floor(cur), Math.floor(lastRealDurationRef.current));
                     }
                   }
                 } catch {}
@@ -389,29 +545,25 @@ export const EmbedPlayerModal: React.FC<EmbedPlayerModalProps> = ({
       };
     }
 
-    // 3. Periodic real-playback poller: STRICTLY every 5 seconds, syncs real video timer to storage!
-    const pollInterval = setInterval(() => {
+    // Immediate handshake shortly after mount so YouTube starts streaming infoDelivery right away
+    const handshakeTimer1 = window.setTimeout(sendYouTubeWidgetHandshake, 400);
+    const handshakeTimer2 = window.setTimeout(sendYouTubeWidgetHandshake, 1500);
+
+    // Helper to query latest real video time and persist progress
+    const flushLatestProgress = () => {
       const p = ytPlayerRef.current;
       if (p && typeof p.getCurrentTime === 'function') {
         try {
           const cur = p.getCurrentTime();
           const dur = typeof p.getDuration === 'function' ? p.getDuration() : 0;
-          const state = typeof p.getPlayerState === 'function' ? p.getPlayerState() : -1;
-          playerStateRef.current = state;
+          const state = typeof p.getPlayerState === 'function' ? p.getPlayerState() : playerStateRef.current;
+          if (typeof state === 'number') playerStateRef.current = state;
           if (typeof cur === 'number' && !isNaN(cur) && cur >= 0) {
-            lastRealVideoTimeRef.current = cur;
-            if (dur > 0) lastRealDurationRef.current = dur;
-            // Regularly update storage every 5 seconds while actively playing or buffering
-            if (state === 1 || state === 3) {
-              emitCalculatedProgress(cur, lastRealDurationRef.current);
-            }
+            noteRealProviderPosition(cur, dur > 0 ? dur : 0, state);
           }
         } catch {}
-      } else if (lastRealVideoTimeRef.current >= 0 && (playerStateRef.current === 1 || playerStateRef.current === -1)) {
-        emitCalculatedProgress(lastRealVideoTimeRef.current, lastRealDurationRef.current);
       }
 
-      // Poll Dailymotion SDK Player instance
       const dm = dailymotionPlayerRef.current;
       if (dm && typeof dm.getState === 'function') {
         try {
@@ -419,78 +571,135 @@ export const EmbedPlayerModal: React.FC<EmbedPlayerModalProps> = ({
           if (res && typeof res.then === 'function') {
             res.then((st: any) => {
               if (st && typeof st.videoTime === 'number' && !isNaN(st.videoTime) && st.videoTime >= 0) {
-                lastRealVideoTimeRef.current = st.videoTime;
-                if (typeof st.videoDuration === 'number' && st.videoDuration > 0) {
-                  lastRealDurationRef.current = st.videoDuration;
+                const dur = typeof st.videoDuration === 'number' && st.videoDuration > 0 ? st.videoDuration : 0;
+                const accepted = noteRealProviderPosition(st.videoTime, dur, 1);
+                if (accepted) {
+                  emitCalculatedProgress(Math.floor(st.videoTime), Math.floor(lastRealDurationRef.current));
                 }
-                emitCalculatedProgress(st.videoTime, lastRealDurationRef.current);
               }
             }).catch(() => {});
           } else if (res && typeof res.videoTime === 'number' && !isNaN(res.videoTime) && res.videoTime >= 0) {
-            lastRealVideoTimeRef.current = res.videoTime;
-            if (typeof res.videoDuration === 'number' && res.videoDuration > 0) {
-              lastRealDurationRef.current = res.videoDuration;
-            }
-            emitCalculatedProgress(res.videoTime, lastRealDurationRef.current);
+            const dur = typeof res.videoDuration === 'number' && res.videoDuration > 0 ? res.videoDuration : 0;
+            noteRealProviderPosition(res.videoTime, dur, 1);
           }
         } catch {}
       }
 
-      // Send listening ping to iframe to prompt postMessage updates (both YouTube & Dailymotion)
-      if (iframeRef.current?.contentWindow) {
-        try {
-          iframeRef.current.contentWindow.postMessage(
-            JSON.stringify({ event: 'listening', id: 1 }),
-            '*'
-          );
-          iframeRef.current.contentWindow.postMessage('{"command":"getTime"}', '*');
-          iframeRef.current.contentWindow.postMessage('api:getState', '*');
-        } catch {}
+      if (hasConfirmedPlaybackRef.current && lastRealVideoTimeRef.current >= 0) {
+        emitCalculatedProgress(
+          Math.floor(lastRealVideoTimeRef.current),
+          Math.floor(lastRealDurationRef.current)
+        );
       }
-    }, 2500);
+    };
 
-    // Active playback timer: ensures continuous second-by-second progress tracking
-    // for all providers (Dailymotion & YouTube), even if iframe messages are blocked by browser cross-origin policy
-    const playbackTimer = setInterval(() => {
-      if (lastRealVideoTimeRef.current >= 0 && (playerStateRef.current === 1 || playerStateRef.current === -1)) {
-        lastRealVideoTimeRef.current += 1;
-        // Periodic sync to storage every 2 seconds
-        if (lastRealVideoTimeRef.current % 2 === 0) {
-          emitCalculatedProgress(lastRealVideoTimeRef.current, lastRealDurationRef.current);
+    // 3. Dedicated 5-Second Reliable Progress Saver (no broken float modulo check!)
+    const saveEveryFiveSecondsInterval = window.setInterval(() => {
+      // Re-ping iframe widget channel if we haven't heard from provider yet
+      if (Date.now() - lastProviderTimeMsgAtRef.current > 4000) {
+        sendYouTubeWidgetHandshake();
+        if (iframeRef.current?.contentWindow) {
+          try {
+            iframeRef.current.contentWindow.postMessage('{"command":"getTime"}', '*');
+            iframeRef.current.contentWindow.postMessage('api:getState', '*');
+          } catch {}
+        }
+      }
+
+      // Persist progress every 5 seconds while playing, buffering, or unknown initial autoplay state
+      if (
+        playerStateRef.current === 1 ||
+        playerStateRef.current === 3 ||
+        playerStateRef.current === -1
+      ) {
+        flushLatestProgress();
+      }
+    }, 5000);
+
+    // 4. Fallback 1-second playback clock ONLY when cross-origin iframe messages haven't arrived in >2.5s
+    const playbackTimer = window.setInterval(() => {
+      const hasRecentRealTime = Date.now() - lastProviderTimeMsgAtRef.current < 2500;
+      const elapsedSinceOpen = Date.now() - openedAtMsRef.current;
+      const hasKnownDuration = lastRealDurationRef.current > 0 || endSecNum > startSecNum;
+      if (
+        !hasRecentRealTime &&
+        elapsedSinceOpen >= 2500 &&
+        hasKnownDuration &&
+        lastRealVideoTimeRef.current >= 0 &&
+        (playerStateRef.current === 1 || playerStateRef.current === -1)
+      ) {
+        lastRealVideoTimeRef.current = Math.floor(lastRealVideoTimeRef.current) + 1;
+        if (lastRealVideoTimeRef.current - openedInitialTimeRef.current >= 4) {
+          hasConfirmedPlaybackRef.current = true;
         }
       }
     }, 1000);
 
+    // Flush immediately if user backgrounds app, switches tab, or closes page
+    const handleVisibilityOrUnload = () => {
+      if (document.hidden) {
+        flushLatestProgress();
+      }
+    };
+    const handlePageHide = () => {
+      flushLatestProgress();
+    };
+    document.addEventListener('visibilitychange', handleVisibilityOrUnload);
+    window.addEventListener('pagehide', handlePageHide);
+    window.addEventListener('beforeunload', handlePageHide);
+
     return () => {
       isMounted = false;
-      clearInterval(pollInterval);
-      clearInterval(playbackTimer);
+      window.clearTimeout(handshakeTimer1);
+      window.clearTimeout(handshakeTimer2);
+      window.clearInterval(saveEveryFiveSecondsInterval);
+      window.clearInterval(playbackTimer);
       window.removeEventListener('message', handleWindowMessage);
+      document.removeEventListener('visibilitychange', handleVisibilityOrUnload);
+      window.removeEventListener('pagehide', handlePageHide);
+      window.removeEventListener('beforeunload', handlePageHide);
 
       // On unmount/close: capture the exact frame user was at
-      const p = ytPlayerRef.current;
-      if (p && typeof p.getCurrentTime === 'function') {
-        try {
-          const cur = p.getCurrentTime();
-          const dur = typeof p.getDuration === 'function' ? p.getDuration() : 0;
-          if (typeof cur === 'number' && !isNaN(cur) && cur >= 0) {
-            lastRealVideoTimeRef.current = cur;
-            if (dur > 0) lastRealDurationRef.current = dur;
-          }
-        } catch {}
-      }
-      if (lastRealVideoTimeRef.current >= 0) {
-        emitCalculatedProgress(lastRealVideoTimeRef.current, lastRealDurationRef.current);
-      }
+      flushLatestProgress();
       ytPlayerRef.current = null;
     };
-  }, [isOpen, videoUrl, videoSourceType, emitCalculatedProgress]);
+  }, [isOpen, videoUrl, videoSourceType, startTime, endTime, emitCalculatedProgress, sendYouTubeWidgetHandshake]);
 
+  // Real device screen orientation lock & immersive status-bar hiding on mobile episode/movie playback
   useEffect(() => {
-    if (isOpen) {
-      setMobileOrientationOverride('landscape');
+    if (!isOpen) return;
+    setMobileOrientationOverride('landscape');
+    mobileOrientationOverrideRef.current = 'landscape';
+
+    const shouldLockLandscapeOnOpen = Boolean(
+      isMobile && (isEpisodePlayback || episodeNumber !== undefined || autoFullscreenLandscapeOnMobile)
+    );
+    if (shouldLockLandscapeOnOpen) {
+      if (autoFullscreenLandscapeOnMobile) {
+        enterMobileImmersiveLandscape(document.documentElement);
+      } else {
+        lockDeviceLandscape(modalRootRef.current, false).catch(() => {});
+      }
     }
-  }, [isOpen, videoUrl]);
+
+    return () => {
+      if (shouldLockLandscapeOnOpen) {
+        exitMobileImmersiveLandscape();
+      }
+    };
+  }, [isOpen, isMobile, isEpisodePlayback, episodeNumber, autoFullscreenLandscapeOnMobile]);
+
+  const handleToggleDeviceOrientation = useCallback(() => {
+    const nextOrientation: 'landscape' | 'vertical' =
+      mobileOrientationOverrideRef.current === 'landscape' ? 'vertical' : 'landscape';
+    setMobileOrientationOverride(nextOrientation);
+    mobileOrientationOverrideRef.current = nextOrientation;
+    if (nextOrientation === 'vertical') {
+      lockDevicePortrait().catch(() => {});
+    } else {
+      lockDeviceLandscape(modalRootRef.current, true).catch(() => {});
+    }
+  }, []);
 
 
 
@@ -713,21 +922,29 @@ export const EmbedPlayerModal: React.FC<EmbedPlayerModalProps> = ({
     isClosingRef.current = true;
     setIsClosing(true);
 
-    // Exit native fullscreen cleanly if active
-    if (document.fullscreenElement) {
-      document.exitFullscreen?.().catch(() => {});
-    }
+    // Exit native immersive fullscreen cleanly (restoring status bar) and release device orientation lock
+    exitMobileImmersiveLandscape();
 
     // Capture final real position from YT.Player if available
+    const startSecOnClose = parseTimeToSeconds(startTime) || 0;
     const p = ytPlayerRef.current;
     if (p && typeof p.getCurrentTime === 'function') {
       try {
         p.pauseVideo?.();
         const cur = p.getCurrentTime();
         const dur = typeof p.getDuration === 'function' ? p.getDuration() : 0;
-        if (typeof cur === 'number' && !isNaN(cur) && cur >= 0) {
+        if (typeof dur === 'number' && dur > 0) {
+          lastRealDurationRef.current = dur;
+        }
+        const isPreSeekBlip =
+          openedInitialTimeRef.current > startSecOnClose + 5 &&
+          cur <= startSecOnClose + 2 &&
+          Date.now() - openedAtMsRef.current < 4000;
+        if (typeof cur === 'number' && !isNaN(cur) && cur >= 0 && !isPreSeekBlip) {
           lastRealVideoTimeRef.current = cur;
-          if (dur > 0) lastRealDurationRef.current = dur;
+          if (Math.abs(cur - openedInitialTimeRef.current) >= 2) {
+            hasConfirmedPlaybackRef.current = true;
+          }
         }
       } catch {}
     }
@@ -741,28 +958,49 @@ export const EmbedPlayerModal: React.FC<EmbedPlayerModalProps> = ({
           if (st && typeof st.then === 'function') {
             st.then((s: any) => {
               if (s && typeof s.videoTime === 'number' && !isNaN(s.videoTime) && s.videoTime >= 0) {
-                lastRealVideoTimeRef.current = Math.floor(s.videoTime);
-                if (s.videoDuration) lastRealDurationRef.current = Math.floor(s.videoDuration);
-                emitCalculatedProgress(lastRealVideoTimeRef.current, lastRealDurationRef.current);
+                const dur = s.videoDuration ? Math.floor(s.videoDuration) : 0;
+                if (dur > 0) lastRealDurationRef.current = dur;
+                const isPreSeekBlip =
+                  openedInitialTimeRef.current > startSecOnClose + 5 &&
+                  s.videoTime <= startSecOnClose + 2 &&
+                  Date.now() - openedAtMsRef.current < 4000;
+                if (!isPreSeekBlip) {
+                  lastRealVideoTimeRef.current = Math.floor(s.videoTime);
+                  if (Math.abs(s.videoTime - openedInitialTimeRef.current) >= 2) {
+                    hasConfirmedPlaybackRef.current = true;
+                  }
+                  if (hasConfirmedPlaybackRef.current) {
+                    emitCalculatedProgress(lastRealVideoTimeRef.current, lastRealDurationRef.current);
+                  }
+                }
               }
             }).catch(() => {});
           } else if (st && typeof st.videoTime === 'number') {
-            lastRealVideoTimeRef.current = Math.floor(st.videoTime);
             if (st.videoDuration) lastRealDurationRef.current = Math.floor(st.videoDuration);
+            const isPreSeekBlip =
+              openedInitialTimeRef.current > startSecOnClose + 5 &&
+              st.videoTime <= startSecOnClose + 2 &&
+              Date.now() - openedAtMsRef.current < 4000;
+            if (!isPreSeekBlip) {
+              lastRealVideoTimeRef.current = Math.floor(st.videoTime);
+              if (Math.abs(st.videoTime - openedInitialTimeRef.current) >= 2) {
+                hasConfirmedPlaybackRef.current = true;
+              }
+            }
           }
         } else if (typeof dm.videoTime === 'number') {
           lastRealVideoTimeRef.current = Math.floor(dm.videoTime);
         }
       } catch {}
     }
-    if (lastRealVideoTimeRef.current >= 0) {
+    if (hasConfirmedPlaybackRef.current && lastRealVideoTimeRef.current >= 0) {
       emitCalculatedProgress(lastRealVideoTimeRef.current, lastRealDurationRef.current);
     }
 
     closeTimerRef.current = window.setTimeout(() => {
       onClose(skipHistoryBack);
     }, 265);
-  }, [emitCalculatedProgress, onClose]);
+  }, [emitCalculatedProgress, onClose, startTime]);
 
   const handleModalClose = useCallback(() => {
     triggerAnimatedClose(false);
@@ -784,7 +1022,7 @@ export const EmbedPlayerModal: React.FC<EmbedPlayerModalProps> = ({
       (provider === 'youtube' || provider === 'dailymotion')
   );
 
-  // Track viewport size and mobile device state across portrait & landscape orientations
+  // Track viewport size and mobile device state across portrait, landscape & fullscreen transitions
   useEffect(() => {
     const handleResize = () => {
       setIsMobile(detectIsMobileDevice());
@@ -793,24 +1031,51 @@ export const EmbedPlayerModal: React.FC<EmbedPlayerModalProps> = ({
     handleResize();
     window.addEventListener('resize', handleResize);
     window.addEventListener('orientationchange', handleResize);
+    document.addEventListener('fullscreenchange', handleResize);
+    document.addEventListener('webkitfullscreenchange', handleResize as EventListener);
+    const screenOrientation = window.screen?.orientation;
+    screenOrientation?.addEventListener?.('change', handleResize);
     return () => {
       window.removeEventListener('resize', handleResize);
       window.removeEventListener('orientationchange', handleResize);
+      document.removeEventListener('fullscreenchange', handleResize);
+      document.removeEventListener('webkitfullscreenchange', handleResize as EventListener);
+      screenOrientation?.removeEventListener?.('change', handleResize);
     };
   }, []);
 
-  // Track native browser fullscreen state (triggered via F key or player fullscreen button)
+  // Track native browser fullscreen state & keep mobile device locked to landscape on YouTube / Dailymotion fullscreen
   useEffect(() => {
     if (!isOpen) {
       setIsNativeFullscreen(false);
       return;
     }
     const handleFsChange = () => {
-      setIsNativeFullscreen(Boolean(document.fullscreenElement));
+      const doc = document as Document & { webkitFullscreenElement?: Element | null };
+      const fsActive = Boolean(doc.fullscreenElement || doc.webkitFullscreenElement);
+      setIsNativeFullscreen(fsActive);
+      if (isMobile && !isClosingRef.current) {
+        if (fsActive) {
+          // Always keep landscape when user fullscreens YouTube or Dailymotion video
+          setMobileOrientationOverride('landscape');
+          mobileOrientationOverrideRef.current = 'landscape';
+          lockDeviceLandscape(null, false).catch(() => {});
+        } else if (
+          mobileOrientationOverrideRef.current === 'landscape' &&
+          (isEpisodePlayback || episodeNumber !== undefined)
+        ) {
+          // Stay in landscape until user backs out of episode or switches orientation
+          lockDeviceLandscape(null, false).catch(() => {});
+        }
+      }
     };
     document.addEventListener('fullscreenchange', handleFsChange);
-    return () => document.removeEventListener('fullscreenchange', handleFsChange);
-  }, [isOpen]);
+    document.addEventListener('webkitfullscreenchange', handleFsChange as EventListener);
+    return () => {
+      document.removeEventListener('fullscreenchange', handleFsChange);
+      document.removeEventListener('webkitfullscreenchange', handleFsChange as EventListener);
+    };
+  }, [isOpen, isMobile, isEpisodePlayback, episodeNumber]);
 
   // Reset inactivity timer & wake cursor immediately
   const wakeCursorActivity = useCallback(() => {
@@ -896,18 +1161,14 @@ export const EmbedPlayerModal: React.FC<EmbedPlayerModalProps> = ({
     return () => window.removeEventListener('keydown', handleKeyDown);
   }, [isOpen, isMobile, provider, isDirectFullscreenEmbed, hasNextEpisode, onNextEpisode, handleModalClose]);
 
-  // Lock body/html scroll AND remove reserved scrollbar gutter on both standard and fullscreen designs
+  // Lock body/html scroll via shared ref-counted scrollLock
   useEffect(() => {
     if (!isOpen) return;
-    const prevBodyOverflow = document.body.style.overflow;
-    const prevHtmlOverflow = document.documentElement.style.overflow;
+    acquireScrollLock();
     const prevScrollbarGutter = document.documentElement.style.scrollbarGutter;
-    document.body.style.overflow = 'hidden';
-    document.documentElement.style.overflow = 'hidden';
     document.documentElement.style.scrollbarGutter = 'auto';
     return () => {
-      document.body.style.overflow = prevBodyOverflow;
-      document.documentElement.style.overflow = prevHtmlOverflow;
+      releaseScrollLock();
       document.documentElement.style.scrollbarGutter = prevScrollbarGutter;
     };
   }, [isOpen]);
@@ -917,18 +1178,13 @@ export const EmbedPlayerModal: React.FC<EmbedPlayerModalProps> = ({
   const darknessPercent = backdropDarkness !== undefined ? backdropDarkness : 35;
   const darknessDecimal = Math.max(0, Math.min(100, darknessPercent)) / 100;
   const blurAmountPx = backdropBlur !== undefined ? backdropBlur : 0;
-  const needsRotatedLandscapeContainer =
-    isDirectFullscreenEmbed &&
-    isMobile &&
-    mobileOrientationOverride === 'landscape' &&
-    viewportDims.h > viewportDims.w;
-
+  // Keep natural device orientation layout (real screen.orientation.lock handles physical landscape/portrait rotation)
   if (isDirectFullscreenEmbed) {
     return (
       <div
-        className="fixed inset-0 z-[250] overflow-hidden select-none"
+        className="fixed inset-0 z-[250] overflow-hidden select-none bg-black"
         style={{
-          backgroundColor: isClosing ? 'rgba(0, 0, 0, 0)' : 'rgba(0, 0, 0, 0.25)',
+          backgroundColor: isClosing ? 'rgba(0, 0, 0, 0)' : '#000000',
           transition: 'background-color 260ms cubic-bezier(0.22, 1, 0.36, 1)'
         }}
       >
@@ -936,85 +1192,20 @@ export const EmbedPlayerModal: React.FC<EmbedPlayerModalProps> = ({
           ref={modalRootRef}
           tabIndex={-1}
           style={{
-            ...(needsRotatedLandscapeContainer
-              ? {
-                  width: '100vh',
-                  height: '100vw',
-                  top: '50%',
-                  left: '50%',
-                  transform: isClosing
-                    ? 'translate(calc(-50% + 100vw), -50%) rotate(90deg)'
-                    : 'translate(-50%, -50%) rotate(90deg)',
-                  transformOrigin: 'center center'
-                }
-              : {
-                  width: '100vw',
-                  height: '100dvh',
-                  transform: isClosing ? 'translate3d(100vw, 0, 0)' : 'translate3d(0, 0, 0)'
-                }),
+            transform: isClosing ? 'translate3d(100vw, 0, 0)' : 'translate3d(0, 0, 0)',
             transition: 'transform 260ms cubic-bezier(0.22, 1, 0.36, 1)',
             cursor: isCursorHidden ? 'none' : undefined
           }}
-          className={`fixed inset-0 bg-black m-0 p-0 border-0 rounded-none overflow-hidden outline-none select-none flex items-center justify-center animate-in fade-in duration-200 ${
+          className={`fixed inset-0 w-full h-full bg-black m-0 p-0 border-0 rounded-none overflow-hidden outline-none select-none flex items-center justify-center animate-in fade-in duration-200 ${
             isCursorHidden ? 'cursor-none [&_*]:!cursor-none' : ''
           }`}
         >
-          {/* Minimal floating Back button (lowered below player top bar; auto-hides after 5s cursor/pointer inactivity) */}
-          <button
-            type="button"
-            onClick={handleModalClose}
-            className={`fixed top-14 left-4 z-50 w-9 h-9 rounded-full bg-black/25 hover:bg-black/45 text-white/90 hover:text-white border border-white/15 flex items-center justify-center transition-all duration-300 active:scale-90 cursor-pointer backdrop-blur-[2px] ${
-              isCursorHidden ? 'opacity-0 pointer-events-none' : 'opacity-100 pointer-events-auto'
-            }`}
-            aria-label="Back to previous page"
-          >
-            <ChevronLeft className="w-5 h-5 stroke-[2.2]" />
-          </button>
-
-          {/* Mobile orientation toggle button: lowered below player top bar; auto-hides after 5s pointer inactivity */}
-          {isMobile && (
-            <button
-              type="button"
-              onClick={() =>
-                setMobileOrientationOverride((prev) => (prev === 'landscape' ? 'vertical' : 'landscape'))
-              }
-              className={`fixed top-14 right-4 z-50 w-9 h-9 rounded-full bg-black/25 hover:bg-black/45 text-white/95 border border-white/15 flex items-center justify-center transition-all duration-300 active:scale-95 cursor-pointer backdrop-blur-[2px] ${
-                isCursorHidden ? 'opacity-0 pointer-events-none' : 'opacity-100 pointer-events-auto'
-              }`}
-              aria-label={
-                mobileOrientationOverride === 'landscape'
-                  ? 'Switch to portrait view'
-                  : 'Switch to landscape view'
-              }
-            >
-              <svg className="w-5 h-5" viewBox="0 0 24 24" fill="none">
-                <g transform="rotate(-45 12 12)">
-                  <rect x="8.5" y="4.5" width="7" height="15" rx="1.4" stroke="currentColor" strokeWidth="1.9" />
-                </g>
-                <path
-                  d="M14.5 3.6A8.5 8.5 0 0 1 20.6 10.6"
-                  stroke="currentColor"
-                  strokeWidth="1.8"
-                  strokeLinecap="round"
-                />
-                <path d="M15.4 2.2L12.9 3.6L15.1 5.3Z" fill="currentColor" />
-                <path
-                  d="M9.5 20.4A8.5 8.5 0 0 1 3.4 13.4"
-                  stroke="currentColor"
-                  strokeWidth="1.8"
-                  strokeLinecap="round"
-                />
-                <path d="M8.6 21.8L11.1 20.4L8.9 18.7Z" fill="currentColor" />
-              </svg>
-            </button>
-          )}
-
           <div
             ref={playerBoxRef}
-            className={`relative bg-black ${
-              isMobile && mobileOrientationOverride === 'vertical' && viewportDims.h > viewportDims.w
-                ? 'w-full aspect-[16/9]'
-                : 'w-full h-full'
+            className={`relative bg-black w-full ${
+              isMobile && viewportDims.h > viewportDims.w
+                ? 'aspect-[16/9] max-h-full'
+                : 'h-full'
             }`}
           >
             {/* Transparent inactivity cursor-hide shield so OS pointer hides reliably over cross-origin YouTube/Dailymotion iframes */}
@@ -1029,6 +1220,7 @@ export const EmbedPlayerModal: React.FC<EmbedPlayerModalProps> = ({
             )}
 
             <iframe
+              id={ytIframeIdRef.current}
               ref={iframeRef}
               key={src}
               src={src}
@@ -1037,6 +1229,7 @@ export const EmbedPlayerModal: React.FC<EmbedPlayerModalProps> = ({
               data-no-tooltip="true"
               scrolling="no"
               onLoad={() => {
+                sendYouTubeWidgetHandshake();
                 if (!isMobile) {
                   try {
                     modalRootRef.current?.focus({ preventScroll: true });
@@ -1113,51 +1306,75 @@ export const EmbedPlayerModal: React.FC<EmbedPlayerModalProps> = ({
 
             {/* Desktop-only Title Logo beside back button */}
             <div className="hidden sm:flex items-center min-w-0">
-              {titleLogoUrl ? (
-                <img
-                  src={titleLogoUrl}
-                  alt={title}
-                  referrerPolicy="no-referrer"
-                  className="h-10 sm:h-12 md:h-14 lg:h-16 w-auto max-w-[200px] md:max-w-[260px] object-contain object-left select-none drop-shadow-md"
-                />
-              ) : (
-                <h2 className="text-white font-extrabold text-sm sm:text-lg md:text-xl truncate drop-shadow-md tracking-tight leading-tight">
-                  {title}
-                </h2>
-              )}
+              <TitleLogoOrText
+                logoUrl={titleLogoUrl}
+                title={title}
+                align="left"
+                verticalAlign="center"
+                fallbackSize="sm"
+                imgClassName="h-10 sm:h-12 md:h-14 lg:h-16 w-auto max-w-[200px] md:max-w-[260px] object-contain object-left select-none drop-shadow-md"
+              />
             </div>
           </div>
 
           {/* Center Mobile Layout: Enlarged Title PNG Logo and Season/Episode text centered */}
           <div className="sm:hidden absolute left-1/2 -translate-x-1/2 flex flex-col items-center justify-center max-w-[55vw] pointer-events-none select-none z-10 text-center">
-            {titleLogoUrl ? (
-              <img
-                src={titleLogoUrl}
-                alt={title}
-                referrerPolicy="no-referrer"
-                className="h-9 xs:h-11 sm:h-13 w-auto max-w-[160px] xs:max-w-[200px] object-contain object-center select-none drop-shadow-md"
-              />
-            ) : (
-              <h2 className="text-white font-extrabold text-xs xs:text-sm truncate drop-shadow-md tracking-tight leading-tight">
-                {title}
-              </h2>
-            )}
+            <TitleLogoOrText
+              logoUrl={titleLogoUrl}
+              title={title}
+              align="center"
+              verticalAlign="center"
+              fallbackSize="xs"
+              imgClassName="h-9 xs:h-11 sm:h-13 w-auto max-w-[160px] xs:max-w-[200px] object-contain object-center select-none drop-shadow-md"
+            />
             {(seasonNumber !== undefined || episodeNumber !== undefined) && (
               <span className="text-white/95 font-bold text-[11px] xs:text-xs tracking-wider drop-shadow-md mt-0.5 whitespace-nowrap">
-                S:{seasonNumber || 1} E:{episodeNumber || 1}
+                {hasMultipleSeasons ? `S:${seasonNumber || 1} E:${episodeNumber || 1}` : `E${episodeNumber || 1}`}
               </span>
             )}
           </div>
 
-          {/* Center Desktop Layout: Season & Episode Teller (S:1 E:1) */}
+          {/* Center Desktop Layout: Season & Episode Teller (S:1 E:1 or E1 for single-season) */}
           {(seasonNumber !== undefined || episodeNumber !== undefined) && (
             <div className="hidden sm:block absolute left-1/2 -translate-x-1/2 text-white font-bold text-sm sm:text-base md:text-lg tracking-wider drop-shadow-md pointer-events-none select-none z-10">
-              S:{seasonNumber || 1} E:{episodeNumber || 1}
+              {hasMultipleSeasons ? `S:${seasonNumber || 1} E:${episodeNumber || 1}` : `E${episodeNumber || 1}`}
             </div>
           )}
 
-          {/* Right: Next >| Pill Button */}
-          <div className="flex items-center justify-end z-20">
+          {/* Right: Mobile Device Orientation Toggle Button + Next >| Pill Button */}
+          <div className="flex items-center justify-end gap-2 z-20">
+            {isMobile && (
+              <button
+                type="button"
+                onClick={handleToggleDeviceOrientation}
+                className="w-9 h-9 rounded-full bg-white/15 hover:bg-white/25 text-white border border-white/15 flex items-center justify-center transition-all active:scale-95 cursor-pointer shrink-0"
+                aria-label={
+                  mobileOrientationOverride === 'landscape'
+                    ? 'Switch device to vertical orientation'
+                    : 'Switch device to landscape orientation'
+                }
+              >
+                <svg className="w-4.5 h-4.5" viewBox="0 0 24 24" fill="none">
+                  <g transform="rotate(-45 12 12)">
+                    <rect x="8.5" y="4.5" width="7" height="15" rx="1.4" stroke="currentColor" strokeWidth="1.9" />
+                  </g>
+                  <path
+                    d="M14.5 3.6A8.5 8.5 0 0 1 20.6 10.6"
+                    stroke="currentColor"
+                    strokeWidth="1.8"
+                    strokeLinecap="round"
+                  />
+                  <path d="M15.4 2.2L12.9 3.6L15.1 5.3Z" fill="currentColor" />
+                  <path
+                    d="M9.5 20.4A8.5 8.5 0 0 1 3.4 13.4"
+                    stroke="currentColor"
+                    strokeWidth="1.8"
+                    strokeLinecap="round"
+                  />
+                  <path d="M8.6 21.8L11.1 20.4L8.9 18.7Z" fill="currentColor" />
+                </svg>
+              </button>
+            )}
             {hasNextEpisode && onNextEpisode && (
               <button
                 onClick={onNextEpisode}
@@ -1208,6 +1425,7 @@ export const EmbedPlayerModal: React.FC<EmbedPlayerModalProps> = ({
               )}
 
               <iframe
+                id={ytIframeIdRef.current}
                 ref={iframeRef}
                 key={src}
                 src={src}
@@ -1216,6 +1434,7 @@ export const EmbedPlayerModal: React.FC<EmbedPlayerModalProps> = ({
                 data-no-tooltip="true"
                 scrolling="no"
                 onLoad={() => {
+                  sendYouTubeWidgetHandshake();
                   if (!isMobile) {
                     try {
                       modalRootRef.current?.focus({ preventScroll: true });

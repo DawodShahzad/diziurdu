@@ -51,7 +51,7 @@ export const WatchlistModal: React.FC<WatchlistModalProps> = ({
         </div>
 
         {/* Content */}
-        <div className="p-6 overflow-y-auto flex-1 custom-scrollbar">
+        <div className="p-6 overflow-y-auto flex-1 no-scrollbar">
           {watchlistShows.length === 0 ? (
             <div className="text-center py-16 text-zinc-400 space-y-3">
               <Bookmark className="w-12 h-12 mx-auto text-zinc-600" />

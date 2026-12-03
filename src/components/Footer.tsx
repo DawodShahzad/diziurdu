@@ -1,8 +1,24 @@
-import React, { useState } from 'react';
-import { MapPin, X, Shield, Megaphone, HelpCircle, FileText, Lock, Tv, Mail, ExternalLink, CheckCircle } from 'lucide-react';
+import React, { useEffect, useState } from 'react';
+import { createPortal } from 'react-dom';
+import {
+  X,
+  Shield,
+  Megaphone,
+  HelpCircle,
+  FileText,
+  Lock,
+  Tv,
+  Check,
+  Loader2,
+  ChevronDown,
+  ChevronUp,
+  CheckCircle
+} from 'lucide-react';
 import { DiziLogo } from './DiziLogo';
 import { Show } from '../types';
 import { useDeviceLayout } from '../utils/deviceLayout';
+import { acquireScrollLock, releaseScrollLock } from '../utils/scrollLock';
+import { auth, submitSupportMessageToFirestore } from '../firebase';
 
 interface FooterProps {
   shows?: Show[];
@@ -28,30 +44,771 @@ type FooterModalTab =
   | 'faq'
   | 'contact';
 
+const MAX_MESSAGE_LENGTH = 2000;
+
 export const Footer: React.FC<FooterProps> = ({
-  shows = [],
-  onOpenAccount,
-  onOpenSettings,
-  onRequestContent,
-  onOpenCategories,
   platformName = 'Dizi Urdu',
-  isMyListPage = false,
   transparentBg = false
 }) => {
   const [activeModal, setActiveModal] = useState<FooterModalTab>(null);
-  const [contactSubmitted, setContactSubmitted] = useState(false);
-  const [dmcaSubmitted, setDmcaSubmitted] = useState(false);
   const [promoteSubmitted, setPromoteSubmitted] = useState(false);
+
+  // DMCA form state
+  const [dmcaName, setDmcaName] = useState('');
+  const [dmcaEmail, setDmcaEmail] = useState('');
+  const [dmcaUrl, setDmcaUrl] = useState('');
+  const [dmcaMessage, setDmcaMessage] = useState('');
+  const [dmcaSubmitting, setDmcaSubmitting] = useState(false);
+  const [dmcaSubmitted, setDmcaSubmitted] = useState(false);
+  const [dmcaError, setDmcaError] = useState<string | null>(null);
+  const [showDmcaGuidelines, setShowDmcaGuidelines] = useState(false);
+
+  // Contact Us form state
+  const [contactName, setContactName] = useState('');
+  const [contactEmail, setContactEmail] = useState('');
+  const [contactSubject, setContactSubject] = useState('');
+  const [contactMessage, setContactMessage] = useState('');
+  const [contactSubmitting, setContactSubmitting] = useState(false);
+  const [contactSubmitted, setContactSubmitted] = useState(false);
+  const [contactError, setContactError] = useState<string | null>(null);
+
   const { isMobile } = useDeviceLayout();
+  const isSubmitting = dmcaSubmitting || contactSubmitting;
+
+  const openModal = (tab: Exclude<FooterModalTab, null>) => {
+    const currentUser = auth.currentUser;
+    if (tab === 'dmca') {
+      if (!dmcaName && currentUser?.displayName) setDmcaName(currentUser.displayName);
+      if (!dmcaEmail && currentUser?.email) setDmcaEmail(currentUser.email);
+      setDmcaError(null);
+      setDmcaSubmitted(false);
+      setShowDmcaGuidelines(false);
+    } else if (tab === 'contact') {
+      if (!contactName && currentUser?.displayName) setContactName(currentUser.displayName);
+      if (!contactEmail && currentUser?.email) setContactEmail(currentUser.email);
+      setContactError(null);
+      setContactSubmitted(false);
+    }
+    setActiveModal(tab);
+  };
 
   const closeModal = () => {
+    if (isSubmitting) return;
     setActiveModal(null);
     setContactSubmitted(false);
     setDmcaSubmitted(false);
     setPromoteSubmitted(false);
+    setDmcaError(null);
+    setContactError(null);
+  };
+
+  // Lock background page scroll while any footer modal is open, and handle Escape key
+  useEffect(() => {
+    if (!activeModal) return;
+    acquireScrollLock();
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape' && !isSubmitting) {
+        setActiveModal(null);
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => {
+      window.removeEventListener('keydown', onKeyDown);
+      releaseScrollLock();
+    };
+  }, [activeModal, isSubmitting]);
+
+  const handleDmcaSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (dmcaSubmitting) return;
+
+    const cleanName = dmcaName.trim();
+    const cleanEmail = dmcaEmail.trim();
+    const cleanUrl = dmcaUrl.trim();
+    const cleanMessage = dmcaMessage.trim();
+
+    if (!cleanName || !cleanEmail || !cleanUrl || !cleanMessage) {
+      setDmcaError('Please complete all required fields before submitting.');
+      return;
+    }
+
+    setDmcaSubmitting(true);
+    setDmcaError(null);
+    try {
+      await submitSupportMessageToFirestore({
+        type: 'dmca',
+        name: cleanName,
+        email: cleanEmail,
+        subject: `DMCA Takedown: ${cleanUrl.slice(0, 140)}`,
+        url: cleanUrl,
+        message: cleanMessage.slice(0, MAX_MESSAGE_LENGTH)
+      });
+      setDmcaSubmitted(true);
+      setDmcaUrl('');
+      setDmcaMessage('');
+    } catch (err: any) {
+      setDmcaError(
+        err?.message && !String(err.message).startsWith('{')
+          ? String(err.message)
+          : 'Could not submit your DMCA notice right now. Please try again.'
+      );
+    } finally {
+      setDmcaSubmitting(false);
+    }
+  };
+
+  const handleContactSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (contactSubmitting) return;
+
+    const cleanName = contactName.trim();
+    const cleanEmail = contactEmail.trim();
+    const cleanSubject = contactSubject.trim();
+    const cleanMessage = contactMessage.trim();
+
+    if (!cleanName || !cleanEmail || !cleanSubject || !cleanMessage) {
+      setContactError('Please complete all required fields before sending.');
+      return;
+    }
+
+    setContactSubmitting(true);
+    setContactError(null);
+    try {
+      await submitSupportMessageToFirestore({
+        type: 'contact',
+        name: cleanName,
+        email: cleanEmail,
+        subject: cleanSubject,
+        url: '',
+        message: cleanMessage.slice(0, MAX_MESSAGE_LENGTH)
+      });
+      setContactSubmitted(true);
+      setContactSubject('');
+      setContactMessage('');
+    } catch (err: any) {
+      setContactError(
+        err?.message && !String(err.message).startsWith('{')
+          ? String(err.message)
+          : 'Could not send your message right now. Please try again.'
+      );
+    } finally {
+      setContactSubmitting(false);
+    }
   };
 
   if (isMobile) return null;
+
+  const isCompactFormModal = activeModal === 'dmca' || activeModal === 'contact';
+  const dmcaCanSubmit =
+    dmcaName.trim().length > 0 &&
+    dmcaEmail.trim().length >= 3 &&
+    dmcaUrl.trim().length > 0 &&
+    dmcaMessage.trim().length > 0 &&
+    !dmcaSubmitting;
+  const contactCanSubmit =
+    contactName.trim().length > 0 &&
+    contactEmail.trim().length >= 3 &&
+    contactSubject.trim().length > 0 &&
+    contactMessage.trim().length > 0 &&
+    !contactSubmitting;
+
+  const modalPortal = activeModal ? (
+    <div
+      className="fixed inset-0 z-[150] bg-black/78 overflow-y-auto no-scrollbar overscroll-contain animate-in fade-in duration-150"
+      onClick={closeModal}
+      role="dialog"
+      aria-modal="true"
+    >
+      <div className="min-h-full w-full flex items-center justify-center p-4 sm:p-8">
+        <div
+          onClick={(e) => e.stopPropagation()}
+          className={`relative w-full ${
+            isCompactFormModal ? 'max-w-[490px] p-6 sm:p-7' : 'max-w-3xl p-6 sm:p-8'
+          } bg-[#151517] border border-white/[0.09] rounded-[24px] shadow-[0_24px_70px_rgba(0,0,0,0.85)] text-zinc-200 animate-in zoom-in-95 fade-in duration-150`}
+        >
+          {/* Modal Close Button */}
+          <button
+            type="button"
+            onClick={closeModal}
+            disabled={isSubmitting}
+            className="absolute top-4 right-4 w-8 h-8 rounded-full bg-white/[0.07] hover:bg-white/[0.14] text-zinc-300 hover:text-white flex items-center justify-center transition-colors cursor-pointer disabled:opacity-50"
+            aria-label="Close modal"
+          >
+            <X className="w-4 h-4" />
+          </button>
+
+          {/* 1. DMCA TAKEDOWN NOTICE (Enhanced Monochrome Card matching Request Content) */}
+          {activeModal === 'dmca' && (
+            <div>
+              <div className="text-center mb-5 pt-1 px-6">
+                <h3 className="text-xl font-bold text-white tracking-tight">
+                  DMCA Takedown
+                </h3>
+                <p className="text-[13px] text-zinc-400 mt-1">
+                  Report copyright infringement under 17 U.S.C. § 512.
+                </p>
+              </div>
+
+              {dmcaSubmitted ? (
+                <div className="py-10 text-center space-y-3 animate-in fade-in zoom-in-95 duration-200">
+                  <div className="w-12 h-12 rounded-full bg-emerald-500/15 border border-emerald-500/35 text-emerald-400 flex items-center justify-center mx-auto">
+                    <Check className="w-6 h-6 stroke-[2.6]" />
+                  </div>
+                  <h4 className="text-base font-bold text-white">DMCA Notice Received</h4>
+                  <p className="text-xs text-zinc-400 max-w-[300px] mx-auto leading-relaxed">
+                    Your takedown notice has been delivered directly to our legal & admin review queue. Verified notices are handled within 24 hours.
+                  </p>
+                  <div className="pt-2">
+                    <button
+                      type="button"
+                      onClick={closeModal}
+                      className="px-6 py-2.5 rounded-2xl bg-white hover:bg-zinc-200 text-black font-semibold text-xs transition-colors cursor-pointer"
+                    >
+                      Done
+                    </button>
+                  </div>
+                </div>
+              ) : (
+                <form onSubmit={handleDmcaSubmit} className="space-y-3">
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                    <input
+                      type="text"
+                      maxLength={120}
+                      placeholder="Copyright owner / agency"
+                      value={dmcaName}
+                      onChange={(e) => {
+                        setDmcaName(e.target.value);
+                        if (dmcaError) setDmcaError(null);
+                      }}
+                      required
+                      className="w-full rounded-2xl bg-[#222225] border border-white/[0.06] focus:border-white/20 px-4 py-3 text-[14px] text-white placeholder:text-zinc-500 focus:outline-none transition-colors"
+                    />
+                    <input
+                      type="email"
+                      maxLength={254}
+                      placeholder="Official email address"
+                      value={dmcaEmail}
+                      onChange={(e) => {
+                        setDmcaEmail(e.target.value);
+                        if (dmcaError) setDmcaError(null);
+                      }}
+                      required
+                      className="w-full rounded-2xl bg-[#222225] border border-white/[0.06] focus:border-white/20 px-4 py-3 text-[14px] text-white placeholder:text-zinc-500 focus:outline-none transition-colors"
+                    />
+                  </div>
+
+                  <input
+                    type="text"
+                    maxLength={500}
+                    placeholder="Show title or specific URL on diziurdu.com"
+                    value={dmcaUrl}
+                    onChange={(e) => {
+                      setDmcaUrl(e.target.value);
+                      if (dmcaError) setDmcaError(null);
+                    }}
+                    required
+                    className="w-full rounded-2xl bg-[#222225] border border-white/[0.06] focus:border-white/20 px-4 py-3 text-[14px] text-white placeholder:text-zinc-500 focus:outline-none transition-colors"
+                  />
+
+                  <div>
+                    <textarea
+                      rows={4}
+                      maxLength={MAX_MESSAGE_LENGTH}
+                      placeholder="Describe the copyrighted work, statement of good faith, and authorization..."
+                      value={dmcaMessage}
+                      onChange={(e) => {
+                        setDmcaMessage(e.target.value.slice(0, MAX_MESSAGE_LENGTH));
+                        if (dmcaError) setDmcaError(null);
+                      }}
+                      required
+                      className="w-full min-h-[120px] resize-none rounded-2xl bg-[#222225] border border-white/[0.06] focus:border-white/20 px-4 py-3.5 text-[14px] text-white placeholder:text-zinc-500 focus:outline-none transition-colors leading-relaxed"
+                    />
+                    <div className="flex items-center justify-between mt-1.5 px-1">
+                      <div className="text-[11px] text-red-400 min-h-[16px] pr-2">
+                        {dmcaError || ''}
+                      </div>
+                      <span
+                        className={`text-xs font-medium tabular-nums shrink-0 ${
+                          dmcaMessage.length >= MAX_MESSAGE_LENGTH ? 'text-red-400' : 'text-zinc-500'
+                        }`}
+                      >
+                        {dmcaMessage.length}/{MAX_MESSAGE_LENGTH}
+                      </span>
+                    </div>
+                  </div>
+
+                  <button
+                    type="submit"
+                    disabled={!dmcaCanSubmit}
+                    className={`w-full py-3.5 rounded-2xl font-semibold text-[15px] flex items-center justify-center gap-2 transition-all ${
+                      dmcaCanSubmit
+                        ? 'bg-white hover:bg-zinc-200 active:scale-[0.99] text-black cursor-pointer shadow-lg'
+                        : 'bg-[#232326] text-zinc-500 cursor-not-allowed'
+                    }`}
+                  >
+                    {dmcaSubmitting ? (
+                      <>
+                        <Loader2 className="w-4 h-4 animate-spin" />
+                        <span>Submitting notice...</span>
+                      </>
+                    ) : (
+                      <span>Submit DMCA Notice</span>
+                    )}
+                  </button>
+
+                  {/* Collapsible DMCA Legal Guidelines */}
+                  <div className="pt-2">
+                    <button
+                      type="button"
+                      onClick={() => setShowDmcaGuidelines((prev) => !prev)}
+                      className="w-full flex items-center justify-between px-3.5 py-2.5 rounded-2xl bg-white/[0.03] hover:bg-white/[0.06] border border-white/[0.06] text-xs font-medium text-zinc-400 hover:text-zinc-200 transition-colors cursor-pointer"
+                    >
+                      <span>DMCA Policy & Designated Agent (dmca@diziurdu.com)</span>
+                      {showDmcaGuidelines ? (
+                        <ChevronUp className="w-3.5 h-3.5 shrink-0" />
+                      ) : (
+                        <ChevronDown className="w-3.5 h-3.5 shrink-0" />
+                      )}
+                    </button>
+                    {showDmcaGuidelines && (
+                      <div className="mt-2.5 p-4 rounded-2xl bg-[#1c1c1f] border border-white/[0.06] text-xs text-zinc-400 leading-relaxed space-y-2.5">
+                        <p>
+                          {platformName} respects the intellectual property rights of creators and distributors under 17 U.S.C. § 512.
+                        </p>
+                        <ol className="list-decimal pl-4 space-y-1 text-zinc-300">
+                          <li>Identify the copyrighted work claimed to be infringed.</li>
+                          <li>Provide exact show title(s) or URL(s) on diziurdu.com.</li>
+                          <li>Include contact details of the copyright owner or authorized agent.</li>
+                          <li>Confirm good-faith belief and accuracy under penalty of perjury.</li>
+                        </ol>
+                        <p className="text-[11px] text-zinc-500">
+                          Designated Agent: {platformName} Legal Department • dmca@diziurdu.com • Lahore, Pakistan
+                        </p>
+                      </div>
+                    )}
+                  </div>
+                </form>
+              )}
+            </div>
+          )}
+
+          {/* 2. PROMOTE WITH US / ADVERTISING */}
+          {activeModal === 'promote' && (
+            <div className="space-y-5">
+              <div className="flex items-center gap-3">
+                <div className="w-10 h-10 rounded-xl bg-amber-500/10 border border-amber-500/20 flex items-center justify-center text-amber-500">
+                  <Megaphone className="w-5 h-5" />
+                </div>
+                <div>
+                  <h3 className="text-xl sm:text-2xl font-black text-white">Promote With Us</h3>
+                  <p className="text-xs text-zinc-400">Reach millions of passionate Turkish drama enthusiasts across Pakistan & worldwide</p>
+                </div>
+              </div>
+
+              <div className="text-xs sm:text-sm text-zinc-300 leading-relaxed space-y-4 pt-2">
+                <p>
+                  Dizi Urdu offers high-impact brand promotion and partnership opportunities for brands looking to connect with a highly engaged audience loving premium entertainment, historical epics, and family television.
+                </p>
+
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                  <div className="p-3.5 rounded-xl bg-zinc-900 border border-white/5 text-center">
+                    <div className="text-xl font-black text-amber-400">85%+</div>
+                    <div className="text-[11px] text-zinc-400 mt-1">High-Intent Viewers in Pakistan & Diaspora</div>
+                  </div>
+                  <div className="p-3.5 rounded-xl bg-zinc-900 border border-white/5 text-center">
+                    <div className="text-xl font-black text-amber-400">4K & HD</div>
+                    <div className="text-[11px] text-zinc-400 mt-1">Cinematic Native Video Sponsorships</div>
+                  </div>
+                  <div className="p-3.5 rounded-xl bg-zinc-900 border border-white/5 text-center">
+                    <div className="text-xl font-black text-amber-400">Multi-Channel</div>
+                    <div className="text-[11px] text-zinc-400 mt-1">Web, YouTube, Facebook & Instagram Reach</div>
+                  </div>
+                </div>
+
+                <h4 className="font-bold text-white text-xs uppercase tracking-wider">Available Advertising Formats:</h4>
+                <ul className="list-disc pl-5 space-y-1 text-xs text-zinc-300">
+                  <li><strong>Pre-roll & Mid-roll Video Integrations:</strong> Seamless 15s/30s unskippable placements before official trailers and episodes.</li>
+                  <li><strong>Featured Brand Takeover:</strong> Hero banner headline sponsorship and curated category feed placements.</li>
+                  <li><strong>Social Media Shoutouts:</strong> Co-branded social campaigns across our Facebook, YouTube, Instagram, and X channels.</li>
+                </ul>
+
+                <div className="mt-4 p-5 rounded-xl bg-[#1c1c1f] border border-white/[0.08]">
+                  <h4 className="font-bold text-white text-sm mb-3">Request Media Kit & Rate Card</h4>
+                  {promoteSubmitted ? (
+                    <div className="flex items-center gap-2 p-3 bg-emerald-500/10 border border-emerald-500/20 rounded-lg text-emerald-400 text-xs">
+                      <CheckCircle className="w-4 h-4 shrink-0" />
+                      <span>Thank you! Our partnerships manager will contact you at your email with our 2026 Media Kit within 1 business day.</span>
+                    </div>
+                  ) : (
+                    <form
+                      onSubmit={(e) => {
+                        e.preventDefault();
+                        setPromoteSubmitted(true);
+                      }}
+                      className="space-y-3"
+                    >
+                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                        <input
+                          type="text"
+                          placeholder="Brand / Company Name"
+                          required
+                          className="w-full px-3.5 py-2.5 rounded-xl bg-[#222225] border border-white/[0.06] text-xs text-white focus:outline-none focus:border-white/20"
+                        />
+                        <input
+                          type="email"
+                          placeholder="Business Email"
+                          required
+                          className="w-full px-3.5 py-2.5 rounded-xl bg-[#222225] border border-white/[0.06] text-xs text-white focus:outline-none focus:border-white/20"
+                        />
+                      </div>
+                      <input
+                        type="tel"
+                        placeholder="Phone / WhatsApp (Optional)"
+                        className="w-full px-3.5 py-2.5 rounded-xl bg-[#222225] border border-white/[0.06] text-xs text-white focus:outline-none focus:border-white/20"
+                      />
+                      <textarea
+                        placeholder="Tell us about your brand goals, target dates, or campaign budget..."
+                        rows={3}
+                        required
+                        className="w-full px-3.5 py-2.5 rounded-xl bg-[#222225] border border-white/[0.06] text-xs text-white focus:outline-none focus:border-white/20"
+                      />
+                      <button
+                        type="submit"
+                        className="w-full py-2.5 px-4 rounded-xl bg-white hover:bg-zinc-200 text-black font-bold text-xs uppercase tracking-wider transition-colors cursor-pointer"
+                      >
+                        Send Advertising Inquiry
+                      </button>
+                    </form>
+                  )}
+                </div>
+              </div>
+            </div>
+          )}
+
+          {/* 3. HELP CENTER & FAQ */}
+          {(activeModal === 'help' || activeModal === 'faq') && (
+            <div className="space-y-5">
+              <div className="flex items-center gap-3 pr-8">
+                <div className="w-10 h-10 rounded-xl bg-blue-500/10 border border-blue-500/20 flex items-center justify-center text-blue-500 shrink-0">
+                  <HelpCircle className="w-5 h-5" />
+                </div>
+                <div>
+                  <h3 className="text-xl sm:text-2xl font-black text-white">Help Center & FAQ</h3>
+                  <p className="text-xs text-zinc-400">Frequently asked questions about streaming, Urdu dubbing & playback</p>
+                </div>
+              </div>
+
+              <div className="space-y-4 pt-2 text-xs sm:text-sm">
+                <div className="p-4 rounded-xl bg-[#1e1e21] border border-white/[0.06] space-y-1.5">
+                  <h4 className="font-bold text-white text-sm">How do I watch episodes in Urdu dubbing?</h4>
+                  <p className="text-zinc-300 text-xs leading-relaxed">
+                    All historical dramas and movies with the “Urdu Dubbed” tag feature full professional audio in Urdu. Click on any show to open the details modal, select your desired Season and Episode, and press play. You can also switch between official video sources (YouTube 4K, Dailymotion, or Direct HD) from the episode picker.
+                  </p>
+                </div>
+
+                <div className="p-4 rounded-xl bg-[#1e1e21] border border-white/[0.06] space-y-1.5">
+                  <h4 className="font-bold text-white text-sm">Why doesn't the video preview play sound automatically?</h4>
+                  <p className="text-zinc-300 text-xs leading-relaxed">
+                    Modern web browsers (like Google Chrome, Safari, and Microsoft Edge) restrict unmuted video playback until you interact with the webpage. Simply click anywhere on the page or tap the sound speaker icon in the bottom corner of the hero preview to enjoy uninterrupted high-definition audio.
+                  </p>
+                </div>
+
+                <div className="p-4 rounded-xl bg-[#1e1e21] border border-white/[0.06] space-y-1.5">
+                  <h4 className="font-bold text-white text-sm">Can I share a specific drama directly with my friends?</h4>
+                  <p className="text-zinc-300 text-xs leading-relaxed">
+                    Yes! When you click on any show, {platformName} immediately adds a clean, shareable slug to your browser’s address bar (e.g., <code className="text-[#b81d24]">diziurdu.com/?watch=dirilis-ertugrul</code>). You can copy this link and share it on WhatsApp, Facebook, or Twitter. The recipient will see high-resolution poster artwork and synopsis automatically!
+                  </p>
+                </div>
+
+                <div className="p-4 rounded-xl bg-[#1e1e21] border border-white/[0.06] space-y-1.5">
+                  <h4 className="font-bold text-white text-sm">How can I request a new Turkish drama?</h4>
+                  <p className="text-zinc-300 text-xs leading-relaxed">
+                    Open the "Request Content" option from your Profile menu or Settings. Type the movie, series, or episode title you'd like to watch, and our content curation team will review it directly in our queue.
+                  </p>
+                </div>
+              </div>
+            </div>
+          )}
+
+          {/* 4. PRIVACY POLICY */}
+          {activeModal === 'privacy' && (
+            <div className="space-y-5">
+              <div className="flex items-center gap-3 pr-8">
+                <div className="w-10 h-10 rounded-xl bg-purple-500/10 border border-purple-500/20 flex items-center justify-center text-purple-500 shrink-0">
+                  <Lock className="w-5 h-5" />
+                </div>
+                <div>
+                  <h3 className="text-xl sm:text-2xl font-black text-white">Privacy Policy</h3>
+                  <p className="text-xs text-zinc-400">Effective Date: October 2026 • {platformName} (diziurdu.com)</p>
+                </div>
+              </div>
+
+              <div className="text-xs sm:text-sm text-zinc-300 leading-relaxed space-y-4 pt-2">
+                <p>
+                  Your privacy is critically important to us. This Privacy Policy outlines the types of information {platformName} collects, how we use it, and how your data is secured when visiting diziurdu.com.
+                </p>
+                <h4 className="font-bold text-white text-xs uppercase tracking-wider">1. Information We Collect</h4>
+                <p className="text-xs">
+                  We collect minimal personal data necessary to provide a personalized streaming experience. This includes locally stored viewing preferences (My List watchlist, audio mute toggle, playback timestamps), anonymized browser telemetry to optimize video playback performance, and correspondence if you contact our support team.
+                </p>
+                <h4 className="font-bold text-white text-xs uppercase tracking-wider">2. Data Security & Storage</h4>
+                <p className="text-xs">
+                  {platformName} does not sell, lease, or rent your personal information to third parties. Watchlist bookmarks and preferences are stored safely on your client browser using local storage sandboxing.
+                </p>
+                <h4 className="font-bold text-white text-xs uppercase tracking-wider">3. Third-Party Embeds</h4>
+                <p className="text-xs">
+                  Official video trailers and episodes embedded via YouTube or Dailymotion are governed by their respective privacy policies. We utilize strict referrer-policy protection to safeguard user anonymity.
+                </p>
+              </div>
+            </div>
+          )}
+
+          {/* 5. TERMS OF USE */}
+          {activeModal === 'terms' && (
+            <div className="space-y-5">
+              <div className="flex items-center gap-3 pr-8">
+                <div className="w-10 h-10 rounded-xl bg-emerald-500/10 border border-emerald-500/20 flex items-center justify-center text-emerald-500 shrink-0">
+                  <FileText className="w-5 h-5" />
+                </div>
+                <div>
+                  <h3 className="text-xl sm:text-2xl font-black text-white">Terms of Use</h3>
+                  <p className="text-xs text-zinc-400">Agreement for Accessing {platformName} (diziurdu.com)</p>
+                </div>
+              </div>
+
+              <div className="text-xs sm:text-sm text-zinc-300 leading-relaxed space-y-4 pt-2">
+                <p>
+                  By accessing or using {platformName} at diziurdu.com, you agree to be bound by these Terms of Use and all applicable laws and regulations in the Islamic Republic of Pakistan and internationally.
+                </p>
+                <h4 className="font-bold text-white text-xs uppercase tracking-wider">1. License & Personal Use</h4>
+                <p className="text-xs">
+                  {platformName} grants you a revocable, non-exclusive, non-transferable, limited license to stream content, trailers, and series summaries strictly for personal, non-commercial entertainment.
+                </p>
+                <h4 className="font-bold text-white text-xs uppercase tracking-wider">2. Content Availability</h4>
+                <p className="text-xs">
+                  Content availability, video resolutions (4K, 1080p), and episode release schedules may vary over time depending on distribution agreements and regional rights.
+                </p>
+              </div>
+            </div>
+          )}
+
+          {/* 6. COOKIE PREFERENCES */}
+          {activeModal === 'cookies' && (
+            <div className="space-y-5">
+              <div className="flex items-center gap-3 pr-8">
+                <div className="w-10 h-10 rounded-xl bg-orange-500/10 border border-orange-500/20 flex items-center justify-center text-orange-500 shrink-0">
+                  <Shield className="w-5 h-5" />
+                </div>
+                <div>
+                  <h3 className="text-xl sm:text-2xl font-black text-white">Cookie Preferences</h3>
+                  <p className="text-xs text-zinc-400">Manage how cookies & local storage enhance your viewing experience</p>
+                </div>
+              </div>
+
+              <div className="space-y-4 pt-2 text-xs sm:text-sm">
+                <div className="p-4 rounded-xl bg-[#1e1e21] border border-white/[0.06] flex items-center justify-between gap-4">
+                  <div>
+                    <h4 className="font-bold text-white">Essential Cookies & Storage</h4>
+                    <p className="text-xs text-zinc-400 mt-0.5">Required for saving your My List watchlist, audio mute settings, and session login.</p>
+                  </div>
+                  <span className="text-[11px] font-bold text-emerald-400 bg-emerald-500/10 px-2.5 py-1 rounded-md border border-emerald-500/20">Always Active</span>
+                </div>
+
+                <div className="p-4 rounded-xl bg-[#1e1e21] border border-white/[0.06] flex items-center justify-between gap-4">
+                  <div>
+                    <h4 className="font-bold text-white">Performance & Streaming Analytics</h4>
+                    <p className="text-xs text-zinc-400 mt-0.5">Enables video buffer monitoring to deliver seamless 4K and 1080p playback.</p>
+                  </div>
+                  <span className="text-[11px] font-bold text-emerald-400 bg-emerald-500/10 px-2.5 py-1 rounded-md border border-emerald-500/20">Enabled</span>
+                </div>
+              </div>
+            </div>
+          )}
+
+          {/* 7. WAYS TO WATCH */}
+          {activeModal === 'ways-to-watch' && (
+            <div className="space-y-5">
+              <div className="flex items-center gap-3 pr-8">
+                <div className="w-10 h-10 rounded-xl bg-cyan-500/10 border border-cyan-500/20 flex items-center justify-center text-cyan-500 shrink-0">
+                  <Tv className="w-5 h-5" />
+                </div>
+                <div>
+                  <h3 className="text-xl sm:text-2xl font-black text-white">Ways to Watch {platformName}</h3>
+                  <p className="text-xs text-zinc-400">Stream on any screen, anywhere, anytime</p>
+                </div>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-2 text-xs sm:text-sm">
+                <div className="p-4 rounded-xl bg-[#1e1e21] border border-white/[0.06] space-y-1">
+                  <h4 className="font-bold text-white">Smart TVs & Android TV</h4>
+                  <p className="text-xs text-zinc-400">Open diziurdu.com on your Smart TV browser or cast from your phone using Google Cast / AirPlay in full 4K Ultra HD.</p>
+                </div>
+                <div className="p-4 rounded-xl bg-[#1e1e21] border border-white/[0.06] space-y-1">
+                  <h4 className="font-bold text-white">Laptops & Desktops</h4>
+                  <p className="text-xs text-zinc-400">Enjoy cinematic ambient glow mode and Dolby sound on Chrome, Firefox, Safari, or Microsoft Edge.</p>
+                </div>
+                <div className="p-4 rounded-xl bg-[#1e1e21] border border-white/[0.06] space-y-1">
+                  <h4 className="font-bold text-white">Smartphones & Tablets</h4>
+                  <p className="text-xs text-zinc-400">Fully responsive mobile design with tap-to-play episodes and full-screen horizontal video support.</p>
+                </div>
+                <div className="p-4 rounded-xl bg-[#1e1e21] border border-white/[0.06] space-y-1">
+                  <h4 className="font-bold text-white">Progressive Web App (PWA)</h4>
+                  <p className="text-xs text-zinc-400">Install {platformName} directly onto your home screen for instant 1-tap app launch.</p>
+                </div>
+              </div>
+            </div>
+          )}
+
+          {/* 8. LEGAL NOTICES */}
+          {activeModal === 'legal-notices' && (
+            <div className="space-y-5">
+              <div className="flex items-center gap-3 pr-8">
+                <div className="w-10 h-10 rounded-xl bg-zinc-500/10 border border-zinc-500/20 flex items-center justify-center text-zinc-300 shrink-0">
+                  <Shield className="w-5 h-5" />
+                </div>
+                <div>
+                  <h3 className="text-xl sm:text-2xl font-black text-white">Legal Notices & Trademark Disclaimers</h3>
+                  <p className="text-xs text-zinc-400">{platformName} (diziurdu.com)</p>
+                </div>
+              </div>
+
+              <div className="text-xs sm:text-sm text-zinc-300 leading-relaxed space-y-3 pt-2">
+                <p>
+                  All series titles, character names, stills, trademarks, and promotional media are the property of their respective production houses (e.g., Bozdağ Film, Ay Yapım, TRT, Show TV, ATV). {platformName} is an independent platform dedicated to curating and providing Urdu-speaking audiences with educational guides, biographies, official trailers, and legal viewing links.
+                </p>
+                <p className="text-xs text-zinc-400">
+                  For inquiries regarding content syndication or licensing, please contact legal@diziurdu.com.
+                </p>
+              </div>
+            </div>
+          )}
+
+          {/* 9. CONTACT US (Enhanced Monochrome Card matching Request Content) */}
+          {activeModal === 'contact' && (
+            <div>
+              <div className="text-center mb-5 pt-1 px-6">
+                <h3 className="text-xl font-bold text-white tracking-tight">
+                  Contact Us
+                </h3>
+                <p className="text-[13px] text-zinc-400 mt-1">
+                  Questions, feedback, or inquiries — send us a message.
+                </p>
+              </div>
+
+              {contactSubmitted ? (
+                <div className="py-10 text-center space-y-3 animate-in fade-in zoom-in-95 duration-200">
+                  <div className="w-12 h-12 rounded-full bg-emerald-500/15 border border-emerald-500/35 text-emerald-400 flex items-center justify-center mx-auto">
+                    <Check className="w-6 h-6 stroke-[2.6]" />
+                  </div>
+                  <h4 className="text-base font-bold text-white">Message Sent</h4>
+                  <p className="text-xs text-zinc-400 max-w-[280px] mx-auto leading-relaxed">
+                    Your message has been delivered directly to our team. We typically respond within 24 hours.
+                  </p>
+                  <div className="pt-2">
+                    <button
+                      type="button"
+                      onClick={closeModal}
+                      className="px-6 py-2.5 rounded-2xl bg-white hover:bg-zinc-200 text-black font-semibold text-xs transition-colors cursor-pointer"
+                    >
+                      Done
+                    </button>
+                  </div>
+                </div>
+              ) : (
+                <form onSubmit={handleContactSubmit} className="space-y-3">
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                    <input
+                      type="text"
+                      maxLength={120}
+                      placeholder="Your name"
+                      value={contactName}
+                      onChange={(e) => {
+                        setContactName(e.target.value);
+                        if (contactError) setContactError(null);
+                      }}
+                      required
+                      className="w-full rounded-2xl bg-[#222225] border border-white/[0.06] focus:border-white/20 px-4 py-3 text-[14px] text-white placeholder:text-zinc-500 focus:outline-none transition-colors"
+                    />
+                    <input
+                      type="email"
+                      maxLength={254}
+                      placeholder="Email address"
+                      value={contactEmail}
+                      onChange={(e) => {
+                        setContactEmail(e.target.value);
+                        if (contactError) setContactError(null);
+                      }}
+                      required
+                      className="w-full rounded-2xl bg-[#222225] border border-white/[0.06] focus:border-white/20 px-4 py-3 text-[14px] text-white placeholder:text-zinc-500 focus:outline-none transition-colors"
+                    />
+                  </div>
+
+                  <input
+                    type="text"
+                    maxLength={180}
+                    placeholder="Subject (e.g. technical issue, feedback, partnership)"
+                    value={contactSubject}
+                    onChange={(e) => {
+                      setContactSubject(e.target.value);
+                      if (contactError) setContactError(null);
+                    }}
+                    required
+                    className="w-full rounded-2xl bg-[#222225] border border-white/[0.06] focus:border-white/20 px-4 py-3 text-[14px] text-white placeholder:text-zinc-500 focus:outline-none transition-colors"
+                  />
+
+                  <div>
+                    <textarea
+                      rows={5}
+                      maxLength={MAX_MESSAGE_LENGTH}
+                      placeholder="Type your message here..."
+                      value={contactMessage}
+                      onChange={(e) => {
+                        setContactMessage(e.target.value.slice(0, MAX_MESSAGE_LENGTH));
+                        if (contactError) setContactError(null);
+                      }}
+                      required
+                      className="w-full min-h-[130px] resize-none rounded-2xl bg-[#222225] border border-white/[0.06] focus:border-white/20 px-4 py-3.5 text-[14px] text-white placeholder:text-zinc-500 focus:outline-none transition-colors leading-relaxed"
+                    />
+                    <div className="flex items-center justify-between mt-1.5 px-1">
+                      <div className="text-[11px] text-red-400 min-h-[16px] pr-2">
+                        {contactError || ''}
+                      </div>
+                      <span
+                        className={`text-xs font-medium tabular-nums shrink-0 ${
+                          contactMessage.length >= MAX_MESSAGE_LENGTH ? 'text-red-400' : 'text-zinc-500'
+                        }`}
+                      >
+                        {contactMessage.length}/{MAX_MESSAGE_LENGTH}
+                      </span>
+                    </div>
+                  </div>
+
+                  <button
+                    type="submit"
+                    disabled={!contactCanSubmit}
+                    className={`w-full py-3.5 rounded-2xl font-semibold text-[15px] flex items-center justify-center gap-2 transition-all ${
+                      contactCanSubmit
+                        ? 'bg-white hover:bg-zinc-200 active:scale-[0.99] text-black cursor-pointer shadow-lg'
+                        : 'bg-[#232326] text-zinc-500 cursor-not-allowed'
+                    }`}
+                  >
+                    {contactSubmitting ? (
+                      <>
+                        <Loader2 className="w-4 h-4 animate-spin" />
+                        <span>Sending message...</span>
+                      </>
+                    ) : (
+                      <span>Send message</span>
+                    )}
+                  </button>
+                </form>
+              )}
+            </div>
+          )}
+        </div>
+      </div>
+    </div>
+  ) : null;
 
   // Unified Minimal Desktop Footer: zero divider line, subtle ultra-smooth eased fade into page base color (or transparent when requested)
   return (
@@ -121,507 +878,27 @@ export const Footer: React.FC<FooterProps> = ({
 
           {/* Main Footer Links */}
           <div className="flex flex-wrap items-center gap-x-5 gap-y-2 text-xs text-zinc-400 font-medium">
-            <button onClick={() => setActiveModal('privacy')} className="hover:text-white transition-colors cursor-pointer">
+            <button onClick={() => openModal('privacy')} className="hover:text-white transition-colors cursor-pointer">
               Privacy Policy
             </button>
-            <button onClick={() => setActiveModal('terms')} className="hover:text-white transition-colors cursor-pointer">
+            <button onClick={() => openModal('terms')} className="hover:text-white transition-colors cursor-pointer">
               Terms of Use
             </button>
-            <button onClick={() => setActiveModal('dmca')} className="hover:text-white transition-colors cursor-pointer">
+            <button onClick={() => openModal('dmca')} className="hover:text-white transition-colors cursor-pointer">
               DMCA Takedown
             </button>
-            <button onClick={() => setActiveModal('contact')} className="hover:text-white transition-colors cursor-pointer">
+            <button onClick={() => openModal('contact')} className="hover:text-white transition-colors cursor-pointer">
               Contact Us
             </button>
-            <button onClick={() => setActiveModal('faq')} className="hover:text-white transition-colors cursor-pointer">
+            <button onClick={() => openModal('faq')} className="hover:text-white transition-colors cursor-pointer">
               FAQ
             </button>
           </div>
         </div>
       </div>
 
-      {/* 
-        ========================================================================
-        AUTHENTIC, REALISTIC CONTENT MODALS FOR ALL FOOTER LINKS
-        ========================================================================
-      */}
-      {activeModal && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 sm:p-6 bg-black/50 animate-in fade-in duration-200">
-          <div className="relative w-full max-w-3xl max-h-[85vh] overflow-y-auto bg-[#101217] border border-white/10 rounded-2xl p-6 sm:p-8 shadow-2xl text-zinc-200">
-            {/* Modal Close Button */}
-            <button
-              onClick={closeModal}
-              className="absolute top-5 right-5 p-2 rounded-full bg-white/10 hover:bg-white/20 text-zinc-300 hover:text-white transition-colors cursor-pointer"
-              aria-label="Close modal"
-            >
-              <X className="w-5 h-5" />
-            </button>
-
-            {/* 1. DMCA TAKEDOWN POLICY & NOTICE SUBMISSION */}
-            {activeModal === 'dmca' && (
-              <div className="space-y-5">
-                <div className="flex items-center gap-3">
-                  <div className="w-10 h-10 rounded-xl bg-rose-500/10 border border-rose-500/20 flex items-center justify-center text-rose-500">
-                    <Shield className="w-5 h-5" />
-                  </div>
-                  <div>
-                    <h3 className="text-xl sm:text-2xl font-black text-white">DMCA Copyright & Takedown Policy</h3>
-                    <p className="text-xs text-zinc-400">Dizi Urdu (diziurdu.com) • Intellectual Property Protection</p>
-                  </div>
-                </div>
-
-                <div className="text-xs sm:text-sm text-zinc-300 leading-relaxed space-y-4 pt-2">
-                  <p>
-                    Dizi Urdu respects the intellectual property rights of content owners, producers, distributors, and creators. In accordance with the Digital Millennium Copyright Act (17 U.S.C. § 512) and international copyright conventions, we maintain an expedited procedure to address legitimate notices of infringement.
-                  </p>
-
-                  <div className="p-4 rounded-xl bg-zinc-900/90 border border-white/5 space-y-2">
-                    <h4 className="font-bold text-white text-xs uppercase tracking-wider">Designated Copyright Agent</h4>
-                    <p className="text-xs text-zinc-400">
-                      <strong>Organization:</strong> Dizi Urdu Legal Department<br />
-                      <strong>Email:</strong> <span className="text-[#b81d24]">dmca@diziurdu.com</span><br />
-                      <strong>Domain:</strong> diziurdu.com • Lahore, Pakistan
-                    </p>
-                  </div>
-
-                  <p className="font-semibold text-white">To file a compliant DMCA Takedown Notice, please ensure your request includes:</p>
-                  <ol className="list-decimal pl-5 space-y-1.5 text-xs text-zinc-300">
-                    <li>Identification of the copyrighted work claimed to have been infringed (title of Turkish drama/movie, production house, or broadcast license).</li>
-                    <li>Specific URL(s) or exact show titles on diziurdu.com hosting the claimed material.</li>
-                    <li>Contact information of the copyright owner or authorized representative (name, company, email address, telephone).</li>
-                    <li>A statement of good faith belief that use of the material is not authorized by the copyright owner, its agent, or the law.</li>
-                    <li>A statement made under penalty of perjury that the information in the notification is accurate and that you are authorized to act.</li>
-                  </ol>
-
-                  {/* Interactive Quick DMCA Submission Form */}
-                  <div className="mt-6 p-5 rounded-xl bg-[#141720] border border-rose-500/20">
-                    <h4 className="font-bold text-white text-sm mb-3">Submit Instant Takedown Notice</h4>
-                    {dmcaSubmitted ? (
-                      <div className="flex items-center gap-2 p-3 bg-emerald-500/10 border border-emerald-500/20 rounded-lg text-emerald-400 text-xs">
-                        <CheckCircle className="w-4 h-4 shrink-0" />
-                        <span>Your notice has been submitted to dmca@diziurdu.com. Our legal team reviews verified notices within 24 business hours.</span>
-                      </div>
-                    ) : (
-                      <form
-                        onSubmit={(e) => {
-                          e.preventDefault();
-                          setDmcaSubmitted(true);
-                        }}
-                        className="space-y-3"
-                      >
-                        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                          <input
-                            type="text"
-                            placeholder="Copyright Owner / Agency Name"
-                            required
-                            className="w-full px-3.5 py-2.5 rounded-lg bg-black/40 border border-white/10 text-xs text-white focus:outline-none focus:border-rose-500"
-                          />
-                          <input
-                            type="email"
-                            placeholder="Official Email Address"
-                            required
-                            className="w-full px-3.5 py-2.5 rounded-lg bg-black/40 border border-white/10 text-xs text-white focus:outline-none focus:border-rose-500"
-                          />
-                        </div>
-                        <input
-                          type="text"
-                          placeholder="Show Title or Specific URL on diziurdu.com"
-                          required
-                          className="w-full px-3.5 py-2.5 rounded-lg bg-black/40 border border-white/10 text-xs text-white focus:outline-none focus:border-rose-500"
-                        />
-                        <textarea
-                          placeholder="Statement of infringement and proof of authorization..."
-                          rows={3}
-                          required
-                          className="w-full px-3.5 py-2.5 rounded-lg bg-black/40 border border-white/10 text-xs text-white focus:outline-none focus:border-rose-500"
-                        />
-                        <button
-                          type="submit"
-                          className="w-full py-2.5 px-4 rounded-lg bg-[#b81d24] hover:bg-red-700 text-white font-bold text-xs uppercase tracking-wider transition-colors cursor-pointer"
-                        >
-                          Submit DMCA Notice
-                        </button>
-                      </form>
-                    )}
-                  </div>
-                </div>
-              </div>
-            )}
-
-            {/* 2. PROMOTE WITH US / ADVERTISING */}
-            {activeModal === 'promote' && (
-              <div className="space-y-5">
-                <div className="flex items-center gap-3">
-                  <div className="w-10 h-10 rounded-xl bg-amber-500/10 border border-amber-500/20 flex items-center justify-center text-amber-500">
-                    <Megaphone className="w-5 h-5" />
-                  </div>
-                  <div>
-                    <h3 className="text-xl sm:text-2xl font-black text-white">Promote With Us</h3>
-                    <p className="text-xs text-zinc-400">Reach millions of passionate Turkish drama enthusiasts across Pakistan & worldwide</p>
-                  </div>
-                </div>
-
-                <div className="text-xs sm:text-sm text-zinc-300 leading-relaxed space-y-4 pt-2">
-                  <p>
-                    Dizi Urdu offers high-impact brand promotion and partnership opportunities for brands looking to connect with a highly engaged audience loving premium entertainment, historical epics, and family television.
-                  </p>
-
-                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-                    <div className="p-3.5 rounded-xl bg-zinc-900 border border-white/5 text-center">
-                      <div className="text-xl font-black text-amber-400">85%+</div>
-                      <div className="text-[11px] text-zinc-400 mt-1">High-Intent Viewers in Pakistan & Diaspora</div>
-                    </div>
-                    <div className="p-3.5 rounded-xl bg-zinc-900 border border-white/5 text-center">
-                      <div className="text-xl font-black text-amber-400">4K & HD</div>
-                      <div className="text-[11px] text-zinc-400 mt-1">Cinematic Native Video Sponsorships</div>
-                    </div>
-                    <div className="p-3.5 rounded-xl bg-zinc-900 border border-white/5 text-center">
-                      <div className="text-xl font-black text-amber-400">Multi-Channel</div>
-                      <div className="text-[11px] text-zinc-400 mt-1">Web, YouTube, Facebook & Instagram Reach</div>
-                    </div>
-                  </div>
-
-                  <h4 className="font-bold text-white text-xs uppercase tracking-wider">Available Advertising Formats:</h4>
-                  <ul className="list-disc pl-5 space-y-1 text-xs text-zinc-300">
-                    <li><strong>Pre-roll & Mid-roll Video Integrations:</strong> Seamless 15s/30s unskippable placements before official trailers and episodes.</li>
-                    <li><strong>Featured Brand Takeover:</strong> Hero banner headline sponsorship and curated category feed placements.</li>
-                    <li><strong>Social Media Shoutouts:</strong> Co-branded social campaigns across our Facebook, YouTube, Instagram, and X channels.</li>
-                  </ul>
-
-                  {/* Sponsorship Inquiry Form */}
-                  <div className="mt-4 p-5 rounded-xl bg-[#141720] border border-amber-500/20">
-                    <h4 className="font-bold text-white text-sm mb-3">Request Media Kit & Rate Card</h4>
-                    {promoteSubmitted ? (
-                      <div className="flex items-center gap-2 p-3 bg-emerald-500/10 border border-emerald-500/20 rounded-lg text-emerald-400 text-xs">
-                        <CheckCircle className="w-4 h-4 shrink-0" />
-                        <span>Thank you! Our partnerships manager will contact you at your email with our 2026 Media Kit within 1 business day.</span>
-                      </div>
-                    ) : (
-                      <form
-                        onSubmit={(e) => {
-                          e.preventDefault();
-                          setPromoteSubmitted(true);
-                        }}
-                        className="space-y-3"
-                      >
-                        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                          <input
-                            type="text"
-                            placeholder="Brand / Company Name"
-                            required
-                            className="w-full px-3.5 py-2.5 rounded-lg bg-black/40 border border-white/10 text-xs text-white focus:outline-none focus:border-amber-500"
-                          />
-                          <input
-                            type="email"
-                            placeholder="Business Email"
-                            required
-                            className="w-full px-3.5 py-2.5 rounded-lg bg-black/40 border border-white/10 text-xs text-white focus:outline-none focus:border-amber-500"
-                          />
-                        </div>
-                        <input
-                          type="tel"
-                          placeholder="Phone / WhatsApp (Optional)"
-                          className="w-full px-3.5 py-2.5 rounded-lg bg-black/40 border border-white/10 text-xs text-white focus:outline-none focus:border-amber-500"
-                        />
-                        <textarea
-                          placeholder="Tell us about your brand goals, target dates, or campaign budget..."
-                          rows={3}
-                          required
-                          className="w-full px-3.5 py-2.5 rounded-lg bg-black/40 border border-white/10 text-xs text-white focus:outline-none focus:border-amber-500"
-                        />
-                        <button
-                          type="submit"
-                          className="w-full py-2.5 px-4 rounded-lg bg-amber-500 hover:bg-amber-600 text-black font-black text-xs uppercase tracking-wider transition-colors cursor-pointer"
-                        >
-                          Send Advertising Inquiry
-                        </button>
-                      </form>
-                    )}
-                  </div>
-                </div>
-              </div>
-            )}
-
-            {/* 3. HELP CENTER & FAQ */}
-            {(activeModal === 'help' || activeModal === 'faq') && (
-              <div className="space-y-5">
-                <div className="flex items-center gap-3">
-                  <div className="w-10 h-10 rounded-xl bg-blue-500/10 border border-blue-500/20 flex items-center justify-center text-blue-500">
-                    <HelpCircle className="w-5 h-5" />
-                  </div>
-                  <div>
-                    <h3 className="text-xl sm:text-2xl font-black text-white">Help Center & FAQ</h3>
-                    <p className="text-xs text-zinc-400">Frequently asked questions about streaming, Urdu dubbing & playback</p>
-                  </div>
-                </div>
-
-                <div className="space-y-4 pt-2 text-xs sm:text-sm">
-                  <div className="p-4 rounded-xl bg-zinc-900 border border-white/5 space-y-1.5">
-                    <h4 className="font-bold text-white text-sm">How do I watch episodes in Urdu dubbing?</h4>
-                    <p className="text-zinc-300 text-xs leading-relaxed">
-                      All historical dramas and movies with the “Urdu Dubbed” tag feature full professional audio in Urdu. Click on any show to open the details modal, select your desired Season and Episode, and press play. You can also switch between official video sources (YouTube 4K, Dailymotion, or Direct HD) from the episode picker.
-                    </p>
-                  </div>
-
-                  <div className="p-4 rounded-xl bg-zinc-900 border border-white/5 space-y-1.5">
-                    <h4 className="font-bold text-white text-sm">Why doesn't the video preview play sound automatically?</h4>
-                    <p className="text-zinc-300 text-xs leading-relaxed">
-                      Modern web browsers (like Google Chrome, Safari, and Microsoft Edge) restrict unmuted video playback until you interact with the webpage. Simply click anywhere on the page or tap the sound speaker icon in the bottom corner of the hero preview to enjoy uninterrupted high-definition audio.
-                    </p>
-                  </div>
-
-                  <div className="p-4 rounded-xl bg-zinc-900 border border-white/5 space-y-1.5">
-                    <h4 className="font-bold text-white text-sm">Can I share a specific drama directly with my friends?</h4>
-                    <p className="text-zinc-300 text-xs leading-relaxed">
-                      Yes! When you click on any show, Dizi Urdu immediately adds a clean, shareable slug to your browser’s address bar (e.g., <code className="text-[#b81d24]">diziurdu.com/?watch=dirilis-ertugrul</code>). You can copy this link and share it on WhatsApp, Facebook, or Twitter. The recipient will see high-resolution poster artwork and synopsis automatically!
-                    </p>
-                  </div>
-
-                  <div className="p-4 rounded-xl bg-zinc-900 border border-white/5 space-y-1.5">
-                    <h4 className="font-bold text-white text-sm">How can I request a new Turkish drama?</h4>
-                    <p className="text-zinc-300 text-xs leading-relaxed">
-                      Click the "Request Content" button in the footer or navigation menu. Fill out the title and preferred language (Urdu dubbed or Urdu subtitled), and our content acquisition team will prioritize it for release.
-                    </p>
-                  </div>
-                </div>
-              </div>
-            )}
-
-            {/* 4. PRIVACY POLICY */}
-            {activeModal === 'privacy' && (
-              <div className="space-y-5">
-                <div className="flex items-center gap-3">
-                  <div className="w-10 h-10 rounded-xl bg-purple-500/10 border border-purple-500/20 flex items-center justify-center text-purple-500">
-                    <Lock className="w-5 h-5" />
-                  </div>
-                  <div>
-                    <h3 className="text-xl sm:text-2xl font-black text-white">Privacy Policy</h3>
-                    <p className="text-xs text-zinc-400">Effective Date: October 2026 • Dizi Urdu (diziurdu.com)</p>
-                  </div>
-                </div>
-
-                <div className="text-xs sm:text-sm text-zinc-300 leading-relaxed space-y-4 pt-2">
-                  <p>
-                    Your privacy is critically important to us. This Privacy Policy outlines the types of information Dizi Urdu collects, how we use it, and how your data is secured when visiting diziurdu.com.
-                  </p>
-                  <h4 className="font-bold text-white text-xs uppercase tracking-wider">1. Information We Collect</h4>
-                  <p className="text-xs">
-                    We collect minimal personal data necessary to provide a personalized streaming experience. This includes locally stored viewing preferences (My List watchlist, audio mute toggle, playback timestamps), anonymized browser telemetry to optimize video playback performance, and correspondence if you contact our support team.
-                  </p>
-                  <h4 className="font-bold text-white text-xs uppercase tracking-wider">2. Data Security & Storage</h4>
-                  <p className="text-xs">
-                    Dizi Urdu does not sell, lease, or rent your personal information to third parties. Watchlist bookmarks and preferences are stored safely on your client browser using local storage sandboxing.
-                  </p>
-                  <h4 className="font-bold text-white text-xs uppercase tracking-wider">3. Third-Party Embeds</h4>
-                  <p className="text-xs">
-                    Official video trailers and episodes embedded via YouTube or Dailymotion are governed by their respective privacy policies. We utilize strict referrer-policy protection to safeguard user anonymity.
-                  </p>
-                </div>
-              </div>
-            )}
-
-            {/* 5. TERMS OF USE */}
-            {activeModal === 'terms' && (
-              <div className="space-y-5">
-                <div className="flex items-center gap-3">
-                  <div className="w-10 h-10 rounded-xl bg-emerald-500/10 border border-emerald-500/20 flex items-center justify-center text-emerald-500">
-                    <FileText className="w-5 h-5" />
-                  </div>
-                  <div>
-                    <h3 className="text-xl sm:text-2xl font-black text-white">Terms of Use</h3>
-                    <p className="text-xs text-zinc-400">Agreement for Accessing Dizi Urdu (diziurdu.com)</p>
-                  </div>
-                </div>
-
-                <div className="text-xs sm:text-sm text-zinc-300 leading-relaxed space-y-4 pt-2">
-                  <p>
-                    By accessing or using Dizi Urdu at diziurdu.com, you agree to be bound by these Terms of Use and all applicable laws and regulations in the Islamic Republic of Pakistan and internationally.
-                  </p>
-                  <h4 className="font-bold text-white text-xs uppercase tracking-wider">1. License & Personal Use</h4>
-                  <p className="text-xs">
-                    Dizi Urdu grants you a revocable, non-exclusive, non-transferable, limited license to stream content, trailers, and series summaries strictly for personal, non-commercial entertainment.
-                  </p>
-                  <h4 className="font-bold text-white text-xs uppercase tracking-wider">2. Content Availability</h4>
-                  <p className="text-xs">
-                    Content availability, video resolutions (4K, 1080p), and episode release schedules may vary over time depending on distribution agreements and regional rights.
-                  </p>
-                </div>
-              </div>
-            )}
-
-            {/* 6. COOKIE PREFERENCES */}
-            {activeModal === 'cookies' && (
-              <div className="space-y-5">
-                <div className="flex items-center gap-3">
-                  <div className="w-10 h-10 rounded-xl bg-orange-500/10 border border-orange-500/20 flex items-center justify-center text-orange-500">
-                    <Shield className="w-5 h-5" />
-                  </div>
-                  <div>
-                    <h3 className="text-xl sm:text-2xl font-black text-white">Cookie Preferences</h3>
-                    <p className="text-xs text-zinc-400">Manage how cookies & local storage enhance your viewing experience</p>
-                  </div>
-                </div>
-
-                <div className="space-y-4 pt-2 text-xs sm:text-sm">
-                  <div className="p-4 rounded-xl bg-zinc-900 border border-white/5 flex items-center justify-between gap-4">
-                    <div>
-                      <h4 className="font-bold text-white">Essential Cookies & Storage</h4>
-                      <p className="text-xs text-zinc-400 mt-0.5">Required for saving your My List watchlist, audio mute settings, and session login.</p>
-                    </div>
-                    <span className="text-[11px] font-bold text-emerald-400 bg-emerald-500/10 px-2.5 py-1 rounded-md border border-emerald-500/20">Always Active</span>
-                  </div>
-
-                  <div className="p-4 rounded-xl bg-zinc-900 border border-white/5 flex items-center justify-between gap-4">
-                    <div>
-                      <h4 className="font-bold text-white">Performance & Streaming Analytics</h4>
-                      <p className="text-xs text-zinc-400 mt-0.5">Enables video buffer monitoring to deliver seamless 4K and 1080p playback.</p>
-                    </div>
-                    <span className="text-[11px] font-bold text-emerald-400 bg-emerald-500/10 px-2.5 py-1 rounded-md border border-emerald-500/20">Enabled</span>
-                  </div>
-                </div>
-              </div>
-            )}
-
-            {/* 7. WAYS TO WATCH */}
-            {activeModal === 'ways-to-watch' && (
-              <div className="space-y-5">
-                <div className="flex items-center gap-3">
-                  <div className="w-10 h-10 rounded-xl bg-cyan-500/10 border border-cyan-500/20 flex items-center justify-center text-cyan-500">
-                    <Tv className="w-5 h-5" />
-                  </div>
-                  <div>
-                    <h3 className="text-xl sm:text-2xl font-black text-white">Ways to Watch Dizi Urdu</h3>
-                    <p className="text-xs text-zinc-400">Stream on any screen, anywhere, anytime</p>
-                  </div>
-                </div>
-
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-2 text-xs sm:text-sm">
-                  <div className="p-4 rounded-xl bg-zinc-900 border border-white/5 space-y-1">
-                    <h4 className="font-bold text-white">Smart TVs & Android TV</h4>
-                    <p className="text-xs text-zinc-400">Open diziurdu.com on your Smart TV browser or cast from your phone using Google Cast / AirPlay in full 4K Ultra HD.</p>
-                  </div>
-                  <div className="p-4 rounded-xl bg-zinc-900 border border-white/5 space-y-1">
-                    <h4 className="font-bold text-white">Laptops & Desktops</h4>
-                    <p className="text-xs text-zinc-400">Enjoy cinematic ambient glow mode and Dolby sound on Chrome, Firefox, Safari, or Microsoft Edge.</p>
-                  </div>
-                  <div className="p-4 rounded-xl bg-zinc-900 border border-white/5 space-y-1">
-                    <h4 className="font-bold text-white">Smartphones & Tablets</h4>
-                    <p className="text-xs text-zinc-400">Fully responsive mobile design with tap-to-play episodes and full-screen horizontal video support.</p>
-                  </div>
-                  <div className="p-4 rounded-xl bg-zinc-900 border border-white/5 space-y-1">
-                    <h4 className="font-bold text-white">Progressive Web App (PWA)</h4>
-                    <p className="text-xs text-zinc-400">Install Dizi Urdu directly onto your home screen for instant 1-tap app launch.</p>
-                  </div>
-                </div>
-              </div>
-            )}
-
-            {/* 8. LEGAL NOTICES */}
-            {activeModal === 'legal-notices' && (
-              <div className="space-y-5">
-                <div className="flex items-center gap-3">
-                  <div className="w-10 h-10 rounded-xl bg-zinc-500/10 border border-zinc-500/20 flex items-center justify-center text-zinc-300">
-                    <Shield className="w-5 h-5" />
-                  </div>
-                  <div>
-                    <h3 className="text-xl sm:text-2xl font-black text-white">Legal Notices & Trademark Disclaimers</h3>
-                    <p className="text-xs text-zinc-400">Dizi Urdu (diziurdu.com)</p>
-                  </div>
-                </div>
-
-                <div className="text-xs sm:text-sm text-zinc-300 leading-relaxed space-y-3 pt-2">
-                  <p>
-                    All series titles, character names, stills, trademarks, and promotional media are the property of their respective production houses (e.g., Bozdağ Film, Ay Yapım, TRT, Show TV, ATV). Dizi Urdu is an independent platform dedicated to curating and providing Urdu-speaking audiences with educational guides, biographies, official trailers, and legal viewing links.
-                  </p>
-                  <p className="text-xs text-zinc-400">
-                    For inquiries regarding content syndication or licensing, please contact legal@diziurdu.com.
-                  </p>
-                </div>
-              </div>
-            )}
-
-            {/* 9. CONTACT US */}
-            {activeModal === 'contact' && (
-              <div className="space-y-5">
-                <div className="flex items-center gap-3">
-                  <div className="w-10 h-10 rounded-xl bg-[#b81d24]/10 border border-[#b81d24]/20 flex items-center justify-center text-[#b81d24]">
-                    <Mail className="w-5 h-5" />
-                  </div>
-                  <div>
-                    <h3 className="text-xl sm:text-2xl font-black text-white">Contact Dizi Urdu</h3>
-                    <p className="text-xs text-zinc-400">We'd love to hear from you. Send questions, feedback, or business inquiries.</p>
-                  </div>
-                </div>
-
-                {contactSubmitted ? (
-                  <div className="p-5 bg-emerald-500/10 border border-emerald-500/20 rounded-xl text-emerald-400 text-sm space-y-2">
-                    <div className="flex items-center gap-2 font-bold">
-                      <CheckCircle className="w-5 h-5" />
-                      <span>Thank you for reaching out!</span>
-                    </div>
-                    <p className="text-xs text-zinc-300">
-                      Your message has been received by our Lahore editorial team. We typically respond within 24 hours.
-                    </p>
-                  </div>
-                ) : (
-                  <form
-                    onSubmit={(e) => {
-                      e.preventDefault();
-                      setContactSubmitted(true);
-                    }}
-                    className="space-y-3.5 pt-2"
-                  >
-                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                      <div>
-                        <label className="block text-[11px] font-bold text-zinc-400 uppercase tracking-wider mb-1">Your Name</label>
-                        <input
-                          type="text"
-                          required
-                          placeholder="e.g. Ali Khan"
-                          className="w-full px-3.5 py-2.5 rounded-lg bg-black/40 border border-white/10 text-xs text-white focus:outline-none focus:border-[#b81d24]"
-                        />
-                      </div>
-                      <div>
-                        <label className="block text-[11px] font-bold text-zinc-400 uppercase tracking-wider mb-1">Email Address</label>
-                        <input
-                          type="email"
-                          required
-                          placeholder="your.email@example.com"
-                          className="w-full px-3.5 py-2.5 rounded-lg bg-black/40 border border-white/10 text-xs text-white focus:outline-none focus:border-[#b81d24]"
-                        />
-                      </div>
-                    </div>
-                    <div>
-                      <label className="block text-[11px] font-bold text-zinc-400 uppercase tracking-wider mb-1">Subject</label>
-                      <input
-                        type="text"
-                        required
-                        placeholder="Content suggestion, technical feedback, or partnership"
-                        className="w-full px-3.5 py-2.5 rounded-lg bg-black/40 border border-white/10 text-xs text-white focus:outline-none focus:border-[#b81d24]"
-                      />
-                    </div>
-                    <div>
-                      <label className="block text-[11px] font-bold text-zinc-400 uppercase tracking-wider mb-1">Message</label>
-                      <textarea
-                        rows={4}
-                        required
-                        placeholder="Type your message here..."
-                        className="w-full px-3.5 py-2.5 rounded-lg bg-black/40 border border-white/10 text-xs text-white focus:outline-none focus:border-[#b81d24]"
-                      />
-                    </div>
-                    <button
-                      type="submit"
-                      className="w-full py-3 rounded-lg bg-[#b81d24] hover:bg-red-700 text-white font-bold text-xs uppercase tracking-wider transition-colors cursor-pointer"
-                    >
-                      Send Message
-                    </button>
-                  </form>
-                )}
-              </div>
-            )}
-          </div>
-        </div>
-      )}
+      {/* Portaled Footer Modals (locks background page scroll & uses primary viewport scrollbar space) */}
+      {modalPortal && (typeof document !== 'undefined' ? createPortal(modalPortal, document.body) : modalPortal)}
     </footer>
   );
 };

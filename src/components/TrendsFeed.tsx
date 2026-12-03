@@ -7,6 +7,7 @@ import { ResumeButtonProgress } from './ResumeButtonProgress';
 import { WatchProgressItem } from '../utils/watchProgress';
 import { attachHlsVideo } from '../utils/hlsHelper';
 import { MediaImage } from './MediaImage';
+import { resolveShowPlaybackState } from '../utils/episodeLabel';
 
 interface TrendsFeedProps {
   shows: Show[];
@@ -155,10 +156,15 @@ export const TrendsFeed: React.FC<TrendsFeedProps> = ({
             const backdrop = show.backdropUrl2 || show.backdropUrl || show.posterLandscapeUrl;
             const isInList = watchlist.includes(show.id);
 
-            const playBtnLabel = hasProgress
+            const playback = resolveShowPlaybackState(show, prog);
+            const playBtnLabel = playback.mode === 'next_episode'
+              ? 'Play Next'
+              : hasProgress
               ? show.type === 'series'
-                ? `Resume S${prog?.seasonNumber || 1} E${prog?.episodeNumber || 1}`
+                ? `Resume ${playback.buttonEpisodeLabel}`
                 : 'Resume'
+              : show.type === 'series'
+              ? `Play ${playback.buttonEpisodeLabel}`
               : 'Play';
 
             return (
@@ -282,9 +288,11 @@ export const TrendsFeed: React.FC<TrendsFeedProps> = ({
                   <div className="flex items-center gap-3 pt-1">
                     <button
                       onClick={() => onPlayShow(show)}
-                      className="flex-1 py-2.5 px-4 rounded-full bg-white hover:bg-white/90 text-black font-bold text-sm flex items-center justify-center gap-1.5 shadow-lg active:scale-95 transition-all cursor-pointer"
+                      className="flex-1 py-2.5 px-4 rounded-full bg-white hover:bg-white/90 text-black font-bold text-sm flex items-center justify-center gap-0.5 shadow-lg active:scale-95 transition-all cursor-pointer"
                     >
-                      <Play className="w-4 h-4 fill-black shrink-0" />
+                      <svg className="w-4 h-4 fill-current shrink-0" viewBox="0 0 24 24">
+                        <path d="M6.4 4.18A0.7 0.7 0 0 0 5.35 4.79v14.42a0.7 0.7 0 0 0 1.05 0.61l12.5-7.21a0.7 0.7 0 0 0 0-1.22L6.4 4.18Z" />
+                      </svg>
                       <ResumeButtonProgress
                         label={playBtnLabel}
                         progressPercent={hasProgress ? prog?.progressPercent : undefined}

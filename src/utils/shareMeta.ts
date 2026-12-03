@@ -121,21 +121,27 @@ export const resolveShowShareMeta = (
   }
 
   const maturity = show.maturityRating || '16+';
-  const genreList = Array.isArray(show.genres) && show.genres.length > 0 ? show.genres.join(', ') : 'Drama';
-  const year = show.releaseYear || '2025';
+  const year = (show.releaseYear || '2025').split('-')[0].trim();
+  const totalEpisodes = Array.isArray(show.seasons)
+    ? show.seasons.reduce((acc, s) => acc + (Array.isArray(s.episodes) ? s.episodes.length : 0), 0)
+    : 0;
   const durationOrSeasons =
     show.type === 'series'
       ? show.durationOrSeasons ||
-        (show.seasons && show.seasons.length > 0
-          ? `${show.seasons.length} Season${show.seasons.length > 1 ? 's' : ''}`
+        (show.seasons && show.seasons.length > 1
+          ? `${show.seasons.length} Seasons`
+          : totalEpisodes > 0
+          ? `${totalEpisodes} Episode${totalEpisodes > 1 ? 's' : ''}`
           : '1 Season')
-      : show.durationOrSeasons || 'Feature Film';
-  const details = show.synopsis || show.description || show.shortDescription || '';
+      : show.durationOrSeasons || 'Movie';
+  const rawAbout = (show.shortDescription || show.synopsis || show.description || '').replace(/\s+/g, ' ').trim();
+  const aboutTwoLines = rawAbout.length > 145 ? `${rawAbout.slice(0, 142).trimEnd()}...` : rawAbout;
 
   const shareTitle = show.shareTitle?.trim() || `${show.title} - ${platformName}`;
+  const metaLine = [year, durationOrSeasons, maturity].filter(Boolean).join(' • ');
   const shareDescription =
     show.shareDescription?.trim() ||
-    `${maturity} • ${genreList} • ${year} • ${durationOrSeasons}${details ? ` • ${details}` : ''}`;
+    (aboutTwoLines ? `${metaLine} — ${aboutTwoLines}` : metaLine);
 
   return {
     shareTitle,

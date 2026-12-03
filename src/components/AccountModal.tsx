@@ -254,7 +254,7 @@ export const AccountModal: React.FC<AccountModalProps> = ({
         )}
 
         {/* Scrollable Content */}
-        <div className="overflow-y-auto flex-1 p-6 space-y-6 custom-scrollbar text-xs">
+        <div className="overflow-y-auto flex-1 p-6 space-y-6 no-scrollbar text-xs">
           {view === 'account' ? (
             /* ACCOUNT VIEW */
             <div className="space-y-6">

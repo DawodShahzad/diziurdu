@@ -1,5 +1,7 @@
 import React, { useState, useEffect, useRef } from 'react';
-import { Show, NotificationItem } from '../types';
+import { createPortal } from 'react-dom';
+import { Show, NotificationItem, AdminSettings, SettingsSheetLinkItem } from '../types';
+import { resolveShowPlaybackState } from '../utils/episodeLabel';
 import {
   X,
   Bell,
@@ -16,30 +18,43 @@ import {
   Check,
   Pencil,
   MoreVertical,
-  Eye,
-  EyeOff,
   Mail,
   Phone,
   Lock,
-  Shield,
   AlertCircle,
   Fingerprint,
-  UserPlus
+  UserPlus,
+  ArrowLeft,
+  Loader2,
+  MessageCircle,
+  Globe,
+  Info
 } from 'lucide-react';
 import { PROFILE_AVATAR_GROUPS } from './AccountModal';
 import { ProfileLockScreen } from './ProfileLockScreen';
 import { EmptyListCard } from './EmptyListCard';
+import { PROFILE_EDIT_BG_STYLE, AVATAR_SELECTOR_BG_STYLE } from './EditProfilePage';
+import { getDefaultHelpCenterItems, getDefaultAboutSocialItems } from './AppSettingsModal';
 import { isFingerprintUnlockEnabled, registerNativeFingerprint, setFingerprintUnlockEnabled } from '../utils/biometricUnlock';
 import { formatProgressTime } from '../utils/watchProgress';
 import { useDeviceLayout } from '../utils/deviceLayout';
 import fullBackupData from '../full_backup.json';
+import { auth, hasPasswordProvider } from '../firebase';
+import {
+  disableCloudProfilePin,
+  checkUsernameAvailability,
+  saveCloudUsername,
+} from '../services/backendSync';
 
 interface MobileProfileModalProps {
   isOpen: boolean;
   onClose: () => void;
+  shows?: Show[];
   userName: string;
   userAvatar: string;
   userHandle?: string;
+  userEmail?: string;
+  userWhatsapp?: string;
   watchHistory?: Record<string, any>;
   onOpenPosterActionSheet?: (show: Show) => void;
   watchlistShows: Show[];
@@ -65,15 +80,25 @@ interface MobileProfileModalProps {
   onSelectAvatar?: (avatarUrl: string) => void;
   onUpdateUserName?: (name: string) => void;
   onUpdateUserHandle?: (handle: string) => void;
+  onUpdateUserEmail?: (email: string) => void;
+  onUpdateUserWhatsapp?: (whatsapp: string) => void;
+  onDeleteAccount?: (
+    reauthPassword?: string
+  ) => Promise<{ ok: boolean; error?: string; requiresPassword?: boolean }>;
   onProfileEditOpenChange?: (isOpen: boolean) => void;
+  adminSettings?: AdminSettings;
+  platformName?: string;
 }
 
 export const MobileProfileModal: React.FC<MobileProfileModalProps> = ({
   isOpen,
   onClose,
+  shows = [],
   userName,
   userAvatar,
   userHandle,
+  userEmail,
+  userWhatsapp,
   watchHistory,
   onOpenPosterActionSheet,
   watchlistShows,
@@ -97,7 +122,12 @@ export const MobileProfileModal: React.FC<MobileProfileModalProps> = ({
   onSelectAvatar,
   onUpdateUserName,
   onUpdateUserHandle,
-  onProfileEditOpenChange
+  onUpdateUserEmail,
+  onUpdateUserWhatsapp,
+  onDeleteAccount,
+  onProfileEditOpenChange,
+  adminSettings,
+  platformName = 'Dizi Urdu'
 }) => {
   const { isMobile, isLandscape } = useDeviceLayout();
   const isMobileLandscape = isMobile && isLandscape;
@@ -106,64 +136,133 @@ export const MobileProfileModal: React.FC<MobileProfileModalProps> = ({
   const [seeAllView, setSeeAllView] = useState<'none' | 'continue-watching' | 'my-list'>('none');
 
   const [isEditPopoutOpen, setIsEditPopoutOpen] = useState<boolean>(false);
-  const [editSheetDragY, setEditSheetDragY] = useState<number>(0);
-  const [isEditSheetDragging, setIsEditSheetDragging] = useState<boolean>(false);
-  const editTouchStartYRef = useRef<number>(0);
+  const [isEditPageScrolled, setIsEditPageScrolled] = useState<boolean>(false);
 
-  const handleEditTouchStart = (e: React.TouchEvent) => {
-    editTouchStartYRef.current = e.touches[0].clientY;
-    setIsEditSheetDragging(true);
-  };
-  const handleEditTouchMove = (e: React.TouchEvent) => {
-    if (!isEditSheetDragging) return;
-    const delta = e.touches[0].clientY - editTouchStartYRef.current;
-    if (delta > 0) {
-      setEditSheetDragY(delta);
-    } else {
-      setEditSheetDragY(0);
+  const resolveMobileGroupLogoUrl = (group: any): string | null => {
+    if (group?.logoUrl && typeof group.logoUrl === 'string' && group.logoUrl.trim()) {
+      return group.logoUrl.trim();
     }
-  };
-  const handleEditTouchEnd = () => {
-    setIsEditSheetDragging(false);
-    if (editSheetDragY > 60) {
-      setIsEditPopoutOpen(false);
+    const groupShowId = (group?.showId || '').toString().trim();
+    const groupTitleNorm = (group?.showTitle || group?.title || group?.seriesTitle || '').toString().trim().toLowerCase();
+    const matchedShow = shows.find((s) => {
+      if (groupShowId && s.id === groupShowId) return true;
+      if (!groupTitleNorm) return false;
+      return (
+        s.title.trim().toLowerCase() === groupTitleNorm ||
+        (s.turkishTitle && s.turkishTitle.trim().toLowerCase() === groupTitleNorm)
+      );
+    });
+    if (matchedShow && (matchedShow.titleLogoUrl || matchedShow.centralLogoUrl)) {
+      return matchedShow.titleLogoUrl || matchedShow.centralLogoUrl || null;
     }
-    setEditSheetDragY(0);
+    return null;
   };
+
+  // Reset scroll indicator whenever edit profile view opens or switches
+  useEffect(() => {
+    setIsEditPageScrolled(false);
+  }, [isEditPopoutOpen]);
 
   const [editProfileView, setEditProfileView] = useState<'fields' | 'choose-avatar'>('fields');
   const [tempUserName, setTempUserName] = useState<string>(userName || '');
-  const [tempUserHandle, setTempUserHandle] = useState<string>(() => {
-    if (userHandle) return userHandle;
-    try {
-      const saved = localStorage.getItem('cineflix_user_handle');
-      if (saved) return saved;
-    } catch {}
-    return '';
-  });
-  const [tempUserEmail, setTempUserEmail] = useState<string>(() => {
-    try {
-      return localStorage.getItem('cineflix_user_email') || '';
-    } catch {
-      return '';
-    }
-  });
-  const [tempUserPhone, setTempUserPhone] = useState<string>(() => {
-    try {
-      return localStorage.getItem('cineflix_user_phone') || '';
-    } catch {
-      return '';
-    }
-  });
-  const [tempUserPassword, setTempUserPassword] = useState<string>(() => {
-    try {
-      return localStorage.getItem('cineflix_user_password') || '';
-    } catch {
-      return '';
-    }
-  });
-  const [showPassword, setShowPassword] = useState<boolean>(false);
+  const [tempUserHandle, setTempUserHandle] = useState<string>(userHandle || '');
+  const [usernameStatus, setUsernameStatus] = useState<
+    'idle' | 'checking' | 'available' | 'taken' | 'invalid'
+  >('idle');
+  const [usernameHint, setUsernameHint] = useState<string | null>(null);
+  const [isSavingProfile, setIsSavingProfile] = useState<boolean>(false);
+  const [tempUserPhone, setTempUserPhone] = useState<string>(userWhatsapp || '');
   const [selectedAvatarUrl, setSelectedAvatarUrl] = useState<string>(userAvatar);
+  const usernameCheckSeqRef = useRef<number>(0);
+
+  // Delete Account Modal State
+  const [isDeleteAccountOpen, setIsDeleteAccountOpen] = useState<boolean>(false);
+  const [deletePasswordInput, setDeletePasswordInput] = useState<string>('');
+  const [deleteAccountError, setDeleteAccountError] = useState<string | null>(null);
+  const [isDeletingAccount, setIsDeletingAccount] = useState<boolean>(false);
+  const [activeInfoSheet, setActiveInfoSheet] = useState<'none' | 'help' | 'about'>('none');
+
+  const helpCenterItems: SettingsSheetLinkItem[] =
+    adminSettings?.helpCenterItems && adminSettings.helpCenterItems.length > 0
+      ? adminSettings.helpCenterItems
+      : getDefaultHelpCenterItems(platformName);
+
+  const aboutSocialItems: SettingsSheetLinkItem[] =
+    adminSettings?.aboutSocialItems && adminSettings.aboutSocialItems.length > 0
+      ? adminSettings.aboutSocialItems
+      : getDefaultAboutSocialItems(platformName);
+
+  const helpCenterSubtitle = adminSettings?.helpCenterSubtitle || 'WhatsApp or email support';
+  const aboutSectionSubtitle = adminSettings?.aboutSectionSubtitle || 'Socials and website';
+  const aboutSheetHeadingSubtitle =
+    adminSettings?.aboutSheetHeadingSubtitle || 'Find us across the web.';
+
+  const normalizeSheetHref = (rawUrl: string): string => {
+    const trimmed = (rawUrl || '').trim();
+    if (!trimmed) return '#';
+    if (/^(https?:|mailto:|tel:)/i.test(trimmed)) return trimmed;
+    return `https://${trimmed}`;
+  };
+
+  const renderSheetLinkIcon = (item: SettingsSheetLinkItem, variant: 'help' | 'about') => {
+    if (item.iconUrl && item.iconUrl.trim()) {
+      return (
+        <img
+          src={item.iconUrl.trim()}
+          alt={item.title}
+          referrerPolicy="no-referrer"
+          className="w-10 h-10 object-contain shrink-0 rounded-xl"
+        />
+      );
+    }
+    const lower = `${item.title} ${item.url}`.toLowerCase();
+    if (lower.includes('whatsapp') || lower.includes('wa.me')) {
+      return (
+        <div className="w-10 h-10 rounded-full bg-gradient-to-br from-emerald-400 to-green-600 flex items-center justify-center shrink-0 shadow-md">
+          <MessageCircle className="w-5 h-5 text-white fill-white/20" />
+        </div>
+      );
+    }
+    if (lower.includes('mail') || lower.includes('email')) {
+      return (
+        <div className="w-10 h-10 rounded-xl bg-gradient-to-br from-zinc-100 to-zinc-300 flex items-center justify-center shrink-0 shadow-md">
+          <Mail className="w-5 h-5 text-zinc-900" />
+        </div>
+      );
+    }
+    if (lower.includes('instagram')) {
+      return (
+        <div className="w-10 h-10 rounded-xl bg-gradient-to-tr from-amber-400 via-pink-500 to-purple-600 flex items-center justify-center shrink-0 shadow-md">
+          <span className="text-white font-black text-xs tracking-tighter">IG</span>
+        </div>
+      );
+    }
+    if (lower.includes('linkedin')) {
+      return (
+        <div className="w-10 h-10 rounded-xl bg-[#0a66c2] flex items-center justify-center shrink-0 shadow-md">
+          <span className="text-white font-black text-sm">in</span>
+        </div>
+      );
+    }
+    if (lower.includes('youtube')) {
+      return (
+        <div className="w-10 h-10 rounded-xl bg-[#e50914] flex items-center justify-center shrink-0 shadow-md">
+          <span className="text-white font-black text-xs">YT</span>
+        </div>
+      );
+    }
+    return (
+      <div
+        className={`w-10 h-10 rounded-xl flex items-center justify-center shrink-0 shadow-md ${
+          variant === 'help'
+            ? 'bg-gradient-to-br from-sky-500 to-blue-600'
+            : 'bg-gradient-to-br from-rose-500 to-red-600'
+        }`}
+      >
+        <Globe className="w-5 h-5 text-white" />
+      </div>
+    );
+  };
 
   // Profile Lock (4-Digit PIN) State for Mobile Profile
   const [isProfileLockEnabled, setIsProfileLockEnabled] = useState<boolean>(() => {
@@ -179,6 +278,7 @@ export const MobileProfileModal: React.FC<MobileProfileModalProps> = ({
   const [isPinDisablePromptOpen, setIsPinDisablePromptOpen] = useState<boolean>(false);
   const [disablePinInput, setDisablePinInput] = useState<string>('');
   const [disablePinError, setDisablePinError] = useState<string>('');
+  const [isDisablePinBusy, setIsDisablePinBusy] = useState<boolean>(false);
   const [pinToast, setPinToast] = useState<string | null>(null);
 
   const [adminGroups, setAdminGroups] = useState<any[]>(() => {
@@ -211,12 +311,62 @@ export const MobileProfileModal: React.FC<MobileProfileModalProps> = ({
   useEffect(() => {
     setTempUserName(userName || '');
     setSelectedAvatarUrl(userAvatar);
-    setTempUserHandle(userHandle || '');
-  }, [userName, userAvatar, userHandle]);
+    const cleanExisting = (userHandle || '').replace(/^@+/, '');
+    setTempUserHandle(cleanExisting);
+    setUsernameStatus(
+      cleanExisting && /^[a-zA-Z0-9]{1,15}$/.test(cleanExisting) ? 'available' : 'idle'
+    );
+    setUsernameHint(null);
+    setTempUserPhone(userWhatsapp || '');
+  }, [userName, userAvatar, userHandle, userWhatsapp]);
+
+  useEffect(() => {
+    if (!isEditPopoutOpen) return;
+    const clean = tempUserHandle.trim().replace(/^@+/, '');
+    if (!clean) {
+      setUsernameStatus('idle');
+      setUsernameHint(null);
+      return;
+    }
+    if (clean.length > 15 || !/^[a-zA-Z0-9]{1,15}$/.test(clean)) {
+      setUsernameStatus('invalid');
+      setUsernameHint('Use 1–15 letters or numbers only.');
+      return;
+    }
+    const savedNorm = (userHandle || '').trim().replace(/^@+/, '').toLowerCase();
+    if (savedNorm && clean.toLowerCase() === savedNorm) {
+      setUsernameStatus('available');
+      setUsernameHint(null);
+      return;
+    }
+    setUsernameStatus('checking');
+    setUsernameHint(null);
+    const seq = ++usernameCheckSeqRef.current;
+    const timer = window.setTimeout(() => {
+      void checkUsernameAvailability(clean).then((res) => {
+        if (seq !== usernameCheckSeqRef.current) return;
+        if (!res.valid) {
+          setUsernameStatus('invalid');
+          setUsernameHint(res.reason || 'Use 1–15 letters or numbers only.');
+        } else if (res.available) {
+          setUsernameStatus('available');
+          setUsernameHint(null);
+        } else {
+          setUsernameStatus('taken');
+          setUsernameHint(res.reason || 'This username is already taken.');
+        }
+      });
+    }, 320);
+    return () => window.clearTimeout(timer);
+  }, [tempUserHandle, isEditPopoutOpen, userHandle]);
 
   useEffect(() => {
     onProfileEditOpenChange?.(isEditPopoutOpen);
-    if (!isEditPopoutOpen) {
+    if (isEditPopoutOpen) {
+      try {
+        setIsProfileLockEnabled(localStorage.getItem('dizi_profile_lock_enabled') === 'true');
+      } catch {}
+    } else {
       setEditProfileView('fields');
     }
     return () => {
@@ -224,20 +374,43 @@ export const MobileProfileModal: React.FC<MobileProfileModalProps> = ({
     };
   }, [isEditPopoutOpen, onProfileEditOpenChange]);
 
-  const handleSaveProfileEdit = () => {
-    if (tempUserName.trim()) {
-      onUpdateUserName?.(tempUserName.trim());
-      try {
-        localStorage.setItem('cineflix_user_name', tempUserName.trim());
-      } catch {}
-    }
-    const cleanHandle = tempUserHandle.trim().replace(/^@/, '');
+  const handleSaveProfileEdit = async () => {
+    if (isSavingProfile) return;
+    const cleanName = tempUserName.trim();
+    const cleanHandle = tempUserHandle.trim().replace(/^@+/, '');
+    const cleanPhone = tempUserPhone.trim();
+
     if (cleanHandle) {
-      onUpdateUserHandle?.(cleanHandle);
-      try {
-        localStorage.setItem('cineflix_user_handle', cleanHandle);
-      } catch {}
+      if (cleanHandle.length > 15 || !/^[a-zA-Z0-9]{1,15}$/.test(cleanHandle)) {
+        setUsernameStatus('invalid');
+        setUsernameHint('Use 1–15 letters or numbers only.');
+        return;
+      }
+      if (usernameStatus === 'taken') {
+        setUsernameHint('This username is already taken.');
+        return;
+      }
+      if (auth.currentUser) {
+        setIsSavingProfile(true);
+        try {
+          const saved = await saveCloudUsername(cleanHandle);
+          if (!saved.ok) {
+            setUsernameStatus('taken');
+            setUsernameHint(saved.error || 'This username is already taken.');
+            return;
+          }
+          setUsernameStatus('available');
+          setUsernameHint(null);
+        } finally {
+          setIsSavingProfile(false);
+        }
+      }
     }
+
+    onUpdateUserName?.(cleanName);
+    onUpdateUserHandle?.(cleanHandle);
+    onUpdateUserWhatsapp?.(cleanPhone);
+
     if (selectedAvatarUrl) {
       onSelectAvatar?.(selectedAvatarUrl);
       try {
@@ -245,11 +418,32 @@ export const MobileProfileModal: React.FC<MobileProfileModalProps> = ({
       } catch {}
     }
     try {
-      localStorage.setItem('cineflix_user_email', tempUserEmail.trim());
-      localStorage.setItem('cineflix_user_phone', tempUserPhone.trim());
-      localStorage.setItem('cineflix_user_password', tempUserPassword);
+      localStorage.setItem('cineflix_user_name', cleanName);
+      localStorage.setItem('cineflix_user_handle', cleanHandle);
+      localStorage.setItem('cineflix_user_whatsapp', cleanPhone);
+      localStorage.removeItem('cineflix_user_phone');
+      localStorage.removeItem('cineflix_user_password');
     } catch {}
     setIsEditPopoutOpen(false);
+  };
+
+  const handleConfirmMobileDeleteAccount = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!onDeleteAccount || isDeletingAccount) return;
+    setDeleteAccountError(null);
+    setIsDeletingAccount(true);
+    try {
+      const res = await onDeleteAccount(deletePasswordInput || undefined);
+      if (!res.ok) {
+        setDeleteAccountError(res.error || 'Could not delete account.');
+        return;
+      }
+      setIsDeleteAccountOpen(false);
+      setIsEditPopoutOpen(false);
+      onClose();
+    } finally {
+      setIsDeletingAccount(false);
+    }
   };
 
   const [dragY, setDragY] = useState(0);
@@ -265,7 +459,6 @@ export const MobileProfileModal: React.FC<MobileProfileModalProps> = ({
     if (isOpen) {
       setIsRendered(true);
       setSlidePhase('entering');
-      document.body.style.overflow = 'hidden';
       setIsNotificationsViewOpen(false);
       setIsAboutViewOpen(false);
       setSeeAllView('none');
@@ -281,11 +474,9 @@ export const MobileProfileModal: React.FC<MobileProfileModalProps> = ({
       return () => {
         cancelAnimationFrame(outerRaf);
         cancelAnimationFrame(innerRaf);
-        document.body.style.overflow = '';
       };
     }
 
-    document.body.style.overflow = '';
     setDragY(0);
     setIsDragging(false);
     touchStartYRef.current = null;
@@ -437,7 +628,7 @@ export const MobileProfileModal: React.FC<MobileProfileModalProps> = ({
 
       {/* SUBVIEW 1: SEE ALL KEEP WATCHING (1 title per row with edit/remove) */}
       {seeAllView === 'continue-watching' ? (
-        <div className="flex-1 overflow-y-auto custom-scrollbar px-4 pt-16 pb-16">
+        <div className="flex-1 overflow-y-auto no-scrollbar px-4 pt-16 pb-16">
           <div className="flex items-center justify-between mb-4 pb-2 border-b border-white/10 px-1">
             <span className="text-xs font-semibold text-zinc-400 uppercase tracking-wider">
               Titles
@@ -518,7 +709,7 @@ export const MobileProfileModal: React.FC<MobileProfileModalProps> = ({
         </div>
       ) : seeAllView === 'my-list' ? (
         /* SUBVIEW 2: SEE ALL MY LIST (1 title per row with edit/remove) */
-        <div className="flex-1 overflow-y-auto custom-scrollbar px-4 pt-16 pb-16">
+        <div className="flex-1 overflow-y-auto no-scrollbar px-4 pt-16 pb-16">
           <div className="flex items-center justify-between mb-4 pb-2 border-b border-white/10 px-1">
             <span className="text-xs font-semibold text-zinc-400 uppercase tracking-wider">
               Saved Titles
@@ -589,7 +780,7 @@ export const MobileProfileModal: React.FC<MobileProfileModalProps> = ({
         </div>
       ) : isAboutViewOpen ? (
         /* SUBVIEW 3: ABOUT */
-        <div className="flex-1 overflow-y-auto custom-scrollbar px-4 pt-16 pb-14 space-y-5">
+        <div className="flex-1 overflow-y-auto no-scrollbar px-4 pt-16 pb-14 space-y-5">
           <div className="p-5 rounded-2xl bg-gradient-to-br from-red-950/40 via-[#181818] to-black border border-red-500/20 text-center space-y-2.5 shadow-xl">
             <h1 className="text-2xl font-black text-white font-display tracking-tight flex items-center justify-center gap-1.5">
               <span>Dizi</span>
@@ -608,7 +799,7 @@ export const MobileProfileModal: React.FC<MobileProfileModalProps> = ({
         </div>
       ) : isNotificationsViewOpen ? (
         /* SUBVIEW 4: NOTIFICATIONS */
-        <div className="flex-1 overflow-y-auto custom-scrollbar px-4 pt-16 pb-14">
+        <div className="flex-1 overflow-y-auto no-scrollbar px-4 pt-16 pb-14">
           <div className="flex items-center justify-between mb-4 pb-2 border-b border-white/10">
             <span className="text-xs font-semibold text-zinc-400 uppercase tracking-wider">
               {unreadNotifCount > 0 ? `${unreadNotifCount} New` : 'All Caught Up'}
@@ -672,7 +863,7 @@ export const MobileProfileModal: React.FC<MobileProfileModalProps> = ({
         </div>
       ) : (
         /* MAIN PROFILE SCREEN */
-        <div className="flex-1 overflow-y-auto custom-scrollbar px-4 pt-3.5 pb-24 space-y-4">
+        <div className="flex-1 overflow-y-auto no-scrollbar px-4 pt-3.5 pb-24 space-y-4">
           {/* Top Title: Positioned directly next to transparent sticky Back button; scrolls naturally away on scroll */}
           <div className="pl-9 h-9 flex items-center">
             <h1 className="text-[22px] font-extrabold text-white tracking-tight leading-none">Profile</h1>
@@ -682,11 +873,11 @@ export const MobileProfileModal: React.FC<MobileProfileModalProps> = ({
           {isLoggedIn ? (
             <div className="relative rounded-2xl bg-[#141416] border border-white/[0.06] p-4 shadow-xl flex items-center justify-between">
               <div className="flex items-center gap-3.5 min-w-0">
-                {/* Profile Avatar on Left */}
+                {/* Profile Avatar on Left (Circular) */}
                 <img
                   src={selectedAvatarUrl || userAvatar}
                   alt={userName || 'Guest'}
-                  className="w-16 h-16 rounded-xl object-cover shadow-lg border-0 shrink-0"
+                  className="w-16 h-16 rounded-full object-cover shadow-lg border-0 shrink-0"
                 />
 
                 {/* Name & handle */}
@@ -764,8 +955,16 @@ export const MobileProfileModal: React.FC<MobileProfileModalProps> = ({
               <div className="flex items-center gap-2.5 overflow-x-auto no-scrollbar py-1 -mx-3 px-3">
                 {continueWatchingShows.map((show) => {
                   const prog = watchHistory ? watchHistory[show.id] : undefined;
-                  const progPercent = prog?.progressPercent && prog.progressPercent > 0 ? prog.progressPercent : 35;
-                  const remainingText = prog?.duration && prog?.currentTime !== undefined && prog.duration > prog.currentTime
+                  const playback = resolveShowPlaybackState(show, prog);
+                  const isNextEp = playback.mode === 'next_episode';
+                  const progPercent = isNextEp
+                    ? 0
+                    : prog?.progressPercent && prog.progressPercent > 0
+                    ? prog.progressPercent
+                    : 35;
+                  const remainingText = isNextEp
+                    ? ''
+                    : prog?.duration && prog?.currentTime !== undefined && prog.duration > prog.currentTime
                     ? formatProgressTime(prog.currentTime, prog.duration)
                     : '24m left';
 
@@ -787,26 +986,41 @@ export const MobileProfileModal: React.FC<MobileProfileModalProps> = ({
                           alt={show.title}
                           className="w-full h-full object-cover"
                         />
-                        {/* Mobile layout: Progress bar at bottom of thumbnail with no bottom padding */}
-                        <div className="absolute inset-x-0 bottom-0 h-[3px] bg-white/20 overflow-hidden z-20 pointer-events-none">
+                        {/* Mobile layout: Progress bar at bottom of thumbnail (0% empty track for Start now) */}
+                        <div className="absolute inset-x-0 bottom-0 h-[3px] bg-white/25 overflow-hidden z-20 pointer-events-none">
                           <div
                             className="h-full bg-white transition-all duration-300"
-                            style={{ width: `${Math.min(100, Math.max(0, progPercent))}%` }}
+                            style={{ width: `${isNextEp ? 0 : Math.min(100, Math.max(0, progPercent))}%` }}
                           />
                         </div>
                       </div>
 
-                      {/* Beneath card: S1 E1  24 min left  ⋮ matching image_74bcd37d.png */}
+                      {/* Beneath card: E1 / S1 E1 + time left (or "Start now" when >=90% watched of previous episode) */}
                       <div className="flex items-center justify-between pt-1.5 px-0.5 select-none">
                         <div className="flex items-center gap-2 min-w-0">
-                          {(show.type === 'series' || (show.seasons && show.seasons.length > 0)) && (
-                            <span className="font-bold text-white text-[13px] tracking-tight shrink-0">
-                              S{prog?.seasonNumber || 1} E{prog?.episodeNumber || 1}
-                            </span>
+                          {isNextEp ? (
+                            <>
+                              <span className="font-bold text-white text-[13px] tracking-tight shrink-0">
+                                {playback.compactTag || 'Next'}
+                              </span>
+                              <span className="text-zinc-300 font-normal text-[13px] truncate">
+                                Start now
+                              </span>
+                            </>
+                          ) : (
+                            <>
+                              {(show.type === 'series' || (show.seasons && show.seasons.length > 0)) && (
+                                <span className="font-bold text-white text-[13px] tracking-tight shrink-0">
+                                  {playback.compactTag}
+                                </span>
+                              )}
+                              {remainingText && (
+                                <span className="text-zinc-400 font-normal text-[13px] truncate">
+                                  {remainingText}
+                                </span>
+                              )}
+                            </>
                           )}
-                          <span className="text-zinc-400 font-normal text-[13px] truncate">
-                            {remainingText}
-                          </span>
                         </div>
                         <button
                           type="button"
@@ -921,41 +1135,62 @@ export const MobileProfileModal: React.FC<MobileProfileModalProps> = ({
               </button>
             )}
 
-            {/* Account Button: hidden when signed out (cannot edit name/email/PIN without signing in) */}
-            {isLoggedIn && (
+            {/* Request Content, Help Center & About Platform Grouped Options */}
+            <div className="rounded-2xl bg-[#141416] border border-white/[0.05] overflow-hidden divide-y divide-white/[0.06]">
+              {/* Request Content Button (opens directly inside Profile tab without closing Profile) */}
               <button
+                type="button"
                 onClick={() => {
-                  setEditProfileView('fields');
-                  setIsEditPopoutOpen(true);
+                  if (onRequestContent) {
+                    onRequestContent();
+                  } else {
+                    setActiveInfoSheet('about');
+                  }
                 }}
-                className="w-full flex items-center justify-between p-4 rounded-2xl bg-[#141416] hover:bg-[#1c1c20] text-white cursor-pointer transition-colors border border-white/[0.04]"
+                className="w-full flex items-center justify-between px-4 py-3.5 hover:bg-white/[0.04] active:bg-white/[0.08] text-white cursor-pointer transition-colors text-left"
               >
-                <div className="flex items-center gap-3.5">
-                  <User className="w-5 h-5 text-zinc-300" />
-                  <span className="text-sm font-semibold text-white">Account</span>
+                <div className="flex items-center gap-3.5 min-w-0 pr-3">
+                  <MessageSquarePlus className="w-5 h-5 text-zinc-300 shrink-0" />
+                  <div className="min-w-0">
+                    <p className="text-sm font-semibold text-white leading-snug">Request Content</p>
+                    <p className="text-xs text-zinc-500 mt-0.5 truncate">Movie, series, or episode request</p>
+                  </div>
                 </div>
-                <ChevronRight className="w-4 h-4 text-zinc-400" />
+                <ChevronRight className="w-4 h-4 text-zinc-400 shrink-0" />
               </button>
-            )}
 
-            {/* Request Content Button */}
-            <button
-              onClick={() => {
-                if (onRequestContent) {
-                  onClose();
-                  onRequestContent();
-                } else {
-                  setIsAboutViewOpen(true);
-                }
-              }}
-              className="w-full flex items-center justify-between p-4 rounded-2xl bg-[#141416] hover:bg-[#1c1c20] text-white cursor-pointer transition-colors border border-white/[0.04]"
-            >
-              <div className="flex items-center gap-3.5">
-                <MessageSquarePlus className="w-5 h-5 text-zinc-300" />
-                <span className="text-sm font-semibold text-white">Request content</span>
-              </div>
-              <ChevronRight className="w-4 h-4 text-zinc-400" />
-            </button>
+              {/* Help Center Button */}
+              <button
+                type="button"
+                onClick={() => setActiveInfoSheet('help')}
+                className="w-full flex items-center justify-between px-4 py-3.5 hover:bg-white/[0.04] active:bg-white/[0.08] text-white cursor-pointer transition-colors text-left"
+              >
+                <div className="flex items-center gap-3.5 min-w-0 pr-3">
+                  <HelpCircle className="w-5 h-5 text-zinc-300 shrink-0" />
+                  <div className="min-w-0">
+                    <p className="text-sm font-semibold text-white leading-snug">Help center</p>
+                    <p className="text-xs text-zinc-500 mt-0.5 truncate">{helpCenterSubtitle}</p>
+                  </div>
+                </div>
+                <ChevronRight className="w-4 h-4 text-zinc-400 shrink-0" />
+              </button>
+
+              {/* About Platform Button */}
+              <button
+                type="button"
+                onClick={() => setActiveInfoSheet('about')}
+                className="w-full flex items-center justify-between px-4 py-3.5 hover:bg-white/[0.04] active:bg-white/[0.08] text-white cursor-pointer transition-colors text-left"
+              >
+                <div className="flex items-center gap-3.5 min-w-0 pr-3">
+                  <Info className="w-5 h-5 text-zinc-300 shrink-0" />
+                  <div className="min-w-0">
+                    <p className="text-sm font-semibold text-white leading-snug">About {platformName}</p>
+                    <p className="text-xs text-zinc-500 mt-0.5 truncate">{aboutSectionSubtitle}</p>
+                  </div>
+                </div>
+                <ChevronRight className="w-4 h-4 text-zinc-400 shrink-0" />
+              </button>
+            </div>
 
             {/* Sign Out button only when signed in (when signed out, Login & Sign Up are shown above) */}
             {isLoggedIn && onToggleAuth && (
@@ -977,190 +1212,203 @@ export const MobileProfileModal: React.FC<MobileProfileModalProps> = ({
         </div>
       )}
 
-      {/* Edit Profile Popout Modal (Only accessible when signed in) */}
-      {isLoggedIn && isEditPopoutOpen && (
+      {/* Mobile Bottom Sheet: Contact Support (Help Center) */}
+      {activeInfoSheet === 'help' && typeof document !== 'undefined' && createPortal(
         <div
-          className="fixed inset-0 z-[120] bg-black/40 flex flex-col justify-end animate-in fade-in duration-200"
-          onClick={() => setIsEditPopoutOpen(false)}
+          onClick={() => setActiveInfoSheet('none')}
+          className="fixed inset-0 z-[140] bg-black/72 flex items-end justify-center animate-in fade-in duration-150 select-none"
         >
           <div
             onClick={(e) => e.stopPropagation()}
-            style={{
-              transform: editSheetDragY > 0 ? `translateY(${editSheetDragY}px)` : undefined,
-              transition: isEditSheetDragging ? 'none' : 'transform 0.25s cubic-bezier(0.16, 1, 0.3, 1)'
-            }}
-            className="w-full bg-[#181818] border-t border-white/10 rounded-t-3xl px-5 pt-2 pb-[max(env(safe-area-inset-bottom),24px)] shadow-2xl animate-in slide-in-from-bottom duration-250 select-none max-h-[85vh] flex flex-col"
+            className="w-full bg-[#151517] border-t border-white/[0.08] rounded-t-[26px] px-4 pt-3 pb-[max(env(safe-area-inset-bottom),28px)] shadow-[0_-18px_50px_rgba(0,0,0,0.85)] animate-in slide-in-from-bottom duration-200"
           >
-            {/* Top swipeable pill handle */}
-            <div
-              className="w-full py-2 flex justify-center cursor-grab active:cursor-grabbing touch-none select-none"
-              onTouchStart={handleEditTouchStart}
-              onTouchMove={handleEditTouchMove}
-              onTouchEnd={handleEditTouchEnd}
-              onTouchCancel={handleEditTouchEnd}
-            >
-              <div className="w-10 h-1 bg-zinc-500 hover:bg-zinc-400 rounded-full shrink-0" />
+            <div className="w-10 h-1 rounded-full bg-white/25 mx-auto mb-5" />
+            <h3 className="text-[19px] font-bold text-white text-center tracking-tight mb-5">
+              Contact support
+            </h3>
+
+            <div className="space-y-1.5 max-h-[60vh] overflow-y-auto no-scrollbar">
+              {helpCenterItems.map((item) => {
+                const href = normalizeSheetHref(item.url);
+                const isExternal = /^https?:/i.test(href);
+                return (
+                  <a
+                    key={item.id}
+                    href={href}
+                    target={isExternal ? '_blank' : undefined}
+                    rel={isExternal ? 'noopener noreferrer' : undefined}
+                    className="flex items-center gap-4 px-3.5 py-3.5 rounded-2xl hover:bg-white/[0.08] active:bg-white/[0.12] transition-colors cursor-pointer"
+                  >
+                    {renderSheetLinkIcon(item, 'help')}
+                    <div className="min-w-0 flex-1">
+                      <p className="text-[15px] font-semibold text-white leading-snug truncate">
+                        {item.title}
+                      </p>
+                      {item.subtitle && (
+                        <p className="text-[13px] text-zinc-400 mt-0.5 truncate">
+                          {item.subtitle}
+                        </p>
+                      )}
+                    </div>
+                  </a>
+                );
+              })}
+            </div>
+          </div>
+        </div>,
+        document.body
+      )}
+
+      {/* Mobile Bottom Sheet: About Platform (Socials & Website) */}
+      {activeInfoSheet === 'about' && typeof document !== 'undefined' && createPortal(
+        <div
+          onClick={() => setActiveInfoSheet('none')}
+          className="fixed inset-0 z-[140] bg-black/72 flex items-end justify-center animate-in fade-in duration-150 select-none"
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="w-full bg-[#151517] border-t border-white/[0.08] rounded-t-[26px] px-4 pt-3 pb-[max(env(safe-area-inset-bottom),28px)] shadow-[0_-18px_50px_rgba(0,0,0,0.85)] animate-in slide-in-from-bottom duration-200"
+          >
+            <div className="w-10 h-1 rounded-full bg-white/25 mx-auto mb-5" />
+            <div className="text-center mb-5 px-2">
+              <h3 className="text-[19px] font-bold text-white tracking-tight">
+                About {platformName}
+              </h3>
+              <p className="text-[13px] text-zinc-400 mt-1">
+                {aboutSheetHeadingSubtitle}
+              </p>
             </div>
 
-            {/* Header: Title + Circular Close X */}
-            <div className="flex items-center justify-between pb-3 shrink-0 border-b border-white/[0.08]">
-              {editProfileView === 'choose-avatar' ? (
-                <div className="flex items-center gap-2">
-                  <button
-                    onClick={() => setEditProfileView('fields')}
-                    className="p-1 -ml-1 text-white hover:text-white/80 flex items-center justify-center transition-transform active:scale-90 cursor-pointer"
-                    aria-label="Back to fields"
+            <div className="space-y-1.5 max-h-[60vh] overflow-y-auto no-scrollbar">
+              {aboutSocialItems.map((item) => {
+                const href = normalizeSheetHref(item.url);
+                const isExternal = /^https?:/i.test(href);
+                return (
+                  <a
+                    key={item.id}
+                    href={href}
+                    target={isExternal ? '_blank' : undefined}
+                    rel={isExternal ? 'noopener noreferrer' : undefined}
+                    className="flex items-center justify-between gap-3.5 px-3.5 py-3.5 rounded-2xl hover:bg-white/[0.09] active:bg-white/[0.13] transition-colors cursor-pointer"
                   >
-                    <ChevronLeft className="w-6 h-6 stroke-[2.2]" />
-                  </button>
-                  <h3 className="text-xl font-bold text-white tracking-tight">Choose Profile Icon</h3>
-                </div>
-              ) : (
-                <h3 className="text-xl font-bold text-white tracking-tight">Edit Profile</h3>
-              )}
-              <button
-                onClick={() => setIsEditPopoutOpen(false)}
-                className="w-8 h-8 rounded-full bg-[#2c2c2c] hover:bg-[#383838] text-zinc-300 hover:text-white flex items-center justify-center transition-colors cursor-pointer"
-                aria-label="Close"
-              >
-                <X className="w-4 h-4" />
-              </button>
-            </div>
-
-            {/* View A: Spacious single-column scrollable Edit Profile form */}
-            {editProfileView === 'fields' ? (
-              <div className="overflow-y-auto custom-scrollbar -mx-2 px-2 py-4 space-y-5">
-                {/* Centered Clickable Avatar with Pencil Overlay */}
-                <div className="flex flex-col items-center gap-2 pt-1">
-                  <div
-                    onClick={() => setEditProfileView('choose-avatar')}
-                    className="relative w-24 h-24 rounded-2xl overflow-hidden bg-zinc-800 shrink-0 shadow-lg cursor-pointer group border border-white/15"
-                    title="Change profile picture"
-                  >
-                    <img
-                      src={selectedAvatarUrl || userAvatar}
-                      alt="Profile Avatar"
-                      referrerPolicy="no-referrer"
-                      className="w-full h-full object-cover group-hover:scale-105 transition-transform"
-                    />
-                    <div className="absolute inset-0 bg-black/40 flex items-center justify-center group-hover:bg-black/60 transition-colors">
-                      <div className="w-8 h-8 rounded-full bg-black/75 border border-white/60 flex items-center justify-center shadow">
-                        <Pencil className="w-4 h-4 text-white stroke-[2.5]" />
-                      </div>
-                    </div>
-                  </div>
-                  <button
-                    type="button"
-                    onClick={() => setEditProfileView('choose-avatar')}
-                    className="text-xs font-semibold text-zinc-300 hover:text-white cursor-pointer"
-                  >
-                    Tap to change icon
-                  </button>
-                </div>
-
-                {/* Stacked Full-Width Profile Name & Handle */}
-                <div className="space-y-3">
-                  <div className="border border-white/15 focus-within:border-white rounded-xl px-3.5 py-2.5 bg-[#202020] transition-colors">
-                    <label className="text-[11px] text-zinc-400 font-medium block leading-tight mb-1">
-                      Profile name
-                    </label>
-                    <input
-                      type="text"
-                      value={tempUserName}
-                      onChange={(e) => setTempUserName(e.target.value)}
-                      className="w-full text-sm font-medium text-white focus:outline-none bg-transparent"
-                      placeholder="Enter profile name"
-                    />
-                  </div>
-
-                  <div className="border border-white/15 focus-within:border-white rounded-xl px-3.5 py-2.5 bg-[#202020] flex items-center gap-2.5 transition-colors">
-                    <span className="text-base font-black text-zinc-400 shrink-0 select-none">@</span>
-                    <div className="flex-1 min-w-0">
-                      <label className="text-[11px] text-zinc-400 font-medium block leading-tight mb-0.5">
-                        Profile handle
-                      </label>
-                      <input
-                        type="text"
-                        value={tempUserHandle.replace(/^@/, '')}
-                        onChange={(e) => setTempUserHandle(e.target.value.replace(/^@/, ''))}
-                        className="w-full text-sm font-medium text-white focus:outline-none bg-transparent"
-                        placeholder="username"
-                      />
-                    </div>
-                  </div>
-                </div>
-
-                {/* Contact & Security Stacked Section */}
-                <div className="space-y-2.5">
-                  <p className="text-xs font-bold text-zinc-400 uppercase tracking-wider px-0.5">
-                    Contact & Security
-                  </p>
-                  <div className="rounded-xl bg-[#202020] border border-white/10 divide-y divide-white/[0.07]">
-                    <div className="px-3.5 py-3 flex items-center gap-3">
-                      <Mail className="w-4 h-4 text-zinc-400 shrink-0" />
-                      <div className="flex-1 min-w-0">
-                        <label className="text-[11px] text-zinc-400 font-medium block leading-tight">Email</label>
-                        <input
-                          type="email"
-                          value={tempUserEmail}
-                          onChange={(e) => setTempUserEmail(e.target.value)}
-                          className="text-sm text-white bg-transparent focus:outline-none w-full mt-0.5"
-                          placeholder="your.email@example.com"
-                        />
-                      </div>
-                    </div>
-
-                    <div className="px-3.5 py-3 flex items-center gap-3">
-                      <Phone className="w-4 h-4 text-zinc-400 shrink-0" />
-                      <div className="flex-1 min-w-0">
-                        <label className="text-[11px] text-zinc-400 font-medium block leading-tight">WhatsApp</label>
-                        <input
-                          type="tel"
-                          value={tempUserPhone}
-                          onChange={(e) => setTempUserPhone(e.target.value)}
-                          className="text-sm text-white bg-transparent focus:outline-none w-full mt-0.5"
-                          placeholder="+1 (555) 000-0000"
-                        />
-                      </div>
-                    </div>
-
-                    <div className="px-3.5 py-3 flex items-center gap-3">
-                      <Lock className="w-4 h-4 text-zinc-400 shrink-0" />
-                      <div className="flex-1 min-w-0">
-                        <label className="text-[11px] text-zinc-400 font-medium block leading-tight">Account Password</label>
-                        <div className="flex items-center gap-2 mt-0.5">
-                          <input
-                            type={showPassword ? 'text' : 'password'}
-                            value={tempUserPassword}
-                            onChange={(e) => setTempUserPassword(e.target.value)}
-                            className="text-sm text-white bg-transparent focus:outline-none w-full min-w-0"
-                            placeholder="New password"
-                          />
-                          <button
-                            type="button"
-                            onClick={() => setShowPassword(!showPassword)}
-                            className="text-zinc-400 hover:text-white transition-colors cursor-pointer shrink-0"
-                            aria-label={showPassword ? 'Hide' : 'Show'}
-                          >
-                            {showPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
-                          </button>
-                        </div>
-                      </div>
-                    </div>
-                  </div>
-                </div>
-
-                {/* Profile Lock 4-Digit PIN Card */}
-                <div className="rounded-xl bg-[#202020] border border-white/10 p-3.5 space-y-3">
-                  <div className="flex items-center justify-between gap-3">
-                    <div className="flex items-center gap-3 min-w-0">
-                      <div className="w-9 h-9 rounded-full bg-white/10 flex items-center justify-center shrink-0">
-                        <Shield className="w-4 h-4 text-red-500" />
-                      </div>
+                    <div className="flex items-center gap-4 min-w-0">
+                      {renderSheetLinkIcon(item, 'about')}
                       <div className="min-w-0">
-                        <p className="text-sm font-semibold text-white">Profile Lock</p>
+                        <p className="text-[15px] font-semibold text-white leading-snug truncate">
+                          {item.title}
+                        </p>
+                        {item.subtitle && (
+                          <p className="text-[13px] text-zinc-400 mt-0.5 truncate">
+                            {item.subtitle}
+                          </p>
+                        )}
+                      </div>
+                    </div>
+                    <ChevronRight className="w-4.5 h-4.5 text-zinc-500 shrink-0" />
+                  </a>
+                );
+              })}
+            </div>
+          </div>
+        </div>,
+        document.body
+      )}
+
+      {/* Full-Screen Mobile Edit Profile & Avatar Selector Pages (Portaled to body so in mobile landscape they cover the left-14 sidebar too) */}
+      {isLoggedIn && isEditPopoutOpen && typeof document !== 'undefined' && createPortal(
+        editProfileView === 'fields' ? (
+          <div
+            onScroll={(e) => setIsEditPageScrolled(e.currentTarget.scrollTop > 12)}
+            style={PROFILE_EDIT_BG_STYLE}
+            className="fixed inset-0 z-[180] text-white overflow-y-auto no-scrollbar flex flex-col font-sans select-none animate-in fade-in duration-150"
+          >
+            {/* Sticky Top Bar: Platform-style ChevronLeft Back Button + Title on left, Save Button on right (no divider line on scroll) */}
+            <header
+              className={`sticky top-0 z-40 w-full pt-[calc(env(safe-area-inset-top)+10px)] pb-3 px-4 flex items-center justify-between gap-3 shrink-0 transition-colors duration-200 ${
+                isEditPageScrolled ? 'bg-[#0c0406]/92' : 'bg-transparent'
+              }`}
+            >
+              <div className="flex items-center gap-2 min-w-0">
+                <button
+                  type="button"
+                  onClick={() => setIsEditPopoutOpen(false)}
+                  className="h-10 w-10 -ml-2 bg-transparent text-white hover:text-white/80 flex items-center justify-center cursor-pointer transition-transform active:scale-90 shrink-0"
+                  aria-label="Back"
+                >
+                  <ChevronLeft className="w-7 h-7 stroke-[2.2] drop-shadow-[0_2px_6px_rgba(0,0,0,0.85)]" />
+                </button>
+                <h1 className="text-[21px] font-bold text-white tracking-tight font-display truncate">
+                  Edit Profile
+                </h1>
+              </div>
+
+              <button
+                type="button"
+                disabled={isSavingProfile}
+                onClick={() => void handleSaveProfileEdit()}
+                style={{
+                  backgroundColor: 'rgba(22, 163, 74, 0.68)',
+                  backdropFilter: 'none',
+                  WebkitBackdropFilter: 'none'
+                }}
+                className="w-10 h-10 rounded-full flex items-center justify-center text-white shadow-lg active:scale-95 disabled:opacity-60 transition-transform cursor-pointer shrink-0"
+                aria-label="Save Profile"
+              >
+                {isSavingProfile ? (
+                  <Loader2 className="w-4.5 h-4.5 animate-spin" />
+                ) : (
+                  <Check className="w-5 h-5 stroke-[2.8]" />
+                )}
+              </button>
+            </header>
+
+            {/* Main Content Matching Netflix Mobile Edit Profile Structure */}
+            <div className="flex-1 w-full max-w-[480px] mx-auto px-4 pt-3 pb-[max(env(safe-area-inset-bottom),36px)] space-y-5">
+              {/* Centered Circular Avatar with Centered White Pencil Icon matching Desktop Edit Profile */}
+              <div className="flex flex-col items-center pt-1">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setIsEditPageScrolled(false);
+                    setEditProfileView('choose-avatar');
+                  }}
+                  className="group relative w-28 h-28 rounded-full overflow-hidden bg-black/50 block cursor-pointer active:scale-95 transition-transform focus:outline-none shadow-[0_12px_32px_rgba(0,0,0,0.65)]"
+                  aria-label="Edit avatar"
+                >
+                  <img
+                    src={selectedAvatarUrl || userAvatar}
+                    alt="Profile Avatar"
+                    referrerPolicy="no-referrer"
+                    className="w-full h-full object-cover brightness-[0.82] group-active:brightness-[0.72] transition-all duration-200"
+                  />
+                  <div className="absolute inset-0 flex items-center justify-center bg-black/15">
+                    <Pencil className="w-7 h-7 text-white drop-shadow-[0_2px_8px_rgba(0,0,0,0.9)] stroke-[2.2]" />
+                  </div>
+                </button>
+              </div>
+
+              {/* Centered Profile Name Input Box */}
+              <div className="w-full max-w-[300px] mx-auto">
+                <input
+                  type="text"
+                  value={tempUserName}
+                  onChange={(e) => setTempUserName(e.target.value)}
+                  placeholder="Profile name"
+                  className="w-full rounded-lg bg-white/[0.11] border border-white/[0.08] focus:border-white/40 px-4 py-3.5 text-base font-medium text-white placeholder-zinc-400 outline-none transition-colors"
+                />
+              </div>
+
+              {/* Stacked Sleek Dark Rounded Option Cards */}
+              <div className="space-y-3 pt-1">
+                {/* 1. Profile Lock (4-Digit PIN) */}
+                <div className="rounded-xl bg-white/[0.07] border border-white/[0.06] px-4 py-3.5 space-y-3">
+                  <div className="flex items-center justify-between gap-3">
+                    <div className="flex items-center gap-3.5 min-w-0">
+                      <Lock className="w-5 h-5 text-zinc-200 shrink-0" />
+                      <div className="min-w-0">
+                        <p className="text-[15px] font-bold text-white leading-snug">Profile lock</p>
                         <p className="text-xs text-zinc-400 mt-0.5">
-                          {isProfileLockEnabled ? '4-digit PIN is active' : 'Require a 4-digit PIN on startup'}
+                          {isProfileLockEnabled ? 'On · 4-digit PIN active' : 'Off'}
                         </p>
                       </div>
                     </div>
@@ -1176,8 +1424,8 @@ export const MobileProfileModal: React.FC<MobileProfileModalProps> = ({
                           setIsPinSetupModalOpen(true);
                         }
                       }}
-                      className={`relative inline-flex h-6 w-11 shrink-0 cursor-pointer rounded-full border-2 border-transparent transition-colors duration-200 ease-in-out focus:outline-none ${
-                        isProfileLockEnabled ? 'bg-red-600' : 'bg-zinc-700'
+                      className={`relative inline-flex h-6.5 w-11.5 shrink-0 cursor-pointer rounded-full border-2 border-transparent transition-colors duration-200 ease-in-out focus:outline-none ${
+                        isProfileLockEnabled ? 'bg-[#2563eb]' : 'bg-zinc-600'
                       }`}
                       role="switch"
                       aria-checked={isProfileLockEnabled}
@@ -1185,7 +1433,7 @@ export const MobileProfileModal: React.FC<MobileProfileModalProps> = ({
                     >
                       <span
                         aria-hidden="true"
-                        className={`pointer-events-none inline-block h-5 w-5 transform rounded-full bg-white shadow-lg ring-0 transition duration-200 ease-in-out ${
+                        className={`pointer-events-none inline-block h-5.5 w-5.5 transform rounded-full bg-white shadow-lg ring-0 transition duration-200 ease-in-out ${
                           isProfileLockEnabled ? 'translate-x-5' : 'translate-x-0'
                         }`}
                       />
@@ -1193,15 +1441,11 @@ export const MobileProfileModal: React.FC<MobileProfileModalProps> = ({
                   </div>
 
                   {isProfileLockEnabled && (
-                    <div className="pt-2.5 border-t border-white/10 flex items-center justify-between">
-                      <span className="text-xs text-emerald-400 font-semibold flex items-center gap-1.5">
-                        <Check className="w-3.5 h-3.5 stroke-[3]" />
-                        <span>PIN Protection Enabled</span>
-                      </span>
+                    <div className="pt-2.5 border-t border-white/[0.08] flex items-center justify-end">
                       <button
                         type="button"
                         onClick={() => setIsPinSetupModalOpen(true)}
-                        className="text-xs text-zinc-300 hover:text-white font-semibold underline underline-offset-2 cursor-pointer"
+                        className="text-xs text-zinc-200 hover:text-white font-semibold underline underline-offset-2 cursor-pointer"
                       >
                         Change PIN
                       </button>
@@ -1209,19 +1453,17 @@ export const MobileProfileModal: React.FC<MobileProfileModalProps> = ({
                   )}
                 </div>
 
-                {/* Mobile Native Fingerprint Unlock Option */}
-                <div className="rounded-xl bg-[#202020] border border-white/10 p-3.5 space-y-2.5">
+                {/* 2. Fingerprint Unlock */}
+                <div className="rounded-xl bg-white/[0.07] border border-white/[0.06] px-4 py-3.5 space-y-2">
                   <div className="flex items-center justify-between gap-3">
-                    <div className="flex items-center gap-3 min-w-0">
-                      <div className="w-9 h-9 rounded-full bg-white/10 flex items-center justify-center shrink-0">
-                        <Fingerprint className="w-4.5 h-4.5 text-[#ff2e55]" />
-                      </div>
+                    <div className="flex items-center gap-3.5 min-w-0">
+                      <Fingerprint className="w-5 h-5 text-zinc-200 shrink-0" />
                       <div className="min-w-0">
-                        <p className="text-sm font-semibold text-white">Fingerprint Unlock</p>
+                        <p className="text-[15px] font-bold text-white leading-snug">Fingerprint unlock</p>
                         <p className="text-xs text-zinc-400 mt-0.5">
                           {isFingerprintEnabled
-                            ? 'Tap fingerprint on PIN screen to unlock'
-                            : 'Unlock using native mobile fingerprint'}
+                            ? 'On · Unlock with fingerprint sensor'
+                            : 'Unlock profile with mobile fingerprint'}
                         </p>
                       </div>
                     </div>
@@ -1251,8 +1493,8 @@ export const MobileProfileModal: React.FC<MobileProfileModalProps> = ({
                           }
                         }
                       }}
-                      className={`relative inline-flex h-6 w-11 shrink-0 cursor-pointer rounded-full border-2 border-transparent transition-colors duration-200 ease-in-out focus:outline-none disabled:opacity-60 ${
-                        isFingerprintEnabled ? 'bg-red-600' : 'bg-zinc-700'
+                      className={`relative inline-flex h-6.5 w-11.5 shrink-0 cursor-pointer rounded-full border-2 border-transparent transition-colors duration-200 ease-in-out focus:outline-none disabled:opacity-60 ${
+                        isFingerprintEnabled ? 'bg-[#2563eb]' : 'bg-zinc-600'
                       }`}
                       role="switch"
                       aria-checked={isFingerprintEnabled}
@@ -1260,7 +1502,7 @@ export const MobileProfileModal: React.FC<MobileProfileModalProps> = ({
                     >
                       <span
                         aria-hidden="true"
-                        className={`pointer-events-none inline-block h-5 w-5 transform rounded-full bg-white shadow-lg ring-0 transition duration-200 ease-in-out ${
+                        className={`pointer-events-none inline-block h-5.5 w-5.5 transform rounded-full bg-white shadow-lg ring-0 transition duration-200 ease-in-out ${
                           isFingerprintEnabled ? 'translate-x-5' : 'translate-x-0'
                         }`}
                       />
@@ -1269,38 +1511,150 @@ export const MobileProfileModal: React.FC<MobileProfileModalProps> = ({
 
                   {isFingerprintEnabled && !isProfileLockEnabled && (
                     <p className="text-[11px] text-amber-400/90 pt-1">
-                      Enable Profile Lock (4-Digit PIN) above to prompt on startup.
+                      Enable Profile lock above to prompt on startup.
                     </p>
                   )}
                 </div>
 
-                {/* Bottom Action Buttons */}
-                <div className="pt-1 space-y-2.5 pb-2">
+                {/* 3. Unique Username Card */}
+                <div className="rounded-xl bg-white/[0.07] border border-white/[0.06] px-4 py-3.5 space-y-1.5">
+                  <div className="flex items-center gap-3.5">
+                    <span className="w-5 text-center text-lg font-bold text-zinc-300 shrink-0 select-none">@</span>
+                    <div className="flex-1 min-w-0">
+                      <label className="text-[15px] font-bold text-white block leading-snug">
+                        Username
+                      </label>
+                      <input
+                        type="text"
+                        maxLength={15}
+                        value={tempUserHandle.replace(/^@+/, '')}
+                        onChange={(e) => setTempUserHandle(e.target.value.replace(/^@+/, '').slice(0, 15))}
+                        autoCapitalize="none"
+                        autoCorrect="off"
+                        spellCheck={false}
+                        className="w-full text-xs text-zinc-200 placeholder-zinc-500 bg-transparent focus:outline-none focus:text-white mt-0.5"
+                        placeholder="username (max 15)"
+                      />
+                    </div>
+                    <div className="shrink-0 flex items-center justify-center">
+                      {usernameStatus === 'checking' && (
+                        <Loader2 className="w-4 h-4 text-zinc-400 animate-spin" />
+                      )}
+                      {usernameStatus === 'available' && (
+                        <span className="w-5 h-5 rounded-full bg-emerald-500/20 flex items-center justify-center">
+                          <Check className="w-3.5 h-3.5 text-emerald-400 stroke-[3]" />
+                        </span>
+                      )}
+                      {(usernameStatus === 'taken' || usernameStatus === 'invalid') && (
+                        <span className="w-5 h-5 rounded-full bg-rose-500/20 flex items-center justify-center">
+                          <X className="w-3.5 h-3.5 text-rose-400 stroke-[3]" />
+                        </span>
+                      )}
+                    </div>
+                  </div>
+                  {usernameHint && (
+                    <p className="text-[11px] text-rose-400 font-medium pl-8">{usernameHint}</p>
+                  )}
+                </div>
+
+                {/* 4. Read-Only Email Card */}
+                <div className="rounded-xl bg-white/[0.05] border border-white/[0.05] px-4 py-3.5 flex items-center gap-3.5">
+                  <Mail className="w-5 h-5 text-zinc-400 shrink-0" />
+                  <div className="flex-1 min-w-0">
+                    <p className="text-[15px] font-bold text-white leading-snug">
+                      Email
+                    </p>
+                    <p className="text-xs text-zinc-400 mt-0.5 truncate select-text">
+                      {userEmail || 'Not linked'}
+                    </p>
+                  </div>
+                </div>
+
+                {/* 5. Phone / WhatsApp Card */}
+                <div className="rounded-xl bg-white/[0.07] border border-white/[0.06] px-4 py-3.5 flex items-center gap-3.5">
+                  <Phone className="w-5 h-5 text-zinc-200 shrink-0" />
+                  <div className="flex-1 min-w-0">
+                    <label className="text-[15px] font-bold text-white block leading-snug">
+                      Phone number
+                    </label>
+                    <input
+                      type="tel"
+                      value={tempUserPhone}
+                      onChange={(e) => setTempUserPhone(e.target.value)}
+                      className="w-full text-xs text-zinc-300 placeholder-zinc-500 bg-transparent focus:outline-none focus:text-white mt-0.5"
+                      placeholder="+1 (555) 000-0000"
+                    />
+                  </div>
+                </div>
+
+                {/* 7. Delete My Account Card */}
+                <div className="rounded-xl bg-red-950/25 border border-red-500/25 px-4 py-3.5 flex items-center justify-between gap-3">
+                  <div className="flex items-center gap-3.5 min-w-0">
+                    <Trash2 className="w-5 h-5 text-red-400 shrink-0" />
+                    <div className="min-w-0">
+                      <p className="text-[15px] font-bold text-white leading-snug">
+                        Delete my account
+                      </p>
+                      <p className="text-xs text-zinc-400 mt-0.5">
+                        Permanently delete your online account
+                      </p>
+                    </div>
+                  </div>
                   <button
                     type="button"
-                    onClick={handleSaveProfileEdit}
-                    className="w-full py-3 px-6 rounded-full bg-white hover:bg-zinc-200 text-black font-bold text-sm shadow transition-colors cursor-pointer text-center active:scale-98"
+                    disabled={!auth.currentUser || !onDeleteAccount}
+                    onClick={() => {
+                      setDeletePasswordInput('');
+                      setDeleteAccountError(null);
+                      setIsDeleteAccountOpen(true);
+                    }}
+                    className="shrink-0 px-3 py-1.5 rounded-lg bg-red-600/90 hover:bg-red-500 disabled:opacity-40 text-xs font-bold text-white transition-colors cursor-pointer"
                   >
-                    Save Changes
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setIsEditPopoutOpen(false)}
-                    className="w-full py-2.5 px-6 rounded-full border border-white/20 hover:border-white text-zinc-300 hover:text-white font-bold text-sm transition-colors cursor-pointer text-center"
-                  >
-                    Cancel
+                    Delete
                   </button>
                 </div>
               </div>
-            ) : (
-              /* View B: Profile Pictures Feeds (Only shown after clicking on profile picture pencil) */
-              <div className="overflow-y-auto custom-scrollbar -mx-2 px-2 py-4 space-y-4">
-                <p className="text-xs text-zinc-400">
-                  Select an avatar to represent your profile
-                </p>
+            </div>
+          </div>
+        ) : (
+          /* FULL-SCREEN MOBILE AVATAR SELECTOR (Choose Icon)
+             - Portaled to body so in mobile landscape it covers the left-14 sidebar too
+             - Sticky top bar with platform-style ChevronLeft back button
+             - Crisp white outer border ring around already-selected circular avatar, borderless unselected */
+          <div
+            onScroll={(e) => setIsEditPageScrolled(e.currentTarget.scrollTop > 12)}
+            style={AVATAR_SELECTOR_BG_STYLE}
+            className="fixed inset-0 z-[185] text-white overflow-y-auto no-scrollbar flex flex-col font-sans select-none animate-in fade-in duration-150"
+          >
+            {/* Sticky Top Bar: Platform-style ChevronLeft Back Button + "Choose Icon" */}
+            <header
+              className={`sticky top-0 z-40 w-full pt-[calc(env(safe-area-inset-top)+10px)] pb-3 px-4 flex items-center gap-2 shrink-0 transition-colors duration-200 ${
+                isEditPageScrolled ? 'bg-[#090305]/92 border-b border-white/[0.06]' : 'bg-transparent'
+              }`}
+            >
+              <button
+                type="button"
+                onClick={() => {
+                  setIsEditPageScrolled(false);
+                  setEditProfileView('fields');
+                }}
+                className="h-10 w-10 -ml-2 bg-transparent text-white hover:text-white/80 flex items-center justify-center cursor-pointer transition-transform active:scale-90 shrink-0"
+                aria-label="Back to Edit Profile"
+              >
+                <ChevronLeft className="w-7 h-7 stroke-[2.2] drop-shadow-[0_2px_6px_rgba(0,0,0,0.85)]" />
+              </button>
+              <h1 className="text-[21px] font-bold text-white tracking-tight font-display truncate">
+                Choose Icon
+              </h1>
+            </header>
 
-                {adminGroups.map((group: any, gIdx: number) => {
+            {/* Avatar Collection Rows with Identical Vertical Rhythm */}
+            <div className="flex-1 pt-2 pb-[max(env(safe-area-inset-bottom),36px)] space-y-7">
+              {adminGroups
+                .filter((g: any) => g && g.enabled !== false && !g.isHidden)
+                .map((group: any, gIdx: number) => {
                   const title = group.showTitle || group.title || group.seriesTitle || 'Profile Icons';
+                  const logoUrl = resolveMobileGroupLogoUrl(group);
                   const avatars: { url: string; name: string }[] = Array.isArray(group.images)
                     ? group.images.map((img: string, i: number) => ({ url: img, name: `${title} #${i + 1}` }))
                     : Array.isArray(group.characters)
@@ -1310,84 +1664,93 @@ export const MobileProfileModal: React.FC<MobileProfileModalProps> = ({
                   if (avatars.length === 0) return null;
 
                   return (
-                    <div key={group.id || gIdx} className="space-y-2">
-                      <div className="flex items-center justify-between">
-                        <p className="text-xs font-semibold text-zinc-300">{title}</p>
-                        <span className="text-[10px] text-zinc-500 font-mono">
-                          {group.sourceType === 'movie' ? 'Movie' : group.sourceType === 'series' ? 'Series' : 'Collection'}
-                        </span>
+                    <section key={group.id || gIdx} className="w-full">
+                      {/* Uniform Fixed-Height Title / Logo Slot */}
+                      <div className="h-11 px-4 mb-2.5 flex items-center justify-start">
+                        {logoUrl ? (
+                          <img
+                            src={logoUrl}
+                            alt={title}
+                            referrerPolicy="no-referrer"
+                            className="max-h-10 max-w-[78vw] w-auto h-auto object-contain object-left"
+                          />
+                        ) : (
+                          <h2 className="text-[19px] font-bold text-white tracking-tight leading-none font-display truncate">
+                            {title}
+                          </h2>
+                        )}
                       </div>
-                      <div className="flex items-center gap-3 overflow-x-auto no-scrollbar scroll-smooth py-1">
+
+                      {/* Horizontal Scrollable Row of Circular Avatars (crisp white outer ring on selected, borderless unselected) */}
+                      <div className="flex items-center gap-3.5 overflow-x-auto no-scrollbar px-4 py-1.5 scroll-smooth">
                         {avatars.map((item, cIdx) => {
-                          const isPicked = selectedAvatarUrl === item.url;
+                          const isPicked = (selectedAvatarUrl || userAvatar) === item.url;
                           return (
-                            <div
+                            <button
                               key={cIdx}
+                              type="button"
                               onClick={() => {
                                 setSelectedAvatarUrl(item.url);
+                                onSelectAvatar?.(item.url);
+                                try {
+                                  localStorage.setItem('cineflix_user_avatar', item.url);
+                                } catch {}
+                                setIsEditPageScrolled(false);
                                 setEditProfileView('fields');
                               }}
-                              className={`relative w-20 h-20 sm:w-24 sm:h-24 aspect-square shrink-0 rounded-xl overflow-hidden cursor-pointer transition-all ${
+                              className={`relative w-[98px] h-[98px] aspect-square shrink-0 rounded-full cursor-pointer active:scale-95 transition-transform focus:outline-none ${
                                 isPicked
-                                  ? 'ring-2 ring-white scale-105 shadow-md'
-                                  : 'opacity-85 hover:opacity-100 ring-1 ring-white/10 hover:ring-white/30'
+                                  ? 'p-[3px] border-[2.5px] border-white bg-black'
+                                  : 'p-0 border-0 bg-black/40'
                               }`}
+                              aria-label={`Select ${item.name}`}
+                              aria-pressed={isPicked}
                             >
-                              <img
-                                src={item.url}
-                                alt={item.name}
-                                referrerPolicy="no-referrer"
-                                className="w-full h-full object-cover"
-                              />
-                              {isPicked && (
-                                <div className="absolute top-1 right-1 w-5 h-5 rounded-full bg-white text-black flex items-center justify-center shadow">
-                                  <Check className="w-3.5 h-3.5 stroke-[3]" />
-                                </div>
-                              )}
-                            </div>
+                              <div className="w-full h-full rounded-full overflow-hidden bg-black/40">
+                                <img
+                                  src={item.url}
+                                  alt={item.name}
+                                  referrerPolicy="no-referrer"
+                                  className="w-full h-full object-cover"
+                                />
+                              </div>
+                            </button>
                           );
                         })}
                       </div>
-                    </div>
+                    </section>
                   );
                 })}
-
-                {/* Done button to return to fields */}
-                <div className="pt-2">
-                  <button
-                    type="button"
-                    onClick={() => setEditProfileView('fields')}
-                    className="w-full py-2.5 px-6 rounded-full bg-white hover:bg-zinc-200 text-black font-bold text-sm shadow transition-colors cursor-pointer text-center"
-                  >
-                    Done
-                  </button>
-                </div>
-              </div>
-            )}
+            </div>
           </div>
-        </div>
+        ),
+        document.body
       )}
 
-      {/* PIN Setup / Change Modal */}
-      {isPinSetupModalOpen && (
-        <ProfileLockScreen
-          userAvatar={selectedAvatarUrl || userAvatar}
-          userName={userName || 'Guest Profile'}
-          isSettingUp={true}
-          onUnlockSuccess={() => {}}
-          onPinConfigured={() => {
-            setIsProfileLockEnabled(true);
-            setIsPinSetupModalOpen(false);
-            setPinToast('Profile lock enabled with 4-digit PIN');
-            setTimeout(() => setPinToast(null), 3000);
-          }}
-          onCancelSetup={() => setIsPinSetupModalOpen(false)}
-        />
+      {/* PIN Setup / Change Modal (Portaled above Edit Profile z-[180]) */}
+      {isPinSetupModalOpen && typeof document !== 'undefined' && createPortal(
+        <div className="fixed inset-0 z-[210]">
+          <ProfileLockScreen
+            userAvatar={selectedAvatarUrl || userAvatar}
+            userName={userName || 'Guest Profile'}
+            userEmail={userEmail}
+            isSettingUp={true}
+            onUnlockSuccess={() => {}}
+            onPinConfigured={() => {
+              setIsProfileLockEnabled(true);
+              setIsPinSetupModalOpen(false);
+              setPinToast('Profile lock enabled with 4-digit PIN');
+              setTimeout(() => setPinToast(null), 3000);
+            }}
+            onCancelSetup={() => setIsPinSetupModalOpen(false)}
+          />
+        </div>,
+        document.body
       )}
 
-      {/* Disable PIN Prompt Modal */}
-      {isPinDisablePromptOpen && (
-        <div className="fixed inset-0 z-[150] bg-black/85 backdrop-blur-sm flex items-center justify-center p-4">
+      {/* Disable PIN Prompt Modal (Portaled above Edit Profile z-[180]) */}
+      {isPinDisablePromptOpen && typeof document !== 'undefined' && createPortal(
+        <div className="fixed inset-0 z-[210] bg-black/85 backdrop-blur-sm flex items-center justify-center p-4">
           <div className="w-full max-w-sm bg-[#161618] border border-zinc-700 rounded-2xl p-5 shadow-2xl space-y-4">
             <div className="flex items-center gap-2 text-red-500">
               <Lock className="w-5 h-5 shrink-0" />
@@ -1427,7 +1790,33 @@ export const MobileProfileModal: React.FC<MobileProfileModalProps> = ({
               </button>
               <button
                 type="button"
-                onClick={() => {
+                disabled={isDisablePinBusy}
+                onClick={async () => {
+                  if (disablePinInput.length !== 4) {
+                    setDisablePinError('Please enter your 4-digit PIN.');
+                    return;
+                  }
+                  if (auth.currentUser) {
+                    setIsDisablePinBusy(true);
+                    try {
+                      const res = await disableCloudProfilePin(disablePinInput);
+                      if (!res.ok) {
+                        setDisablePinError(res.error || 'Incorrect PIN. Please try again.');
+                        return;
+                      }
+                      try {
+                        localStorage.setItem('dizi_profile_lock_enabled', 'false');
+                        localStorage.removeItem('dizi_profile_lock_pin');
+                      } catch {}
+                      setIsProfileLockEnabled(false);
+                      setIsPinDisablePromptOpen(false);
+                      setPinToast('Profile lock disabled');
+                      setTimeout(() => setPinToast(null), 3000);
+                    } finally {
+                      setIsDisablePinBusy(false);
+                    }
+                    return;
+                  }
                   const stored = localStorage.getItem('dizi_profile_lock_pin') || '';
                   if (disablePinInput === stored) {
                     try {
@@ -1442,13 +1831,71 @@ export const MobileProfileModal: React.FC<MobileProfileModalProps> = ({
                     setDisablePinError('Incorrect PIN. Please try again.');
                   }
                 }}
-                className="px-4 py-2 rounded-xl bg-red-600 hover:bg-red-500 text-white text-xs font-bold transition-colors cursor-pointer shadow"
+                className="px-4 py-2 rounded-xl bg-red-600 hover:bg-red-500 disabled:opacity-50 text-white text-xs font-bold transition-colors cursor-pointer shadow"
               >
-                Turn Off Lock
+                {isDisablePinBusy ? 'Verifying...' : 'Turn Off Lock'}
               </button>
             </div>
           </div>
-        </div>
+        </div>,
+        document.body
+      )}
+
+      {/* Mobile Delete My Account Confirmation Modal */}
+      {isDeleteAccountOpen && typeof document !== 'undefined' && createPortal(
+        <div className="fixed inset-0 z-[210] bg-black/85 backdrop-blur-sm flex items-center justify-center p-4">
+          <form
+            onSubmit={handleConfirmMobileDeleteAccount}
+            className="w-full max-w-sm bg-[#161618] border border-red-500/35 rounded-2xl p-5 shadow-2xl space-y-4"
+          >
+            <div className="flex items-center gap-2 text-red-400">
+              <Trash2 className="w-5 h-5 shrink-0" />
+              <h4 className="text-sm font-bold text-white">Delete Online Account?</h4>
+            </div>
+            <p className="text-xs text-zinc-300 leading-relaxed">
+              This permanently removes your online account, watch history, watchlist, likes, and profile PIN. You can sign up again later using the same Google ID or email.
+            </p>
+            {hasPasswordProvider() && (
+              <div>
+                <label className="text-xs font-medium text-zinc-400 block mb-1">
+                  Enter Account Password to Confirm
+                </label>
+                <input
+                  type="password"
+                  value={deletePasswordInput}
+                  onChange={(e) => setDeletePasswordInput(e.target.value)}
+                  placeholder="Account password"
+                  autoFocus
+                  className="w-full bg-zinc-900 border border-zinc-700 focus:border-red-400 text-white rounded-xl py-2.5 px-3.5 text-sm outline-none"
+                />
+              </div>
+            )}
+            {deleteAccountError && (
+              <p className="text-xs text-red-400 font-semibold flex items-center gap-1.5 bg-red-500/10 rounded-lg py-2 px-3">
+                <AlertCircle className="w-3.5 h-3.5 shrink-0" />
+                <span>{deleteAccountError}</span>
+              </p>
+            )}
+            <div className="flex items-center justify-end gap-2.5 pt-1">
+              <button
+                type="button"
+                disabled={isDeletingAccount}
+                onClick={() => setIsDeleteAccountOpen(false)}
+                className="px-4 py-2 rounded-xl bg-zinc-800 hover:bg-zinc-700 text-zinc-300 text-xs font-semibold cursor-pointer"
+              >
+                Cancel
+              </button>
+              <button
+                type="submit"
+                disabled={isDeletingAccount}
+                className="px-4 py-2 rounded-xl bg-red-600 hover:bg-red-500 disabled:opacity-50 text-white text-xs font-bold transition-colors cursor-pointer shadow"
+              >
+                {isDeletingAccount ? 'Deleting...' : 'Delete Permanently'}
+              </button>
+            </div>
+          </form>
+        </div>,
+        document.body
       )}
     </div>
   );

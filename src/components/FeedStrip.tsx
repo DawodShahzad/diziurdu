@@ -1,4 +1,4 @@
-import React, { useRef, useState, useEffect, useCallback, useMemo } from 'react';
+import React, { useRef, useState, useEffect, useLayoutEffect, useCallback, useMemo } from 'react';
 import { Show, FeedConfig, DetailsOriginMeta } from '../types';
 import { ShowCard, triggerGlobalScroll, getGlobalMousePos } from './ShowCard';
 import { ChevronLeft, ChevronRight, Volume2, VolumeX, Play, Plus, Check, Loader2 } from 'lucide-react';
@@ -38,6 +38,7 @@ interface FeedStripProps {
   feedIndex?: number;
   isPaused?: boolean;
   desktopPopoutStyle?: 'classic' | 'overlay_red' | 'immersive_fade';
+  desktopFeedScrollMode?: 'free' | 'fixed';
   onOpenTop10Page?: (mode: 'series' | 'movies') => void;
 }
 
@@ -97,6 +98,7 @@ export const FeedStrip: React.FC<FeedStripProps> = ({
   feedIndex = 0,
   isPaused = false,
   desktopPopoutStyle = 'classic',
+  desktopFeedScrollMode = 'free',
   onOpenTop10Page
 }) => {
   const { isMobile: detectedMobile, isLandscape, height: viewportHeight } = useDeviceLayout();
@@ -181,6 +183,7 @@ export const FeedStrip: React.FC<FeedStripProps> = ({
   );
   const [isAnyCardHovered, setIsAnyCardHovered] = useState<boolean>(false);
   const [isBtnHovered, setIsBtnHovered] = useState<boolean>(false);
+  const [isHoveringSpecialDesktopRow, setIsHoveringSpecialDesktopRow] = useState<boolean>(false);
 
   const activeFeedId = useActiveFeedId();
   const isThisStripActive = activeFeedId === feed.id;
@@ -511,11 +514,335 @@ export const FeedStrip: React.FC<FeedStripProps> = ({
     return () => observer.disconnect();
   }, []);
 
+  // Desktop Fixed Infinite Feed Scrolling (applies to normal, stretchable, and desktop special feed rows)
+  const isFixedDesktopMode = Boolean(desktopFeedScrollMode === 'fixed' && !isMobile && !isTablet);
+  const [fixedVisibleCount, setFixedVisibleCount] = useState<number>(() => (feed.isSpecialFeed ? 2 : 4));
+  const [hasFixedScrolledOnce, setHasFixedScrolledOnce] = useState<boolean>(false);
+  const isFixedInfiniteActive = Boolean(isFixedDesktopMode && filteredShows.length > fixedVisibleCount);
+  const shouldMountFixedClones = Boolean(isFixedInfiniteActive && hasFixedScrolledOnce);
+  const fixedCloneCount = shouldMountFixedClones
+    ? Math.min(filteredShows.length, Math.max(fixedVisibleCount + 2, 6))
+    : 0;
+
+  const desktopTrackItems = useMemo(() => {
+    const N = filteredShows.length;
+    if (!shouldMountFixedClones || fixedCloneCount <= 0 || N === 0) {
+      return filteredShows.map((show, idx) => ({
+        show,
+        origIndex: idx,
+        key: `${feed.id}-${show.id}`,
+        isClone: false
+      }));
+    }
+    const tail = filteredShows.slice(N - fixedCloneCount).map((show, i) => {
+      const origIndex = N - fixedCloneCount + i;
+      return {
+        show,
+        origIndex,
+        key: `${feed.id}-tail-${origIndex}-${show.id}`,
+        isClone: true
+      };
+    });
+    const main = filteredShows.map((show, idx) => ({
+      show,
+      origIndex: idx,
+      key: `${feed.id}-${show.id}`,
+      isClone: false
+    }));
+    const head = filteredShows.slice(0, fixedCloneCount).map((show, i) => ({
+      show,
+      origIndex: i,
+      key: `${feed.id}-head-${i}-${show.id}`,
+      isClone: true
+    }));
+    return [...tail, ...main, ...head];
+  }, [filteredShows, shouldMountFixedClones, fixedCloneCount, feed.id]);
+
+  const fixedPosRef = useRef<number>(0);
+  const fixedAnimRef = useRef<number | null>(null);
+  const freeNavAnimRef = useRef<number | null>(null);
+  const isFixedAnimatingRef = useRef<boolean>(false);
+  const fixedMetricsRef = useRef<{ cardStride: number; visibleCount: number }>({
+    cardStride: 320,
+    visibleCount: feed.isSpecialFeed ? 2 : 4
+  });
+  const fixedWheelAccumRef = useRef<number>(0);
+  const fixedWheelLastTimeRef = useRef<number>(0);
+  const fixedWheelCooldownUntilRef = useRef<number>(0);
+  const isFixedInfiniteActiveRef = useRef<boolean>(isFixedInfiniteActive);
+  isFixedInfiniteActiveRef.current = isFixedInfiniteActive;
+  const hasFixedScrolledOnceRef = useRef<boolean>(hasFixedScrolledOnce);
+  hasFixedScrolledOnceRef.current = hasFixedScrolledOnce;
+  const pendingFixedStepRef = useRef<'left' | 'right' | null>(null);
+  const fixedCloneCountRef = useRef<number>(fixedCloneCount);
+  fixedCloneCountRef.current = fixedCloneCount;
+
+  // Smooth C-infinity ease-in-out curve: gentle start (no instant snap), readable glide, velvet soft stop
+  const smoothFeedEase = (t: number) => {
+    const s = 0.5 - 0.5 * Math.cos(Math.PI * t);
+    return 1 - Math.pow(1 - s, 1.35);
+  };
+
+  const measureFixedMetrics = useCallback(
+    (container: HTMLDivElement) => {
+      const children = Array.from(container.children) as HTMLElement[];
+      if (children.length === 0) return fixedMetricsRef.current;
+
+      const sampleCount = Math.min(children.length, 6);
+      const widths: number[] = [];
+      const gaps: number[] = [];
+      for (let i = 0; i < sampleCount; i++) {
+        const r = children[i].getBoundingClientRect();
+        if (r.width > 20) widths.push(r.width);
+        if (i > 0) {
+          const prev = children[i - 1].getBoundingClientRect();
+          const g = r.left - prev.right;
+          if (g >= 0 && g < 80) gaps.push(g);
+        }
+      }
+      if (widths.length === 0) return fixedMetricsRef.current;
+
+      // Minimum width avoids picking an expanded stretchable card when measuring resting stride
+      const cardWidth = Math.min(...widths);
+      const gap = gaps.length > 0 ? Math.min(...gaps) : 16;
+      const cardStride = cardWidth + gap;
+      if (cardStride <= 20) return fixedMetricsRef.current;
+
+      const cs = window.getComputedStyle(container);
+      const padLeft = parseFloat(cs.paddingLeft) || 0;
+      const visibleCount = Math.max(
+        1,
+        Math.floor((container.clientWidth - padLeft + gap + 4) / cardStride)
+      );
+
+      const next = { cardStride, visibleCount };
+      fixedMetricsRef.current = next;
+      return next;
+    },
+    []
+  );
+
   const updateScrollButtons = useCallback(() => {
     if (!scrollContainerRef.current) return;
+    if (isFixedInfiniteActiveRef.current) {
+      // At initial start before user scrolls/swipes: ONLY show right navigation button (zero left arrow, zero left card edge)
+      setCanScrollLeft(hasFixedScrolledOnceRef.current);
+      setCanScrollRight(true);
+      return;
+    }
     const { scrollLeft, scrollWidth, clientWidth } = scrollContainerRef.current;
     setCanScrollLeft(scrollLeft > 10);
     setCanScrollRight(scrollWidth > clientWidth && scrollLeft < scrollWidth - clientWidth - 10);
+  }, []);
+
+  const runFixedGlide = useCallback(
+    (direction: 'left' | 'right') => {
+      const container = scrollContainerRef.current;
+      if (!container || !isFixedInfiniteActiveRef.current) return;
+      if (isFixedAnimatingRef.current) return;
+
+      const N = filteredShows.length;
+      const metrics = measureFixedMetrics(container);
+      const P = Math.max(1, metrics.visibleCount);
+      const cardStride = metrics.cardStride;
+      if (N <= P || cardStride <= 0) return;
+
+      if (settleAnimRef.current) {
+        cancelAnimationFrame(settleAnimRef.current);
+        settleAnimRef.current = null;
+        isSettlingRef.current = false;
+      }
+      if (fixedAnimRef.current) {
+        cancelAnimationFrame(fixedAnimRef.current);
+        fixedAnimRef.current = null;
+      }
+
+      triggerGlobalScroll();
+
+      const cloneCount = fixedCloneCountRef.current;
+      const lastPageStart = N - P;
+      const pos = Math.max(0, Math.min(lastPageStart, fixedPosRef.current));
+
+      let stepCards = P;
+      let targetVirtualIndex = cloneCount + pos;
+      let nextLogicalPos = pos;
+      let needsSnap = false;
+
+      if (direction === 'right') {
+        if (pos >= lastPageStart) {
+          // Wrap smoothly forward into head clones so card 1 returns to exact slot 0
+          stepCards = P;
+          targetVirtualIndex = cloneCount + N;
+          nextLogicalPos = 0;
+          needsSnap = true;
+        } else if (pos + P > lastPageStart) {
+          // Remainder rule (e.g., 38 cards with 4 visible: 32 -> 34 scrolls only 2 cards)
+          stepCards = lastPageStart - pos;
+          targetVirtualIndex = cloneCount + lastPageStart;
+          nextLogicalPos = lastPageStart;
+        } else {
+          stepCards = P;
+          targetVirtualIndex = cloneCount + pos + P;
+          nextLogicalPos = pos + P;
+        }
+      } else {
+        if (pos <= 0) {
+          // Infinite loop backward from start -> last full page of cards
+          stepCards = P;
+          targetVirtualIndex = cloneCount - P;
+          nextLogicalPos = lastPageStart;
+          needsSnap = true;
+        } else if (pos === lastPageStart && lastPageStart % P !== 0) {
+          // Symmetric reverse of the remainder step
+          stepCards = lastPageStart % P;
+          targetVirtualIndex = cloneCount + (lastPageStart - stepCards);
+          nextLogicalPos = lastPageStart - stepCards;
+        } else {
+          stepCards = Math.min(P, pos);
+          targetVirtualIndex = cloneCount + (pos - stepCards);
+          nextLogicalPos = pos - stepCards;
+        }
+      }
+
+      const startLeft = (cloneCount + pos) * cardStride;
+      const targetLeft = targetVirtualIndex * cardStride;
+      const distance = targetLeft - startLeft;
+      if (Math.abs(distance) < 1) return;
+
+      // Ensure exact starting alignment before gliding
+      if (Math.abs(container.scrollLeft - startLeft) > 1.5) {
+        container.scrollLeft = startLeft;
+      }
+
+      isFixedAnimatingRef.current = true;
+      const startTime = performance.now();
+      // Calm, unhurried glide slightly slower so every card is clearly visible while moving
+      const duration = Math.round(740 + stepCards * 75);
+      fixedWheelCooldownUntilRef.current = Date.now() + duration + 180;
+
+      const tick = (now: number) => {
+        const elapsed = now - startTime;
+        const t = Math.min(1, elapsed / duration);
+        const ease = smoothFeedEase(t);
+        container.scrollLeft = startLeft + distance * ease;
+        triggerGlobalScroll();
+
+        if (t < 1) {
+          fixedAnimRef.current = requestAnimationFrame(tick);
+        } else {
+          fixedPosRef.current = nextLogicalPos;
+          if (needsSnap) {
+            container.scrollLeft = (cloneCount + nextLogicalPos) * cardStride;
+          } else {
+            container.scrollLeft = targetLeft;
+          }
+          isFixedAnimatingRef.current = false;
+          fixedAnimRef.current = null;
+          triggerGlobalScroll();
+          updateScrollButtons();
+        }
+      };
+
+      fixedAnimRef.current = requestAnimationFrame(tick);
+    },
+    [filteredShows.length, measureFixedMetrics, updateScrollButtons]
+  );
+
+  const handleFixedStep = useCallback(
+    (direction: 'left' | 'right') => {
+      if (!isFixedInfiniteActiveRef.current || isFixedAnimatingRef.current) return;
+      if (!hasFixedScrolledOnceRef.current) {
+        // Lazily mount tail/head clones right on first scroll/swipe so end-side cards don't load or peek before interacting
+        pendingFixedStepRef.current = direction;
+        hasFixedScrolledOnceRef.current = true;
+        setHasFixedScrolledOnce(true);
+        return;
+      }
+      runFixedGlide(direction);
+    },
+    [runFixedGlide]
+  );
+
+  // Synchronously align fixed infinite track scrollLeft before paint and run pending first step cleanly
+  useLayoutEffect(() => {
+    const el = scrollContainerRef.current;
+    if (!el) return;
+
+    if (!isFixedDesktopMode) {
+      if (fixedAnimRef.current) {
+        cancelAnimationFrame(fixedAnimRef.current);
+        fixedAnimRef.current = null;
+      }
+      isFixedAnimatingRef.current = false;
+      fixedPosRef.current = 0;
+      pendingFixedStepRef.current = null;
+      if (hasFixedScrolledOnceRef.current) {
+        hasFixedScrolledOnceRef.current = false;
+        setHasFixedScrolledOnce(false);
+      }
+      return;
+    }
+
+    const syncFixedLayout = () => {
+      if (isFixedAnimatingRef.current) return;
+      const metrics = measureFixedMetrics(el);
+      if (metrics.visibleCount !== fixedVisibleCount) {
+        setFixedVisibleCount(metrics.visibleCount);
+      }
+      if (filteredShows.length > metrics.visibleCount && hasFixedScrolledOnceRef.current) {
+        const lastPageStart = Math.max(0, filteredShows.length - metrics.visibleCount);
+        const clampedPos = Math.max(0, Math.min(lastPageStart, fixedPosRef.current));
+        fixedPosRef.current = clampedPos;
+        const cloneCount = Math.min(filteredShows.length, Math.max(metrics.visibleCount + 2, 6));
+        fixedCloneCountRef.current = cloneCount;
+        el.scrollLeft = (cloneCount + clampedPos) * metrics.cardStride;
+      } else {
+        fixedPosRef.current = 0;
+        el.scrollLeft = 0;
+      }
+      updateScrollButtons();
+    };
+
+    syncFixedLayout();
+
+    if (pendingFixedStepRef.current && shouldMountFixedClones) {
+      const nextDir = pendingFixedStepRef.current;
+      pendingFixedStepRef.current = null;
+      runFixedGlide(nextDir);
+    }
+
+    const ro = typeof ResizeObserver !== 'undefined' ? new ResizeObserver(syncFixedLayout) : null;
+    ro?.observe(el);
+    window.addEventListener('resize', syncFixedLayout, { passive: true });
+    return () => {
+      ro?.disconnect();
+      window.removeEventListener('resize', syncFixedLayout);
+    };
+  }, [
+    isFixedDesktopMode,
+    isFixedInfiniteActive,
+    shouldMountFixedClones,
+    fixedCloneCount,
+    fixedVisibleCount,
+    filteredShows.length,
+    isRowInViewport,
+    measureFixedMetrics,
+    updateScrollButtons,
+    runFixedGlide
+  ]);
+
+  useEffect(() => {
+    return () => {
+      if (fixedAnimRef.current) {
+        cancelAnimationFrame(fixedAnimRef.current);
+        fixedAnimRef.current = null;
+      }
+      if (freeNavAnimRef.current) {
+        cancelAnimationFrame(freeNavAnimRef.current);
+        freeNavAnimRef.current = null;
+      }
+      isFixedAnimatingRef.current = false;
+    };
   }, []);
 
   useEffect(() => {
@@ -539,6 +866,13 @@ export const FeedStrip: React.FC<FeedStripProps> = ({
       if (el.scrollTop !== 0) {
         el.scrollTop = 0;
       }
+      // NEVER block vertical up/down trackpad scrolling over feed rows
+      const isHorizontalIntent =
+        Math.abs(e.deltaX) > Math.abs(e.deltaY) * 1.15 || (e.shiftKey && Math.abs(e.deltaY) > 0);
+      if (!isHorizontalIntent) {
+        return;
+      }
+
       const firstCard = (el.querySelector('[data-card-thumb="true"]') ||
         el.querySelector('[data-top10-card="true"]') ||
         el.querySelector('[data-show-card="true"]')) as HTMLElement | null;
@@ -549,55 +883,187 @@ export const FeedStrip: React.FC<FeedStripProps> = ({
       // The feed row does NOT scroll horizontally when the cursor pointer is outside the vertical bounds of the cards
       if (y < cardRect.top || y > cardRect.bottom) {
         e.preventDefault();
-        if (Math.abs(e.deltaY) > 0) {
-          window.scrollBy({ top: e.deltaY, left: 0, behavior: 'auto' });
+        return;
+      }
+
+      // Fixed Infinite Desktop Scrolling: deliberate horizontal swipe trigger (never instant/twitchy, blocks browser Back gesture)
+      if (isFixedInfiniteActiveRef.current) {
+        e.preventDefault();
+        const horizDelta =
+          Math.abs(e.deltaX) >= Math.abs(e.deltaY) ? e.deltaX : e.deltaY;
+        const now = Date.now();
+        if (isFixedAnimatingRef.current || now < fixedWheelCooldownUntilRef.current) {
+          fixedWheelAccumRef.current = 0;
+          return;
+        }
+        if (
+          now - fixedWheelLastTimeRef.current > 180 ||
+          (fixedWheelAccumRef.current !== 0 &&
+            Math.sign(fixedWheelAccumRef.current) !== Math.sign(horizDelta))
+        ) {
+          fixedWheelAccumRef.current = 0;
+        }
+        fixedWheelLastTimeRef.current = now;
+        fixedWheelAccumRef.current += horizDelta;
+
+        if (Math.abs(fixedWheelAccumRef.current) >= 58) {
+          const dir: 'left' | 'right' = fixedWheelAccumRef.current > 0 ? 'right' : 'left';
+          fixedWheelAccumRef.current = 0;
+          fixedWheelCooldownUntilRef.current = now + 900;
+          handleFixedStep(dir);
         }
       }
     };
 
-    el.addEventListener('scroll', handleContainerScroll, { passive: false });
+    const handlePopoutFixedStep = (e: Event) => {
+      if (!isFixedInfiniteActiveRef.current) return;
+      const detail = (e as CustomEvent<{ direction?: 'left' | 'right' }>).detail;
+      const dir = detail?.direction;
+      if (!dir) return;
+      const now = Date.now();
+      if (isFixedAnimatingRef.current || now < fixedWheelCooldownUntilRef.current) return;
+      fixedWheelCooldownUntilRef.current = now + 900;
+      handleFixedStep(dir);
+    };
+
+    const cancelFreeNavGlide = () => {
+      if (freeNavAnimRef.current) {
+        cancelAnimationFrame(freeNavAnimRef.current);
+        freeNavAnimRef.current = null;
+      }
+    };
+
+    el.addEventListener('scroll', handleContainerScroll, { passive: true });
     el.addEventListener('wheel', handleContainerWheel, { passive: false });
+    el.addEventListener('wheel', cancelFreeNavGlide, { passive: true });
+    el.addEventListener('touchstart', cancelFreeNavGlide, { passive: true });
+    el.addEventListener('dizi-fixed-feed-step', handlePopoutFixedStep);
     window.addEventListener('resize', updateScrollButtons);
     return () => {
       cancelAnimationFrame(frameId);
       el.removeEventListener('scroll', handleContainerScroll);
       el.removeEventListener('wheel', handleContainerWheel);
+      el.removeEventListener('wheel', cancelFreeNavGlide);
+      el.removeEventListener('touchstart', cancelFreeNavGlide);
+      el.removeEventListener('dizi-fixed-feed-step', handlePopoutFixedStep);
       window.removeEventListener('resize', updateScrollButtons);
     };
-  }, [updateScrollButtons, updateNavPosition, filteredShows.length, isRowInViewport, isMobile, isTablet, feed.isSpecialFeed]);
+  }, [
+    updateScrollButtons,
+    updateNavPosition,
+    handleFixedStep,
+    filteredShows.length,
+    isRowInViewport,
+    isMobile,
+    isTablet,
+    feed.isSpecialFeed,
+    isFixedInfiniteActive
+  ]);
 
-  // Gentle scroll settling: smoothly glides to nearest card boundary without any jerk
+  // Real-time velocity-sensing edge docking (Desktop Free Scroll Mode):
+  // - Fast scrolls: projects forward in the same continuity & glides seamlessly onto the landing edge without stopping first
+  // - Slow scrolls: detects deceleration near an edge and gently brakes onto alignment so cards never drift past and pull back
   const settleTimeoutRef = useRef<number | null>(null);
   const settleAnimRef = useRef<number | null>(null);
   const isSettlingRef = useRef<boolean>(false);
 
   useEffect(() => {
     const container = scrollContainerRef.current;
-    if (!container || feed.isStretchableFeed || isMobile || isTablet) return;
+    if (!container || feed.isStretchableFeed || isMobile || isTablet || isFixedInfiniteActive) return;
 
-    const smoothGlideTo = (target: number) => {
+    let lastScrollLeft = container.scrollLeft;
+    let lastScrollTs = performance.now();
+    let emaVel = 0; // px / ms
+    let peakSpeed = 0; // px / ms
+    let prevSpeed = 0;
+    let lastDir = 0;
+    let decelStreak = 0;
+    let settlingDir = 0;
+    let settlingMinWheelAbs = Infinity;
+    let lastWheelTs = 0;
+
+    const resetKinematics = () => {
+      emaVel = 0;
+      peakSpeed = 0;
+      prevSpeed = 0;
+      decelStreak = 0;
+      lastScrollLeft = container.scrollLeft;
+      lastScrollTs = performance.now();
+    };
+
+    const getCardStride = (): number => {
+      const cardElements = Array.from(
+        container.querySelectorAll('[data-show-card="true"]')
+      ) as HTMLElement[];
+      if (cardElements.length === 0) return 0;
+      if (cardElements.length > 1) {
+        const stride = cardElements[1].offsetLeft - cardElements[0].offsetLeft;
+        if (stride > 20) return stride;
+      }
+      const firstRect = cardElements[0].getBoundingClientRect();
+      return firstRect.width + 16;
+    };
+
+    // Velocity-matched cubic Hermite glide: matches initial velocity v0 and lands at target with 0 velocity & 0 overshoot
+    const launchVelocityMatchedGlide = (target: number, initialVelPxPerMs: number) => {
       if (settleAnimRef.current) cancelAnimationFrame(settleAnimRef.current);
+      if (settleTimeoutRef.current) {
+        window.clearTimeout(settleTimeoutRef.current);
+        settleTimeoutRef.current = null;
+      }
+
       const startPos = container.scrollLeft;
-      const distance = target - startPos;
-      if (Math.abs(distance) <= 3) return;
+      const dist = target - startPos;
+      if (Math.abs(dist) <= 2) {
+        container.scrollLeft = Math.round(target);
+        isSettlingRef.current = false;
+        resetKinematics();
+        updateScrollButtons();
+        return;
+      }
 
       isSettlingRef.current = true;
-      const startTime = performance.now();
-      const duration = Math.min(320, Math.max(160, Math.abs(distance) * 1.5));
+      settlingDir = Math.sign(dist);
+      settlingMinWheelAbs = Infinity;
 
-      const animateGlide = (currentTime: number) => {
-        const elapsed = currentTime - startTime;
-        const progress = Math.min(1, elapsed / duration);
-        // Cubic ease-out: natural, gentle deceleration to stop, zero jerk
-        const ease = 1 - Math.pow(1 - progress, 3);
-        container.scrollLeft = Math.round(startPos + distance * ease);
+      const sameDirVel =
+        Math.sign(initialVelPxPerMs) === Math.sign(dist) ? initialVelPxPerMs : 0;
+      const absV0 = Math.abs(sameDirVel);
+      const duration = Math.min(
+        460,
+        Math.max(150, (1.85 * Math.abs(dist)) / Math.max(0.28, absV0))
+      );
+
+      // Clamp tangent m0 <= 2.35 * |dist| so Hermite curve is strictly monotonic (never overshoots target)
+      const rawM0 = sameDirVel * duration;
+      const maxM0 = Math.abs(dist) * 2.35;
+      const m0 = Math.sign(dist) * Math.min(maxM0, Math.abs(rawM0));
+
+      const startTime = performance.now();
+
+      const animateGlide = (now: number) => {
+        const elapsed = now - startTime;
+        const t = Math.min(1, elapsed / duration);
+        const t2 = t * t;
+        const t3 = t2 * t;
+        // Cubic Hermite basis with m1 = 0 (smooth zero-velocity landing)
+        const h00 = 2 * t3 - 3 * t2 + 1;
+        const h10 = t3 - 2 * t2 + t;
+        const h01 = -2 * t3 + 3 * t2;
+        const nextPos = startPos * h00 + m0 * h10 + target * h01;
+
+        container.scrollLeft = nextPos;
+        lastScrollLeft = container.scrollLeft;
+        lastScrollTs = now;
         triggerGlobalScroll();
 
-        if (progress < 1) {
+        if (t < 1) {
           settleAnimRef.current = requestAnimationFrame(animateGlide);
         } else {
+          container.scrollLeft = Math.round(target);
           isSettlingRef.current = false;
           settleAnimRef.current = null;
+          resetKinematics();
           updateScrollButtons();
         }
       };
@@ -605,72 +1071,207 @@ export const FeedStrip: React.FC<FeedStripProps> = ({
       settleAnimRef.current = requestAnimationFrame(animateGlide);
     };
 
-    const handleSettle = () => {
-      triggerGlobalScroll();
-      if (isSettlingRef.current) return;
-      if (settleTimeoutRef.current) {
-        window.clearTimeout(settleTimeoutRef.current);
+    const computeTargetAndDock = (useVelocity: boolean) => {
+      if (isSettlingRef.current || freeNavAnimRef.current) return;
+      const cardStride = getCardStride();
+      if (cardStride <= 0) return;
+
+      const maxScrollLeft = container.scrollWidth - container.clientWidth;
+      const pos = container.scrollLeft;
+      if (maxScrollLeft <= 0 || pos <= 6 || pos >= maxScrollLeft - 6) return;
+
+      const maxCardIdx = Math.ceil(maxScrollLeft / cardStride);
+      const exactIdx = pos / cardStride;
+      const isFast = peakSpeed >= 0.62;
+      let targetIdx: number;
+
+      if (isFast && lastDir !== 0) {
+        // Fast scroll: project gently forward in same continuity so it lands directly ahead without reversing
+        const projectedShift = useVelocity
+          ? Math.sign(lastDir) * Math.min(cardStride * 1.05, Math.abs(emaVel) * 235)
+          : Math.sign(lastDir) * cardStride * 0.24;
+        const projectedPos = pos + projectedShift;
+        if (lastDir > 0) {
+          targetIdx = Math.max(
+            Math.ceil(exactIdx - 0.1),
+            Math.ceil((projectedPos - cardStride * 0.14) / cardStride)
+          );
+        } else {
+          targetIdx = Math.min(
+            Math.floor(exactIdx + 0.1),
+            Math.floor((projectedPos + cardStride * 0.14) / cardStride)
+          );
+        }
+      } else {
+        // Slow scroll: snap cleanly to the nearest aligned card edge without pulling backwards unnecessarily
+        const frac = exactIdx - Math.floor(exactIdx);
+        if (lastDir > 0 && frac >= 0.62) {
+          targetIdx = Math.ceil(exactIdx);
+        } else if (lastDir < 0 && frac <= 0.38) {
+          targetIdx = Math.floor(exactIdx);
+        } else {
+          targetIdx = Math.round(exactIdx);
+        }
       }
-      settleTimeoutRef.current = window.setTimeout(() => {
-        if (isAnyCardHovered) return;
 
-        const cardElements = Array.from(
-          container.querySelectorAll('[data-show-card="true"]')
-        ) as HTMLElement[];
-        if (cardElements.length === 0) return;
+      targetIdx = Math.max(0, Math.min(maxCardIdx, targetIdx));
+      const targetScrollLeft = Math.min(maxScrollLeft, Math.max(0, targetIdx * cardStride));
 
-        const firstRect = cardElements[0].getBoundingClientRect();
-        let gap = 16;
-        if (cardElements.length > 1) {
-          const secondRect = cardElements[1].getBoundingClientRect();
-          gap = Math.max(8, Math.round(secondRect.left - firstRect.right));
-        }
-        const cardStride = firstRect.width + gap;
-        if (cardStride <= 0) return;
-
-        const maxScrollLeft = container.scrollWidth - container.clientWidth;
-        if (container.scrollLeft <= 8 || container.scrollLeft >= maxScrollLeft - 8) {
-          return;
-        }
-
-        // Spot on exact card boundary so 1 or 2 card trackpad scrolls are preserved and aligned
-        const nearestCard = Math.round(container.scrollLeft / cardStride);
-        const targetScrollLeft = Math.min(maxScrollLeft, Math.max(0, nearestCard * cardStride));
-
-        if (Math.abs(container.scrollLeft - targetScrollLeft) > 4) {
-          smoothGlideTo(targetScrollLeft);
-        }
-      }, 260);
+      if (Math.abs(pos - targetScrollLeft) > 3) {
+        launchVelocityMatchedGlide(targetScrollLeft, useVelocity ? emaVel : 0);
+      } else {
+        resetKinematics();
+      }
     };
 
     const handleContainerScroll = () => {
       triggerGlobalScroll();
-      handleSettle();
+      if (isSettlingRef.current || freeNavAnimRef.current) return;
+
+      const now = performance.now();
+      const pos = container.scrollLeft;
+      const dt = now - lastScrollTs;
+      const dx = pos - lastScrollLeft;
+
+      if (dt >= 4 && dt < 140 && Math.abs(dx) > 0.2) {
+        const vInst = dx / dt;
+        const instSpeed = Math.abs(vInst);
+        const dir = Math.sign(vInst);
+
+        if (lastDir !== 0 && dir !== lastDir) {
+          emaVel = vInst;
+          peakSpeed = instSpeed;
+          decelStreak = 0;
+        } else {
+          emaVel = emaVel * 0.55 + vInst * 0.45;
+          peakSpeed = Math.max(peakSpeed * 0.965, Math.abs(emaVel));
+        }
+
+        lastDir = dir;
+        if (instSpeed < prevSpeed * 0.94) {
+          decelStreak += 1;
+        } else if (instSpeed > prevSpeed * 1.08) {
+          decelStreak = 0;
+        }
+        prevSpeed = instSpeed;
+
+        // Real-time predictive handoff BEFORE native scrolling comes to a dead stop
+        const cardStride = getCardStride();
+        const maxScrollLeft = container.scrollWidth - container.clientWidth;
+        if (cardStride > 0 && pos > 8 && pos < maxScrollLeft - 8) {
+          const absEma = Math.abs(emaVel);
+          // Case A: Fast scroll decelerating -> seamlessly continue forward onto projected card edge
+          if (peakSpeed >= 0.62 && decelStreak >= 2 && absEma <= 0.46 && absEma >= 0.05) {
+            lastScrollLeft = pos;
+            lastScrollTs = now;
+            computeTargetAndDock(true);
+            return;
+          }
+          // Case B: Slow scroll decelerating near an approaching card edge -> gently brake right onto edge
+          if (peakSpeed < 0.62 && decelStreak >= 2 && absEma <= 0.24) {
+            const frac = (pos / cardStride) % 1;
+            const approachingEdge =
+              (dir > 0 && 1 - frac <= 0.34) || (dir < 0 && frac <= 0.34);
+            if (approachingEdge) {
+              lastScrollLeft = pos;
+              lastScrollTs = now;
+              computeTargetAndDock(true);
+              return;
+            }
+          }
+        }
+      } else if (dt >= 140) {
+        emaVel = 0;
+        peakSpeed = 0;
+        prevSpeed = 0;
+        decelStreak = 0;
+      }
+
+      lastScrollLeft = pos;
+      lastScrollTs = now;
+
+      // Short confirmation fallback (75ms) when input ceases abruptly without trailing inertia frames
+      if (settleTimeoutRef.current) {
+        window.clearTimeout(settleTimeoutRef.current);
+      }
+      settleTimeoutRef.current = window.setTimeout(() => {
+        settleTimeoutRef.current = null;
+        computeTargetAndDock(false);
+      }, 75);
     };
 
-    const handleWheelActivity = () => {
-      triggerGlobalScroll();
+    const handleScrollEnd = () => {
+      if (isSettlingRef.current || freeNavAnimRef.current) return;
+      if (settleTimeoutRef.current) {
+        window.clearTimeout(settleTimeoutRef.current);
+        settleTimeoutRef.current = null;
+      }
+      computeTargetAndDock(false);
     };
 
-    container.addEventListener('scroll', handleContainerScroll, { passive: true });
-    container.addEventListener('scrollend', handleSettle, { passive: true });
-
-    // Cancel glide immediately if user starts interacting with trackpad/wheel/touch
     const cancelGlide = () => {
       triggerGlobalScroll();
+      if (settleTimeoutRef.current) {
+        window.clearTimeout(settleTimeoutRef.current);
+        settleTimeoutRef.current = null;
+      }
       if (settleAnimRef.current) {
         cancelAnimationFrame(settleAnimRef.current);
         settleAnimRef.current = null;
         isSettlingRef.current = false;
       }
     };
-    container.addEventListener('wheel', cancelGlide, { passive: true });
+
+    // Smart wheel listener: absorbs decaying trackpad momentum tail during active docking,
+    // while immediately cancelling our glide on any fresh user push or direction reversal.
+    const handleWheelCoop = (e: WheelEvent) => {
+      const horizDelta =
+        Math.abs(e.deltaX) >= Math.abs(e.deltaY)
+          ? e.deltaX
+          : e.shiftKey
+          ? e.deltaY
+          : 0;
+      if (horizDelta === 0) return;
+
+      const now = performance.now();
+      const gap = now - lastWheelTs;
+      lastWheelTs = now;
+      const absDelta = Math.abs(horizDelta);
+      const signDelta = Math.sign(horizDelta);
+
+      if (isSettlingRef.current) {
+        const isSameDir = signDelta === settlingDir;
+        const isDecayingTail =
+          isSameDir &&
+          gap <= 140 &&
+          absDelta <= Math.max(14, settlingMinWheelAbs * 1.85 + 5);
+
+        if (isDecayingTail) {
+          if (absDelta < settlingMinWheelAbs) settlingMinWheelAbs = absDelta;
+          e.preventDefault();
+          return;
+        }
+        // Fresh user push or reversed direction: hand back full control immediately
+        cancelGlide();
+        resetKinematics();
+        return;
+      }
+
+      if (settleTimeoutRef.current) {
+        window.clearTimeout(settleTimeoutRef.current);
+        settleTimeoutRef.current = null;
+      }
+    };
+
+    container.addEventListener('scroll', handleContainerScroll, { passive: true });
+    container.addEventListener('scrollend', handleScrollEnd, { passive: true });
+    container.addEventListener('wheel', handleWheelCoop, { passive: false });
     container.addEventListener('touchstart', cancelGlide, { passive: true });
 
     return () => {
       container.removeEventListener('scroll', handleContainerScroll);
-      container.removeEventListener('scrollend', handleSettle);
-      container.removeEventListener('wheel', cancelGlide);
+      container.removeEventListener('scrollend', handleScrollEnd);
+      container.removeEventListener('wheel', handleWheelCoop);
       container.removeEventListener('touchstart', cancelGlide);
       if (settleTimeoutRef.current) {
         window.clearTimeout(settleTimeoutRef.current);
@@ -679,10 +1280,14 @@ export const FeedStrip: React.FC<FeedStripProps> = ({
         cancelAnimationFrame(settleAnimRef.current);
       }
     };
-  }, [isAnyCardHovered, filteredShows.length, updateScrollButtons, isRowInViewport, isMobile, isTablet, feed.isStretchableFeed]);
+  }, [filteredShows.length, updateScrollButtons, isRowInViewport, isMobile, isTablet, feed.isStretchableFeed, isFixedInfiniteActive]);
 
   const handleScroll = (direction: 'left' | 'right') => {
     if (!scrollContainerRef.current) return;
+    if (isFixedInfiniteActiveRef.current) {
+      handleFixedStep(direction);
+      return;
+    }
     const container = scrollContainerRef.current;
     triggerGlobalScroll();
     
@@ -714,28 +1319,51 @@ export const FeedStrip: React.FC<FeedStripProps> = ({
       : Math.max(0, currentCardIndex - visibleCardsCount);
     const targetScrollLeft = Math.min(maxScrollLeft, Math.max(0, targetCardIndex * cardStride));
 
-    container.scrollTo({
-      left: targetScrollLeft,
-      behavior: 'smooth'
-    });
+    if (freeNavAnimRef.current) {
+      cancelAnimationFrame(freeNavAnimRef.current);
+      freeNavAnimRef.current = null;
+    }
+    if (settleAnimRef.current) {
+      cancelAnimationFrame(settleAnimRef.current);
+      settleAnimRef.current = null;
+      isSettlingRef.current = false;
+    }
 
-    // Zero-delay continuous RAF updates across smooth scroll duration
+    const startLeft = container.scrollLeft;
+    const distance = targetScrollLeft - startLeft;
+    if (Math.abs(distance) < 1) return;
+
     const startTime = performance.now();
-    const animScroll = () => {
+    // Slightly slower, smooth cushioned glide when clicking Free Scroll nav buttons
+    const duration = Math.round(620 + visibleCardsCount * 45);
+
+    const animScroll = (now: number) => {
+      const elapsed = now - startTime;
+      const t = Math.min(1, elapsed / duration);
+      const ease = smoothFeedEase(t);
+      container.scrollLeft = startLeft + distance * ease;
       triggerGlobalScroll();
       updateScrollButtons();
-      if (performance.now() - startTime < 450) {
-        requestAnimationFrame(animScroll);
+      if (t < 1) {
+        freeNavAnimRef.current = requestAnimationFrame(animScroll);
+      } else {
+        container.scrollLeft = targetScrollLeft;
+        freeNavAnimRef.current = null;
+        triggerGlobalScroll();
+        updateScrollButtons();
       }
     };
-    requestAnimationFrame(animScroll);
+    freeNavAnimRef.current = requestAnimationFrame(animScroll);
   };
 
-  // Mobile Special Feed Cyclic Carousel State & Auto-scroll Preview
-  const isMobileSpecialFeedCyclic = Boolean(isMobile && feed.isSpecialFeed && filteredShows.length > 1);
+  // Mobile Special Feed Carousel State & Auto-scroll Preview
+  // In mobile landscape the special feed logo sits on the left, so we show the active card flush on the left
+  // with ZERO peeking left-side card edge (non-cyclic, snap-start). In mobile portrait we keep centered cyclic mode.
+  const isMobileLandscapeSpecial = Boolean(isMobile && isLandscape && feed.isSpecialFeed);
+  const isMobileSpecialFeedCyclic = Boolean(isMobile && !isLandscape && feed.isSpecialFeed && filteredShows.length > 1);
   const showCount = filteredShows.length;
 
-  // We start in the middle set (Set 1, index showCount)
+  // We start in the middle set (Set 1, index showCount) when cyclic, or index 0 in landscape
   const [mobileVirtualIndex, setMobileVirtualIndex] = useState<number>(() =>
     isMobileSpecialFeedCyclic ? showCount : 0
   );
@@ -755,14 +1383,23 @@ export const FeedStrip: React.FC<FeedStripProps> = ({
   const mobileScrollSyncTimerRef = useRef<number | null>(null);
 
   // Active show mapped from virtual index
-  const realActiveIndex = isMobileSpecialFeedCyclic ? mobileVirtualIndex % showCount : mobileVirtualIndex;
+  const realActiveIndex = showCount > 0 ? (isMobileSpecialFeedCyclic ? mobileVirtualIndex % showCount : Math.min(mobileVirtualIndex, showCount - 1)) : 0;
   const activeMobileShow = filteredShows[realActiveIndex] || filteredShows[0];
 
-  // Initial scroll positioning to center Set 1's first card cleanly without smooth conflict
+  // Initial scroll positioning: center Set 1's first card in portrait cyclic mode, or flush left at 0 in landscape
   useEffect(() => {
-    if (!isMobileSpecialFeedCyclic) return;
+    if (!isMobile || !feed.isSpecialFeed) return;
     const container = mobileCarouselRef.current;
     if (!container) return;
+
+    if (!isMobileSpecialFeedCyclic) {
+      setMobileVirtualIndex(0);
+      container.scrollLeft = 0;
+      const timer = setTimeout(() => {
+        if (mobileCarouselRef.current) mobileCarouselRef.current.scrollLeft = 0;
+      }, 50);
+      return () => clearTimeout(timer);
+    }
 
     const initialIdx = showCount;
     setMobileVirtualIndex(initialIdx);
@@ -778,7 +1415,7 @@ export const FeedStrip: React.FC<FeedStripProps> = ({
     centerCard();
     const timer = setTimeout(centerCard, 50);
     return () => clearTimeout(timer);
-  }, [isMobileSpecialFeedCyclic, showCount]);
+  }, [isMobile, feed.isSpecialFeed, isMobileSpecialFeedCyclic, showCount]);
 
   const isMobileSpecialPreviewEligible = Boolean(
     feed.isSpecialFeed &&
@@ -1051,12 +1688,20 @@ export const FeedStrip: React.FC<FeedStripProps> = ({
       const nextIdx = (mobileVirtualIndex + 1) % filteredShows.length;
       setMobileVirtualIndex(nextIdx);
       const targetEl = mobileCardRefs.current[nextIdx];
-      if (targetEl && mobileCarouselRef.current) {
-        targetEl.scrollIntoView({
-          behavior: 'smooth',
-          inline: 'center',
-          block: 'nearest'
-        });
+      const container = mobileCarouselRef.current;
+      if (targetEl && container) {
+        if (isMobileLandscapeSpecial) {
+          container.scrollTo({
+            left: targetEl.offsetLeft,
+            behavior: 'smooth'
+          });
+        } else {
+          targetEl.scrollIntoView({
+            behavior: 'smooth',
+            inline: 'center',
+            block: 'nearest'
+          });
+        }
       }
     }
   };
@@ -1070,18 +1715,31 @@ export const FeedStrip: React.FC<FeedStripProps> = ({
       if (isMobileTouchingRef.current) return;
       const container = mobileCarouselRef.current;
       if (!container) return;
-      const center = container.scrollLeft + container.clientWidth / 2;
       let closestVirtual = 0;
       let minDist = Infinity;
-      mobileCardRefs.current.forEach((el, idx) => {
-        if (!el) return;
-        const elCenter = el.offsetLeft + el.clientWidth / 2;
-        const dist = Math.abs(center - elCenter);
-        if (dist < minDist) {
-          minDist = dist;
-          closestVirtual = idx;
-        }
-      });
+
+      if (isMobileLandscapeSpecial) {
+        // Flush-left card alignment in mobile landscape
+        mobileCardRefs.current.forEach((el, idx) => {
+          if (!el || idx >= filteredShows.length) return;
+          const dist = Math.abs(container.scrollLeft - el.offsetLeft);
+          if (dist < minDist) {
+            minDist = dist;
+            closestVirtual = idx;
+          }
+        });
+      } else {
+        const center = container.scrollLeft + container.clientWidth / 2;
+        mobileCardRefs.current.forEach((el, idx) => {
+          if (!el) return;
+          const elCenter = el.offsetLeft + el.clientWidth / 2;
+          const dist = Math.abs(center - elCenter);
+          if (dist < minDist) {
+            minDist = dist;
+            closestVirtual = idx;
+          }
+        });
+      }
 
       if (isMobileSpecialFeedCyclic && (closestVirtual < showCount || closestVirtual >= 2 * showCount)) {
         const normalizedVirtual = showCount + (closestVirtual % showCount);
@@ -1177,14 +1835,20 @@ export const FeedStrip: React.FC<FeedStripProps> = ({
           <div className="relative z-10 w-full max-w-[1920px] mx-auto pl-6 md:pl-8 xl:pl-12 pr-0 py-7 lg:py-9 flex items-center gap-6 lg:gap-10">
             {/* Left Section: Centered Logo + Tagline/Subtitle + Optional Action Button */}
             <div
-              onClick={() => {
-                if (onExploreSpecialFeed) {
-                  onExploreSpecialFeed(feed, filteredShows);
-                } else if (filteredShows.length > 0) {
-                  onOpenDetails(filteredShows[0]);
-                }
-              }}
-              className="relative z-20 w-[32%] lg:w-[30%] shrink-0 px-4 lg:px-6 flex flex-col items-center justify-center text-center gap-3 cursor-pointer select-none"
+              onClick={
+                feed.specialShowActionButton
+                  ? () => {
+                      if (onExploreSpecialFeed) {
+                        onExploreSpecialFeed(feed, filteredShows);
+                      } else if (filteredShows.length > 0) {
+                        onOpenDetails(filteredShows[0]);
+                      }
+                    }
+                  : undefined
+              }
+              className={`relative z-20 w-[32%] lg:w-[30%] shrink-0 px-4 lg:px-6 flex flex-col items-center justify-center text-center gap-3 select-none ${
+                feed.specialShowActionButton ? 'cursor-pointer' : 'cursor-default'
+              }`}
             >
               {feed.specialLogoUrl ? (
                 <img
@@ -1223,12 +1887,38 @@ export const FeedStrip: React.FC<FeedStripProps> = ({
               )}
             </div>
 
-            {/* Right Section: Horizontal 2:3 Poster Cards Carousel with Classic Hover Navigation Arrows */}
+            {/* Right Section: Horizontal 2:3 Poster Cards Carousel with Hover Navigation Arrows strictly over the card row */}
             <div
               onMouseEnter={() => {
                 setGlobalActiveFeedId(feed.id);
                 updateNavPosition();
                 updateScrollButtons();
+              }}
+              onMouseMove={(e) => {
+                const sc = scrollContainerRef.current;
+                if (!sc) {
+                  setIsHoveringSpecialDesktopRow(false);
+                  return;
+                }
+                const cards = sc.querySelectorAll<HTMLElement>('[data-card-thumb="true"]');
+                if (cards.length === 0) {
+                  setIsHoveringSpecialDesktopRow(false);
+                  return;
+                }
+                const firstRect = cards[0].getBoundingClientRect();
+                const lastRect = cards[cards.length - 1].getBoundingClientRect();
+                const scRect = sc.getBoundingClientRect();
+                const rowLeft = Math.max(scRect.left, firstRect.left);
+                const rowRight = Math.min(scRect.right, lastRect.right);
+                const inCardRow =
+                  e.clientY >= firstRect.top &&
+                  e.clientY <= firstRect.bottom &&
+                  e.clientX >= rowLeft &&
+                  e.clientX <= rowRight;
+                setIsHoveringSpecialDesktopRow(inCardRow);
+              }}
+              onMouseLeave={() => {
+                setIsHoveringSpecialDesktopRow(false);
               }}
               className="relative flex-1 min-w-0 group/specialdesktop"
             >
@@ -1245,7 +1935,9 @@ export const FeedStrip: React.FC<FeedStripProps> = ({
                     height: navButtonHeight !== null ? `${navButtonHeight}px` : 'calc(100% - 16px)',
                     background: 'linear-gradient(to right, rgba(0, 0, 0, 0.72) 0%, rgba(0, 0, 0, 0.42) 45%, rgba(0, 0, 0, 0.14) 76%, rgba(0, 0, 0, 0) 100%)'
                   }}
-                  className="group/nav absolute left-0 z-40 w-12 sm:w-14 md:w-16 rounded-none text-white flex items-center justify-start pl-1.5 sm:pl-2 cursor-pointer border-0 select-none opacity-0 group-hover/strip:opacity-100 transition-opacity duration-200"
+                  className={`group/nav absolute left-0 z-40 w-12 sm:w-14 md:w-16 rounded-none text-white flex items-center justify-start pl-1.5 sm:pl-2 cursor-pointer border-0 select-none transition-opacity duration-200 ${
+                    isHoveringSpecialDesktopRow ? 'opacity-100 pointer-events-auto' : 'opacity-0 pointer-events-none'
+                  }`}
                 >
                   <ChevronLeft className="w-8 h-8 stroke-[2.5] drop-shadow-[0_2px_6px_rgba(0,0,0,0.7)] group-active/nav:scale-75 transition-transform duration-100" />
                 </button>
@@ -1264,7 +1956,9 @@ export const FeedStrip: React.FC<FeedStripProps> = ({
                     height: navButtonHeight !== null ? `${navButtonHeight}px` : 'calc(100% - 16px)',
                     background: 'linear-gradient(to left, rgba(0, 0, 0, 0.72) 0%, rgba(0, 0, 0, 0.42) 45%, rgba(0, 0, 0, 0.14) 76%, rgba(0, 0, 0, 0) 100%)'
                   }}
-                  className="group/nav absolute right-0 z-40 w-12 sm:w-14 md:w-16 rounded-none text-white flex items-center justify-end pr-1.5 sm:pr-2 cursor-pointer border-0 select-none opacity-0 group-hover/strip:opacity-100 transition-opacity duration-200"
+                  className={`group/nav absolute right-0 z-40 w-12 sm:w-14 md:w-16 rounded-none text-white flex items-center justify-end pr-1.5 sm:pr-2 cursor-pointer border-0 select-none transition-opacity duration-200 ${
+                    isHoveringSpecialDesktopRow ? 'opacity-100 pointer-events-auto' : 'opacity-0 pointer-events-none'
+                  }`}
                 >
                   <ChevronRight className="w-8 h-8 stroke-[2.5] drop-shadow-[0_2px_6px_rgba(0,0,0,0.7)] group-active/nav:scale-75 transition-transform duration-100" />
                 </button>
@@ -1272,9 +1966,10 @@ export const FeedStrip: React.FC<FeedStripProps> = ({
 
               <div
                 ref={scrollContainerRef}
-                className="flex items-center gap-3.5 lg:gap-4 overflow-x-auto no-scrollbar py-2 pr-6 md:pr-10 scroll-smooth"
+                data-fixed-scroll-mode={isFixedInfiniteActive ? 'fixed' : 'free'}
+                className="flex items-center gap-3.5 lg:gap-4 overflow-x-auto overscroll-x-contain no-scrollbar py-2 pr-6 md:pr-10"
               >
-                {filteredShows.map((show, sIdx) => {
+                {desktopTrackItems.map(({ show, origIndex: sIdx, key: trackKey, isClone }) => {
                   const poster2x3 =
                     show.desktopTop10Image2x3Url ||
                     show.posterVerticalUrl ||
@@ -1284,7 +1979,7 @@ export const FeedStrip: React.FC<FeedStripProps> = ({
 
                   return (
                     <div
-                      key={`${feed.id}-2x3-${show.id}`}
+                      key={`${trackKey}-2x3`}
                       data-show-card="true"
                       data-card-thumb="true"
                       onClick={(e) => onOpenDetails(show, { element: e.currentTarget, sourceFeedType: 'other', posterUrl: poster2x3 })}
@@ -1293,8 +1988,8 @@ export const FeedStrip: React.FC<FeedStripProps> = ({
                       <MediaImage
                         src={poster2x3}
                         fallbackTitle={show.title}
-                        deferLoad={!isRowInViewport || !loadedCardIndices.has(sIdx)}
-                        skeletonDelayMs={sIdx * 150}
+                        deferLoad={!isRowInViewport || (!isClone && !loadedCardIndices.has(sIdx))}
+                        skeletonDelayMs={isClone ? 0 : sIdx * 150}
                         fallbackClassName="w-full h-full bg-[#14151b] flex items-center justify-center p-3 text-center select-none"
                         className="w-full h-full object-cover"
                       />
@@ -1314,7 +2009,11 @@ export const FeedStrip: React.FC<FeedStripProps> = ({
         ref={feedStripRef}
         data-feed-strip="true"
         data-feed-id={feed.id}
-        className="relative group/strip transition-all my-5 sm:my-6 w-full min-h-[440px] sm:min-h-[375px] md:min-h-[412px] lg:min-h-[435px] flex items-center justify-center pb-8 sm:pb-4 z-0"
+        className={`relative group/strip transition-all w-full flex items-center justify-center z-0 ${
+          isMobileLandscapeSpecial
+            ? 'my-3 min-h-[248px] pb-3'
+            : 'my-5 sm:my-6 min-h-[440px] sm:min-h-[375px] md:min-h-[412px] lg:min-h-[435px] pb-8 sm:pb-4'
+        }`}
       >
         {/* 1. Full-bleed Background Picture seamlessly starting right below top feed */}
         <div
@@ -1343,25 +2042,47 @@ export const FeedStrip: React.FC<FeedStripProps> = ({
           )}
         </div>
 
-        {/* 2. Foreground content: centered in special feed, cards row stretched to far right edge */}
-        <div className="relative z-10 w-full pl-0 md:pl-6 lg:pl-8 xl:pl-12 pr-0 flex flex-col md:flex-row items-center justify-between gap-3 md:gap-4 lg:gap-6 py-4 my-auto">
-          {/* Pinned Left Section: Centered Logo, Subtitle below logo, Tagline, Explore all button with plenty of room on left and right */}
-          <div className="relative z-20 flex-1 min-w-0 w-full md:w-auto flex flex-col justify-center items-center text-center space-y-2.5 py-3 px-6 sm:px-10 md:px-12 lg:px-16 xl:px-20 my-auto">
-            {/* Logo: Constrained to match section scale with generous horizontal room */}
+        {/* 2. Foreground content: in mobile landscape, dedicated non-overlapping left logo column + flush-left overflow-hidden carousel on right */}
+        <div
+          className={`relative z-10 w-full pr-0 flex items-center justify-between my-auto ${
+            isMobileLandscapeSpecial
+              ? 'flex-row pl-3 gap-4 py-3'
+              : 'pl-0 md:pl-6 lg:pl-8 xl:pl-12 flex-col md:flex-row gap-3 md:gap-4 lg:gap-6 py-4'
+          }`}
+        >
+          {/* Pinned Left Section: Centered Logo, Subtitle below logo, Tagline, Explore all button */}
+          <div
+            className={`relative z-20 flex flex-col justify-center items-center text-center my-auto ${
+              isMobileLandscapeSpecial
+                ? 'w-[35%] max-w-[250px] shrink-0 overflow-hidden px-2.5 py-2 space-y-2'
+                : 'flex-1 min-w-0 w-full md:w-auto space-y-2.5 py-3 px-6 sm:px-10 md:px-12 lg:px-16 xl:px-20'
+            }`}
+          >
+            {/* Logo: strictly constrained inside left column so it never overlaps cards */}
             {feed.specialLogoUrl ? (
-              <div className="w-full flex justify-center px-4 sm:px-6">
+              <div className={`w-full flex justify-center ${isMobileLandscapeSpecial ? 'px-1' : 'px-4 sm:px-6'}`}>
                 <img
                   src={feed.specialLogoUrl}
                   alt={feed.title}
-                  className="max-h-16 sm:max-h-20 md:max-h-24 max-w-[220px] w-auto object-contain object-center drop-shadow-2xl mx-auto"
+                  className={
+                    isMobileLandscapeSpecial
+                      ? 'max-h-14 max-w-full w-auto object-contain object-center drop-shadow-2xl mx-auto'
+                      : 'max-h-16 sm:max-h-20 md:max-h-24 max-w-[220px] w-auto object-contain object-center drop-shadow-2xl mx-auto'
+                  }
                 />
               </div>
             ) : (
-              <div className="text-2xl sm:text-3xl md:text-4xl font-black text-red-600 uppercase tracking-tighter drop-shadow-2xl font-cinematic text-center leading-[0.95] max-w-[240px] mx-auto px-4">
+              <div
+                className={
+                  isMobileLandscapeSpecial
+                    ? 'text-[22px] sm:text-2xl font-black text-red-600 uppercase tracking-tight drop-shadow-2xl font-cinematic text-center leading-[0.98] max-w-full break-words px-1'
+                    : 'text-2xl sm:text-3xl md:text-4xl font-black text-red-600 uppercase tracking-tighter drop-shadow-2xl font-cinematic text-center leading-[0.95] max-w-[240px] mx-auto px-4'
+                }
+              >
                 {feed.title.includes('&') ? (
                   <>
                     <div>{feed.title.split('&')[0].trim()}</div>
-                    <div className="text-xl sm:text-2xl md:text-3xl">& {feed.title.split('&')[1].trim()}</div>
+                    <div className={isMobileLandscapeSpecial ? 'text-lg' : 'text-xl sm:text-2xl md:text-3xl'}>& {feed.title.split('&')[1].trim()}</div>
                   </>
                 ) : (
                   feed.title
@@ -1371,7 +2092,13 @@ export const FeedStrip: React.FC<FeedStripProps> = ({
 
             {/* Subtitle / Description directly below the logo */}
             {feed.subtitle && (
-              <p className="text-[11px] sm:text-xs text-zinc-300 leading-relaxed font-normal drop-shadow max-w-[240px] text-center mx-auto line-clamp-2 px-3">
+              <p
+                className={`${
+                  isMobileLandscapeSpecial
+                    ? 'text-[11px] max-w-full px-1'
+                    : 'text-[11px] sm:text-xs max-w-[240px] px-3'
+                } text-zinc-300 leading-relaxed font-normal drop-shadow text-center mx-auto line-clamp-2`}
+              >
                 {feed.subtitle}
               </p>
             )}
@@ -1383,30 +2110,34 @@ export const FeedStrip: React.FC<FeedStripProps> = ({
               </div>
             )}
 
-            {/* Explore All Button */}
-            <div className="pt-1 flex justify-center w-full">
-              <button
-                onClick={() => {
-                  if (onExploreSpecialFeed) {
-                    onExploreSpecialFeed(feed, filteredShows);
-                  } else if (filteredShows.length > 0) {
-                    onOpenDetails(filteredShows[0]);
-                  }
-                }}
-                className="px-4 py-1 sm:px-5 sm:py-1.5 rounded-full bg-white hover:bg-white/90 focus-visible:ring-2 focus-visible:ring-red-500 focus-visible:outline-none text-black font-semibold text-xs tracking-tight shadow-md cursor-pointer transition-all active:scale-95"
-                aria-label={feed.specialExploreText || 'Explore all'}
-              >
-                <span>{feed.specialExploreText || 'Explore all'}</span>
-              </button>
-            </div>
+            {/* Explore All Button (only shown when Admin enables specialShowActionButton) */}
+            {feed.specialShowActionButton && (
+              <div className="pt-1 flex justify-center w-full">
+                <button
+                  onClick={() => {
+                    if (onExploreSpecialFeed) {
+                      onExploreSpecialFeed(feed, filteredShows);
+                    } else if (filteredShows.length > 0) {
+                      onOpenDetails(filteredShows[0]);
+                    }
+                  }}
+                  className="px-4 py-1 sm:px-5 sm:py-1.5 rounded-full bg-white hover:bg-white/90 focus-visible:ring-2 focus-visible:ring-red-500 focus-visible:outline-none text-black font-semibold text-xs tracking-tight shadow-md cursor-pointer transition-all active:scale-95"
+                  aria-label={feed.specialExploreText || 'Explore all'}
+                >
+                  <span>{feed.specialExploreText || 'Explore all'}</span>
+                </button>
+              </div>
+            )}
           </div>
 
-          {/* Cards Carousel Area: sized to show exactly 2 old-sized cards and edge of 3rd on desktop without clipping popout */}
+          {/* Cards Carousel Area */}
           <div
             onMouseEnter={() => setGlobalActiveFeedId(feed.id)}
-            className={`relative shrink-0 w-full md:w-[500px] lg:w-[540px] xl:w-[570px] overflow-visible flex flex-col justify-center pr-0 group/cards ${
-              isAnyCardHovered || isAnyCardExpanded ? 'z-30' : 'z-10'
-            }`}
+            className={`relative flex flex-col justify-center pr-0 group/cards ${
+              isMobileLandscapeSpecial
+                ? 'flex-1 min-w-0 overflow-hidden'
+                : 'shrink-0 w-full md:w-[500px] lg:w-[540px] xl:w-[570px] overflow-visible'
+            } ${isAnyCardHovered || isAnyCardExpanded ? 'z-30' : 'z-10'}`}
           >
             {/* Native CSS Navigation Chevrons: ONLY show for the single active feed the user cursor/pointer is on */}
             {!isModalOpen && !isMobile && !isTablet && isThisStripActive && !isPopoutHideNav && (
@@ -1449,9 +2180,9 @@ export const FeedStrip: React.FC<FeedStripProps> = ({
               </>
             )}
 
-            {/* Mobile Layout: 16:9 preview cards showing 1 card and edge of other on both sides with video preview */}
+            {/* Mobile Layout: Portrait = centered 16:9 card with side edges; Landscape = flush-left 16:9 card next to logo with ZERO left-card edge */}
             {isMobile ? (
-              <div className="w-full">
+              <div className="w-full overflow-hidden">
                 <div
                   ref={mobileCarouselRef}
                   onScroll={handleMobileCarouselScroll}
@@ -1459,7 +2190,9 @@ export const FeedStrip: React.FC<FeedStripProps> = ({
                   onTouchEnd={handleSpecialFeedTouchEnd}
                   onTouchCancel={handleSpecialFeedTouchEnd}
                   style={{ touchAction: 'pan-x pan-y' }}
-                  className="flex items-center overflow-x-auto snap-x snap-mandatory no-scrollbar pl-2 pr-6 gap-2.5 py-1 select-none w-full [scroll-snap-stop:always]"
+                  className={`flex items-center overflow-x-auto snap-x snap-mandatory no-scrollbar gap-2.5 py-1 select-none w-full [scroll-snap-stop:always] ${
+                    isMobileLandscapeSpecial ? 'pl-0 pr-8' : 'pl-2 pr-6'
+                  }`}
                 >
                   {(isMobileSpecialFeedCyclic
                     ? [0, 1, 2].flatMap((setNum) =>
@@ -1488,8 +2221,16 @@ export const FeedStrip: React.FC<FeedStripProps> = ({
                           mobileCardRefs.current[item.virtualIdx] = el;
                         }}
                         onClick={(e) => onOpenDetails(show, { element: e.currentTarget, sourceFeedType: 'other', posterUrl: backdrop })}
-                        className={`w-[80vw] max-w-[340px] shrink-0 snap-center snap-always aspect-[16/9] rounded-xl overflow-hidden relative shadow-none bg-black border-0 transition-transform duration-300 cursor-pointer opacity-100 ${
-                          isActive ? 'scale-100' : 'scale-95'
+                        className={`${
+                          isMobileLandscapeSpecial
+                            ? 'w-[76%] max-w-[330px] snap-start'
+                            : 'w-[80vw] max-w-[340px] snap-center'
+                        } shrink-0 snap-always aspect-[16/9] rounded-xl overflow-hidden relative shadow-none bg-black border-0 transition-transform duration-300 cursor-pointer opacity-100 ${
+                          isMobileLandscapeSpecial
+                            ? 'scale-100'
+                            : isActive
+                            ? 'scale-100'
+                            : 'scale-95'
                         }`}
                       >
                         {/* 1px inner border overlay with exact same opacity as in recommendation */}
@@ -1583,12 +2324,20 @@ export const FeedStrip: React.FC<FeedStripProps> = ({
                           setIsPosterCountdownDone(false);
                           setPreviewProgressPercent(0);
                           const targetEl = mobileCardRefs.current[targetVirtual];
-                          if (targetEl && mobileCarouselRef.current) {
-                            targetEl.scrollIntoView({
-                              behavior: 'smooth',
-                              inline: 'center',
-                              block: 'nearest'
-                            });
+                          const container = mobileCarouselRef.current;
+                          if (targetEl && container) {
+                            if (isMobileLandscapeSpecial) {
+                              container.scrollTo({
+                                left: targetEl.offsetLeft,
+                                behavior: 'smooth'
+                              });
+                            } else {
+                              targetEl.scrollIntoView({
+                                behavior: 'smooth',
+                                inline: 'center',
+                                block: 'nearest'
+                              });
+                            }
                           }
                         }}
                         className={`relative h-1.5 rounded-full overflow-hidden transition-all duration-300 cursor-pointer ${
@@ -1613,20 +2362,21 @@ export const FeedStrip: React.FC<FeedStripProps> = ({
               /* Tablet and Desktop: Standard row track showing only 2 cards and edge of 3rd at old card size */
               <div
                 ref={scrollContainerRef}
-                className="flex items-center gap-2 sm:gap-2.5 md:gap-3 lg:gap-4 overflow-x-auto no-scrollbar pt-1 pb-1 pl-1 pr-0 w-full"
+                data-fixed-scroll-mode={isFixedInfiniteActive ? 'fixed' : 'free'}
+                className="flex items-center gap-2 sm:gap-2.5 md:gap-3 lg:gap-4 overflow-x-auto overscroll-x-contain no-scrollbar pt-1 pb-1 pl-1 pr-0 w-full"
               >
-                {filteredShows.map((show, index) => (
+                {desktopTrackItems.map(({ show, origIndex, key }) => (
                   <div
-                    key={`${feed.id}-${show.id}`}
+                    key={key}
                     className="shrink-0 w-[185px] sm:w-[205px] md:w-[225px] lg:w-[245px]"
                   >
                     <ShowCard
                       show={show}
                       cardSize="special"
-                      rankNumber={feed.showRankNumbers ? index + 1 : undefined}
+                      rankNumber={feed.showRankNumbers ? origIndex + 1 : undefined}
                       showTop10Badge={showTop10Badges !== false && !isTop10Feed && top10ShowIds.includes(show.id)}
-                      isFirst={index === 0}
-                      isLast={index === filteredShows.length - 1}
+                      isFirst={!isFixedInfiniteActive && origIndex === 0}
+                      isLast={!isFixedInfiniteActive && origIndex === filteredShows.length - 1}
                       isInWatchlist={watchlist.includes(show.id)}
                       onToggleWatchlist={onToggleWatchlist}
                       onOpenDetails={(item, meta) =>
@@ -1753,11 +2503,12 @@ export const FeedStrip: React.FC<FeedStripProps> = ({
           {/* Cards Track */}
           <div
             ref={scrollContainerRef}
+            data-fixed-scroll-mode={isFixedInfiniteActive ? 'fixed' : 'free'}
             className={`flex items-center ${
               isInsideCardStyle ? 'gap-2.5 sm:gap-3.5 md:gap-4' : 'gap-3 sm:gap-4 md:gap-5 lg:gap-6'
-            } overflow-x-auto no-scrollbar pl-2.5 sm:pl-4 md:pl-8 xl:pl-12 pr-4 sm:pr-6 md:pr-12 pt-10 -mt-10 pb-16 -mb-16 overflow-y-visible`}
+            } overflow-x-auto overscroll-x-contain no-scrollbar pl-2.5 sm:pl-4 md:pl-8 xl:pl-12 pr-4 sm:pr-6 md:pr-12 pt-10 -mt-10 pb-16 -mb-16 overflow-y-visible`}
           >
-            {filteredShows.map((show, index) => {
+            {desktopTrackItems.map(({ show, origIndex: index, key: trackKey, isClone }) => {
               const rankNum = index + 1;
               const rankStr = String(rankNum);
               const posterArtwork =
@@ -1771,7 +2522,7 @@ export const FeedStrip: React.FC<FeedStripProps> = ({
 
               return (
                 <div
-                  key={`modern-top10-${feed.id}-${show.id}`}
+                  key={`modern-top10-${trackKey}`}
                   data-show-card="true"
                   data-show-id={show.id}
                   className={`relative shrink-0 flex items-center select-none group/top10item ${
@@ -1823,8 +2574,8 @@ export const FeedStrip: React.FC<FeedStripProps> = ({
                       <MediaImage
                         src={posterArtwork}
                         fallbackTitle={show.title}
-                        deferLoad={!isRowInViewport || !loadedCardIndices.has(index)}
-                        fallbackClassName="absolute inset-0 w-full h-full bg-[#14151b] flex items-center justify-center p-3 text-center select-none"
+                        hideFallback={true}
+                        deferLoad={!isRowInViewport || (!isClone && !loadedCardIndices.has(index))}
                         className="absolute inset-0 w-full h-full object-cover"
                       />
 
@@ -1856,20 +2607,16 @@ export const FeedStrip: React.FC<FeedStripProps> = ({
                       <div className={`absolute inset-x-2 bottom-3.5 z-20 flex flex-col items-center justify-end pointer-events-none transition-transform duration-300 ease-out ${
                         !isMobile ? 'group-hover/top10item:-translate-y-12' : ''
                       }`}>
-                        {(show.centralLogoUrl || show.titleLogoUrl) ? (
-                          <div className="relative w-[78%] aspect-[2.5/1] overflow-hidden shrink-0">
-                            <img
-                              src={show.centralLogoUrl || show.titleLogoUrl}
-                              alt={show.title}
-                              referrerPolicy="no-referrer"
-                              className="absolute inset-0 block w-full h-full max-w-full max-h-full object-contain object-bottom drop-shadow-[0_2px_8px_rgba(0,0,0,0.85)]"
-                            />
-                          </div>
-                        ) : (
-                          <span className="text-white font-extrabold text-xs sm:text-sm text-center tracking-tight drop-shadow-md px-1">
-                            {show.title}
-                          </span>
-                        )}
+                        <div className="relative w-[78%] aspect-[2.5/1] overflow-hidden shrink-0">
+                          <ShowTitleLogo
+                            show={show}
+                            useCentralLogo={true}
+                            fillContainer={true}
+                            align="center"
+                            isSmall={true}
+                            fallbackSize="xs"
+                          />
+                        </div>
                       </div>
 
                       {/* Action Buttons on Desktop Hover (Image 4 Card 2):
@@ -1883,13 +2630,13 @@ export const FeedStrip: React.FC<FeedStripProps> = ({
                             e.stopPropagation();
                             onPlayShow(show);
                           }}
-                          className="px-4 py-1.5 rounded-full bg-white hover:bg-white/90 text-black font-bold text-xs flex items-center gap-1.5 shadow-lg active:scale-95 transition-transform cursor-pointer"
-                          aria-label={`Play ${show.title}`}
+                          className="px-4 py-1.5 rounded-full bg-white hover:bg-white/90 text-black font-bold text-xs flex items-center gap-0.5 shadow-lg active:scale-95 transition-transform cursor-pointer"
+                          aria-label={`${show.isAvailable === false ? 'Trailer' : 'Play'} ${show.title}`}
                         >
                           <svg className="w-3.5 h-3.5 fill-current shrink-0" viewBox="0 0 24 24">
-                            <path d="M7.05 3.6A1.5 1.5 0 0 0 4.75 4.9v14.2a1.5 1.5 0 0 0 2.3 1.3l12.1-7.1a1.5 1.5 0 0 0 0-2.6L7.05 3.6z" />
+                            <path d="M6.4 4.18A0.7 0.7 0 0 0 5.35 4.79v14.42a0.7 0.7 0 0 0 1.05 0.61l12.5-7.21a0.7 0.7 0 0 0 0-1.22L6.4 4.18Z" />
                           </svg>
-                          <span>Play</span>
+                          <span>{show.isAvailable === false ? 'Trailer' : 'Play'}</span>
                         </button>
 
                         {/* Add to List Circular Button */}
@@ -1961,8 +2708,8 @@ export const FeedStrip: React.FC<FeedStripProps> = ({
                   : cardAspectRatio === '9:16'
                   ? isShortLandscape
                     ? 'w-[210px] aspect-video rounded-[6px] md:rounded-[10px]'
-                    : 'w-[calc((100vw-24px)/2.5)] sm:w-[180px] md:w-[calc((100vw-112px)/4.05)] md:aspect-video aspect-[9/16] rounded-[6px] md:rounded-[10px]'
-                  : 'w-[calc((100vw-20px)/2.12)] sm:w-[265px] md:w-[290px] lg:w-[calc((100vw-112px)/4.05)] max-w-[340px] aspect-video rounded-[6px] md:rounded-[10px]'
+                    : 'w-[calc((100vw_-_24px)_*_1.5_/_3.22_+_4px)] sm:w-[180px] md:w-[calc((100vw-112px)/4.05)] md:aspect-video aspect-[1/2] rounded-[6px] md:rounded-[10px]'
+                  : 'w-[calc((100vw_-_24px)_*_1.5_/_3.22_+_4px)] sm:w-[265px] md:w-[290px] lg:w-[calc((100vw-112px)/4.05)] max-w-[340px] aspect-video rounded-[6px] md:rounded-[10px]'
               }`}
             />
           ))}
@@ -2020,18 +2767,19 @@ export const FeedStrip: React.FC<FeedStripProps> = ({
 
           <div
             ref={scrollContainerRef}
-            className={`flex items-center gap-2 sm:gap-2.5 md:gap-3 lg:gap-4 overflow-x-auto no-scrollbar ${
+            data-fixed-scroll-mode={isFixedInfiniteActive ? 'fixed' : 'free'}
+            className={`flex items-center gap-2 sm:gap-2.5 md:gap-3 lg:gap-4 overflow-x-auto overscroll-x-contain no-scrollbar ${
               isStretchableFeed ? 'pt-1 pb-1 md:pt-2 md:pb-6' : 'pt-1 pb-1'
             } pl-2.5 sm:pl-4 md:pl-8 xl:pl-12 pr-3.5 sm:pr-4 md:pr-8 xl:pr-12`}
           >
-            {filteredShows.map((show, index) => (
+            {desktopTrackItems.map(({ show, origIndex: index, key: trackKey, isClone }) => (
               <ShowCard
-                key={`${feed.id}-${show.id}`}
+                key={trackKey}
                 show={show}
                 rankNumber={feed.showRankNumbers ? index + 1 : undefined}
                 showTop10Badge={showTop10Badges !== false && !isTop10Feed && top10ShowIds.includes(show.id)}
-                isFirst={index === 0}
-                isLast={index === filteredShows.length - 1}
+                isFirst={!isFixedInfiniteActive && index === 0}
+                isLast={!isFixedInfiniteActive && index === filteredShows.length - 1}
                 isInWatchlist={watchlist.includes(show.id)}
                 onToggleWatchlist={onToggleWatchlist}
                 onOpenDetails={onOpenDetails}
@@ -2052,8 +2800,8 @@ export const FeedStrip: React.FC<FeedStripProps> = ({
                 onLongPress={onLongPressShow}
                 isLiked={likedShowIds ? likedShowIds.includes(show.id) : false}
                 onToggleLike={onToggleLike}
-                deferImageLoad={!loadedCardIndices.has(index)}
-                skeletonDelayMs={index * 150}
+                deferImageLoad={!isClone && !loadedCardIndices.has(index)}
+                skeletonDelayMs={isClone ? 0 : index * 150}
                 popoutStyle={desktopPopoutStyle}
                 biggerCards={effectiveBiggerCards}
               />
