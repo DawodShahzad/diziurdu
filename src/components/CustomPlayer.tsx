@@ -35,7 +35,8 @@ import {
   SubtitleAppearanceSettings,
   loadSubtitleAppearance,
   SUBTITLE_APPEARANCE_EVENT,
-  buildVideoCueCss
+  buildVideoCueCss,
+  resolvePlayerSubtitleStyles
 } from '../utils/subtitleAppearance';
 import type { Season, Episode, SubtitleTrackItem } from '../types';
 import type { WatchProgressItem } from '../utils/watchProgress';
@@ -363,6 +364,11 @@ export const CustomPlayer: React.FC<CustomPlayerProps> = ({
   const [subtitleAppearance, setSubtitleAppearance] = useState<SubtitleAppearanceSettings>(() =>
     loadSubtitleAppearance()
   );
+  const [activeSubtitleCues, setActiveSubtitleCues] = useState<string[]>([]);
+  const activeSubtitleCueKeyRef = useRef<string>('');
+  const bottomControlsBarRef = useRef<HTMLDivElement>(null);
+  const [bottomControlsHeight, setBottomControlsHeight] = useState<number>(92);
+  const syncCuesFromVideoRef = useRef<() => void>(() => {});
 
   // Series Episode Drawer state
   const [selectedSeasonNum, setSelectedSeasonNum] = useState<number>(
@@ -479,6 +485,26 @@ export const CustomPlayer: React.FC<CustomPlayerProps> = ({
       window.removeEventListener('resize', measure);
     };
   }, []);
+
+  // Measure bottom controls bar height dynamically so subtitles always lift clear above it when controls show
+  useEffect(() => {
+    const bar = bottomControlsBarRef.current;
+    if (!bar) return;
+    const measureBar = () => {
+      const h = bar.offsetHeight || Math.round(bar.getBoundingClientRect().height);
+      if (h > 0) {
+        setBottomControlsHeight((prev) => (prev !== h ? h : prev));
+      }
+    };
+    measureBar();
+    const ro = typeof ResizeObserver !== 'undefined' ? new ResizeObserver(measureBar) : null;
+    ro?.observe(bar);
+    window.addEventListener('resize', measureBar, { passive: true });
+    return () => {
+      ro?.disconnect();
+      window.removeEventListener('resize', measureBar);
+    };
+  }, [isMobilePlayer, isFullscreen, playerWidth, showControls, isInitialLoading]);
 
   // Listen for Mini Screen setting toggle & Subtitle Appearance updates
   useEffect(() => {
@@ -906,18 +932,85 @@ export const CustomPlayer: React.FC<CustomPlayerProps> = ({
       }
     });
 
+    const stripVttCueTags = (raw: string): string =>
+      raw
+        .replace(/<br\s*\/?>/gi, '\n')
+        .replace(/<\/?[^>]+(>|$)/g, '')
+        .replace(/&amp;/g, '&')
+        .replace(/&lt;/g, '<')
+        .replace(/&gt;/g, '>')
+        .replace(/&nbsp;/g, ' ')
+        .trim();
+
+    const syncActiveCueLines = () => {
+      const textTracks = video.textTracks;
+      const lines: string[] = [];
+      if (textTracks && textTracks.length > 0) {
+        for (let i = 0; i < textTracks.length; i++) {
+          const track = textTracks[i];
+          if (
+            (track.kind === 'subtitles' || track.kind === 'captions') &&
+            (track.mode === 'showing' || track.mode === 'hidden') &&
+            track.activeCues &&
+            track.activeCues.length > 0
+          ) {
+            for (let c = 0; c < track.activeCues.length; c++) {
+              const cueText = stripVttCueTags(String((track.activeCues[c] as any).text || ''));
+              if (cueText) lines.push(cueText);
+            }
+          }
+        }
+      }
+      const nextKey = lines.join('\u0000');
+      if (nextKey !== activeSubtitleCueKeyRef.current) {
+        activeSubtitleCueKeyRef.current = nextKey;
+        setActiveSubtitleCues(lines);
+      }
+    };
+
+    const boundTracks = new Set<TextTrack>();
+    const bindTrackCueListeners = () => {
+      const textTracks = video.textTracks;
+      if (!textTracks) return;
+      for (let i = 0; i < textTracks.length; i++) {
+        const track = textTracks[i];
+        if (!boundTracks.has(track)) {
+          boundTracks.add(track);
+          track.addEventListener('cuechange', syncActiveCueLines);
+        }
+      }
+      syncActiveCueLines();
+    };
+
+    const handleTextTrackChange = () => {
+      syncSubtitleTracks();
+      bindTrackCueListeners();
+    };
+
     const textTracksList = video.textTracks;
     video.addEventListener('loadedmetadata', syncSubtitleTracks);
-    textTracksList?.addEventListener?.('addtrack', syncSubtitleTracks);
-    textTracksList?.addEventListener?.('removetrack', syncSubtitleTracks);
-    textTracksList?.addEventListener?.('change', syncSubtitleTracks);
+    video.addEventListener('timeupdate', syncActiveCueLines);
+    video.addEventListener('seeked', syncActiveCueLines);
+    textTracksList?.addEventListener?.('addtrack', handleTextTrackChange);
+    textTracksList?.addEventListener?.('removetrack', handleTextTrackChange);
+    textTracksList?.addEventListener?.('change', handleTextTrackChange);
+    syncCuesFromVideoRef.current = bindTrackCueListeners;
     syncSubtitleTracks();
+    bindTrackCueListeners();
 
     return () => {
+      syncCuesFromVideoRef.current = () => {};
       video.removeEventListener('loadedmetadata', syncSubtitleTracks);
-      textTracksList?.removeEventListener?.('addtrack', syncSubtitleTracks);
-      textTracksList?.removeEventListener?.('removetrack', syncSubtitleTracks);
-      textTracksList?.removeEventListener?.('change', syncSubtitleTracks);
+      video.removeEventListener('timeupdate', syncActiveCueLines);
+      video.removeEventListener('seeked', syncActiveCueLines);
+      textTracksList?.removeEventListener?.('addtrack', handleTextTrackChange);
+      textTracksList?.removeEventListener?.('removetrack', handleTextTrackChange);
+      textTracksList?.removeEventListener?.('change', handleTextTrackChange);
+      boundTracks.forEach((track) => {
+        track.removeEventListener('cuechange', syncActiveCueLines);
+      });
+      activeSubtitleCueKeyRef.current = '';
+      setActiveSubtitleCues([]);
       if (cleanup) cleanup();
     };
   }, [videoUrl, autoPlay, externalSubtitleTracks]);
@@ -1495,7 +1588,7 @@ export const CustomPlayer: React.FC<CustomPlayerProps> = ({
       activePointerDownRef.current = true;
       const rect = e.currentTarget.getBoundingClientRect();
       const relX = (e.clientX - rect.left) / (rect.width || 1);
-      const side: 'left' | 'right' | 'center' = relX < 0.32 ? 'left' : relX > 0.68 ? 'right' : 'center';
+      const side: 'left' | 'right' | 'center' = relX < 0.28 ? 'left' : relX > 0.72 ? 'right' : 'center';
       pointerStartRef.current = { x: e.clientX, y: e.clientY, side };
 
       if (holdSpeedTimerRef.current) {
@@ -1556,6 +1649,17 @@ export const CustomPlayer: React.FC<CustomPlayerProps> = ({
       }
 
       const side = start.side;
+      // On mobile layout, when player controls are already visible, 1 tap in the center pauses/resumes immediately
+      if (isMobilePlayer && showControlsRef.current && side === 'center') {
+        if (singleTapTimerRef.current) {
+          window.clearTimeout(singleTapTimerRef.current);
+          singleTapTimerRef.current = null;
+        }
+        lastSurfaceTapRef.current = { time: 0, side: 'center' };
+        togglePlay();
+        return;
+      }
+
       const now = Date.now();
       const prev = lastSurfaceTapRef.current;
       const isDoubleTap = prev.time > 0 && now - prev.time < 310 && prev.side === side;
@@ -1737,24 +1841,24 @@ export const CustomPlayer: React.FC<CustomPlayerProps> = ({
         togglePlay();
       } else if (e.key === 'j' || e.key === 'J' || e.key === 'ArrowLeft') {
         e.preventDefault();
-        notifyShortcutActivity(true);
+        notifyShortcutActivity(showControlsRef.current);
         handleSkip(-10);
       } else if (e.key === 'l' || e.key === 'L' || e.key === 'ArrowRight') {
         e.preventDefault();
-        notifyShortcutActivity(true);
+        notifyShortcutActivity(showControlsRef.current);
         handleSkip(10);
       } else if (e.key === 'ArrowUp') {
         e.preventDefault();
-        notifyShortcutActivity(true);
+        notifyShortcutActivity(showControlsRef.current);
         changeVolumeBy(0.05);
       } else if (e.key === 'ArrowDown') {
         e.preventDefault();
-        notifyShortcutActivity(true);
+        notifyShortcutActivity(showControlsRef.current);
         changeVolumeBy(-0.05);
       } else if (e.code === 'KeyM' || e.key === 'm' || e.key === 'M') {
         e.preventDefault();
         if (e.repeat) return;
-        notifyShortcutActivity(true);
+        notifyShortcutActivity(showControlsRef.current);
         toggleMute();
       } else if (e.code === 'KeyF' || e.key === 'f' || e.key === 'F') {
         e.preventDefault();
@@ -1763,11 +1867,11 @@ export const CustomPlayer: React.FC<CustomPlayerProps> = ({
         toggleFullscreen();
       } else if (e.key === '<' || (e.shiftKey && e.key === ',')) {
         e.preventDefault();
-        notifyShortcutActivity(true);
+        notifyShortcutActivity(showControlsRef.current);
         decreasePlaybackRate();
       } else if (e.key === '>' || (e.shiftKey && e.key === '.')) {
         e.preventDefault();
-        notifyShortcutActivity(true);
+        notifyShortcutActivity(showControlsRef.current);
         increasePlaybackRate();
       } else if (e.key === 'Escape') {
         e.preventDefault();
@@ -1852,6 +1956,13 @@ export const CustomPlayer: React.FC<CustomPlayerProps> = ({
   const handleSelectSubtitleTrack = (trackId: string | null) => {
     setSelectedSubtitleTrackId(trackId);
     setHlsSubtitleTrack(videoRef.current, trackId);
+    if (trackId === null) {
+      activeSubtitleCueKeyRef.current = '';
+      setActiveSubtitleCues([]);
+    } else {
+      syncCuesFromVideoRef.current();
+      requestAnimationFrame(() => syncCuesFromVideoRef.current());
+    }
   };
 
   const handleVolumeChange = (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -2411,8 +2522,8 @@ export const CustomPlayer: React.FC<CustomPlayerProps> = ({
         transition: 'background-color 260ms cubic-bezier(0.22, 1, 0.36, 1)'
       }}
     >
-      {/* Live Subtitle Appearance CSS targeting native HTML5 ::cue */}
-      <style>{buildVideoCueCss(subtitleAppearance, 'dizi-custom-player-video')}</style>
+      {/* Live Subtitle Appearance CSS (native ::cue hidden so custom positioned subtitle overlay renders cleanly) */}
+      <style>{buildVideoCueCss(subtitleAppearance, 'dizi-custom-player-video', true)}</style>
 
       {/* Hidden Persistent Preview Video Element */}
       <video
@@ -2510,6 +2621,44 @@ export const CustomPlayer: React.FC<CustomPlayerProps> = ({
             ))}
           </video>
         </div>
+
+        {/* Custom Positioned Subtitle Overlay: defaults to 2 lines beneath subtitles, customizable in App Settings, lifts smoothly above controls when shown */}
+        {!hasVideoEnded &&
+          !isInitialLoading &&
+          !isEpisodesOpen &&
+          !isEndOverlayActive &&
+          selectedSubtitleTrackId !== null &&
+          activeSubtitleCues.length > 0 &&
+          (() => {
+            const subStyles = resolvePlayerSubtitleStyles(subtitleAppearance);
+            const areControlsVisibleNow =
+              showControls && !isInitialLoading && !isEpisodesOpen && !isEndOverlayActive;
+            const bottomLines = subtitleAppearance.bottomPaddingLines ?? 2;
+            const restingBottom =
+              bottomLines <= 0 ? '4px' : `calc(${bottomLines} * 1.35em)`;
+            const controlsSafeBottom = `max(calc(${bottomControlsHeight}px + 14px), ${restingBottom})`;
+
+            return (
+              <div
+                className="absolute inset-x-0 z-20 flex flex-col items-center justify-end px-4 sm:px-8 text-center pointer-events-none select-none"
+                style={{
+                  fontSize: subStyles.fontSizeCss,
+                  bottom: areControlsVisibleNow ? controlsSafeBottom : restingBottom,
+                  transition: 'bottom 220ms cubic-bezier(0.22, 1, 0.36, 1)'
+                }}
+              >
+                <div className="flex flex-col items-center gap-1 max-w-[92%]">
+                  {activeSubtitleCues.map((cueText, idx) => (
+                    <div key={`${idx}-${cueText}`} style={subStyles.windowStyle}>
+                      <span style={{ ...subStyles.textStyle, whiteSpace: 'pre-line' }}>
+                        {cueText}
+                      </span>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            );
+          })()}
 
         {/* INITIAL VIDEO LOADING SCREEN (Grey-only if missing/failed thumbnail + centered red arc spinner; title sits cleanly beside Back button in top header without collision!) */}
         {isInitialLoading && (
@@ -3162,6 +3311,7 @@ export const CustomPlayer: React.FC<CustomPlayerProps> = ({
 
         {/* BOTTOM CONTROLS BAR (Reduced bottom padding, zero glare, hides when Episodes drawer OR Up Next End overlay is open!) */}
         <div
+          ref={bottomControlsBarRef}
           onMouseEnter={() => {
             if (!isMobilePlayer) {
               isPointerOverControlsRef.current = true;
@@ -3304,7 +3454,7 @@ export const CustomPlayer: React.FC<CustomPlayerProps> = ({
           {isMobilePlayer ? (
             /* ================= MOBILE LAYOUT BOTTOM CONTROLS ================= */
             <div className="relative flex items-center justify-between gap-2 w-full">
-              {/* Mobile Bottom-Left: Play, Speed, Quality (if >1), Subtitles/Audio — ALL menus open on LEFT side! */}
+              {/* Mobile Bottom-Left: Play, Series Play Next & Episodes */}
               <div className="flex items-center gap-3 shrink-0 z-10">
                 <button
                   type="button"
@@ -3325,7 +3475,34 @@ export const CustomPlayer: React.FC<CustomPlayerProps> = ({
                   )}
                 </button>
 
-                {/* Mobile Speed (opens on LEFT side) */}
+                {isSeries && seasons && seasons.length > 0 && (
+                  <>
+                    {nextEpisodeData && (
+                      <button
+                        type="button"
+                        onClick={() => handleTriggerNextEpisode(true)}
+                        data-no-tooltip="true"
+                        className={iconBtnClass}
+                        aria-label="Play Next"
+                      >
+                        <NextEpisodeIcon className="w-8 h-8" />
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      onClick={() => openHoverMenu('episodes')}
+                      data-no-tooltip="true"
+                      className={iconBtnClass}
+                      aria-label="Episodes"
+                    >
+                      <EpisodesStackIcon className="w-8 h-8" />
+                    </button>
+                  </>
+                )}
+              </div>
+
+              {/* Mobile Bottom-Right: Speed, Quality (if >1), Subtitles/Audio — ALL menus open on RIGHT side */}
+              <div className="flex items-center gap-3.5 shrink-0 z-10">
                 <div className="relative">
                   <button
                     type="button"
@@ -3337,13 +3514,12 @@ export const CustomPlayer: React.FC<CustomPlayerProps> = ({
                     <PlaybackSpeedIcon className="w-8 h-8" />
                   </button>
                   {openMenu === 'speed' && (
-                    <div className="fixed bottom-16 left-4 z-50" data-no-tooltip="true">
+                    <div className="fixed bottom-16 right-4 z-50" data-no-tooltip="true">
                       {renderSpeedPanel()}
                     </div>
                   )}
                 </div>
 
-                {/* Mobile Quality (only if >1 option, opens on LEFT side) */}
                 {hasMultipleQualities && (
                   <div className="relative">
                     <button
@@ -3356,14 +3532,13 @@ export const CustomPlayer: React.FC<CustomPlayerProps> = ({
                       <QualitySlidersIcon className="w-8 h-8" />
                     </button>
                     {openMenu === 'quality' && (
-                      <div className="fixed bottom-16 left-4 z-50" data-no-tooltip="true">
+                      <div className="fixed bottom-16 right-4 z-50" data-no-tooltip="true">
                         {renderQualityPanel()}
                       </div>
                     )}
                   </div>
                 )}
 
-                {/* Mobile Subtitles & Audio (opens on LEFT side) */}
                 <div className="relative">
                   <button
                     type="button"
@@ -3375,38 +3550,12 @@ export const CustomPlayer: React.FC<CustomPlayerProps> = ({
                     <SubtitlesBoxIcon className="w-8 h-8" />
                   </button>
                   {openMenu === 'audio' && (
-                    <div className="fixed bottom-16 left-4 z-50" data-no-tooltip="true">
+                    <div className="fixed bottom-16 right-4 z-50" data-no-tooltip="true">
                       {renderAudioSubtitlesPanel()}
                     </div>
                   )}
                 </div>
               </div>
-
-              {/* Mobile Bottom-Right: Series Play Next (direct play) & Episodes */}
-              {isSeries && seasons && seasons.length > 0 && (
-                <div className="flex items-center gap-3.5 shrink-0 z-10">
-                  {nextEpisodeData && (
-                    <button
-                      type="button"
-                      onClick={() => handleTriggerNextEpisode(true)}
-                      data-no-tooltip="true"
-                      className={iconBtnClass}
-                      aria-label="Play Next"
-                    >
-                      <NextEpisodeIcon className="w-8 h-8" />
-                    </button>
-                  )}
-                  <button
-                    type="button"
-                    onClick={() => openHoverMenu('episodes')}
-                    data-no-tooltip="true"
-                    className={iconBtnClass}
-                    aria-label="Episodes"
-                  >
-                    <EpisodesStackIcon className="w-8 h-8" />
-                  </button>
-                </div>
-              )}
             </div>
           ) : (
             /* ================= DESKTOP LAYOUT BOTTOM CONTROLS ================= */

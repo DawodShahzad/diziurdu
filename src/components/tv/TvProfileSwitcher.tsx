@@ -4,6 +4,7 @@ import { Show } from '../../types';
 import { ShowTitleLogo } from '../ShowTitleLogo';
 import { MediaImage } from '../MediaImage';
 import { isTvBackKey, isTvConfirmKey } from './types';
+import { FallbackAvatarImg } from '../FallbackAvatarImg';
 
 interface TvProfileSwitcherProps {
   isLoggedIn: boolean;
@@ -127,10 +128,10 @@ export const TvProfileSwitcher: React.FC<TvProfileSwitcherProps> = ({
       <div className="relative z-10 w-[350px] xl:w-[390px] h-full px-12 py-14 flex flex-col justify-center gap-6">
         <div className="flex items-center gap-4">
           <div className="w-14 h-14 rounded-full overflow-hidden shrink-0 ring-1 ring-white/25">
-            <img
+            <FallbackAvatarImg
               src={userAvatar}
+              isLoggedIn={isLoggedIn}
               alt={userName || 'Account'}
-              referrerPolicy="no-referrer"
               className="w-full h-full object-cover"
             />
           </div>

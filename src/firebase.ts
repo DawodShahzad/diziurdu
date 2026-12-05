@@ -20,6 +20,7 @@ import {
   linkWithCredential,
   fetchSignInMethodsForEmail,
   onAuthStateChanged,
+  getAdditionalUserInfo,
   type AuthCredential,
   type User,
 } from 'firebase/auth';
@@ -119,6 +120,8 @@ export interface GoogleAuthOutcome {
   user?: User;
   email?: string;
   pendingCredential?: AuthCredential;
+  isNewUser?: boolean;
+  photoURL?: string;
 }
 
 export interface EmailAuthOutcome {
@@ -218,7 +221,17 @@ export async function signUpWithEmail(
 export async function signInWithGooglePopup(): Promise<GoogleAuthOutcome> {
   try {
     const result = await signInWithPopup(auth, googleProvider);
-    return { status: 'signed_in', user: result.user };
+    const info = getAdditionalUserInfo(result);
+    const googlePhoto =
+      result.user.photoURL ||
+      result.user.providerData.find((p) => p.providerId === 'google.com')?.photoURL ||
+      undefined;
+    return {
+      status: 'signed_in',
+      user: result.user,
+      isNewUser: Boolean(info?.isNewUser),
+      photoURL: googlePhoto,
+    };
   } catch (err: any) {
     if (err?.code === 'auth/account-exists-with-different-credential') {
       const pendingCredential = GoogleAuthProvider.credentialFromError(err);
@@ -236,18 +249,13 @@ export async function signInWithGooglePopup(): Promise<GoogleAuthOutcome> {
 }
 
 /**
- * Opens Google Sign-In in the SAME TAB (accounts.google.com/v3/signin/accountchooser)
- * when running in a standard top-level browser tab. Inside cross-origin embedded iframes
- * (where Google blocks in-frame navigation), falls back smoothly to signInWithPopup.
+ * Uses Firebase Auth popup flow consistently across local, iframe, and deployed origins
+ * so cross-domain auth handlers never return to /login without committing session state.
  */
 export async function signInWithGoogleSmart(): Promise<GoogleAuthOutcome> {
-  if (isTopLevelWindow()) {
-    try {
-      sessionStorage.setItem(GOOGLE_REDIRECT_FLAG_KEY, '1');
-    } catch {}
-    await signInWithRedirect(auth, googleProvider);
-    return { status: 'redirecting' };
-  }
+  try {
+    sessionStorage.removeItem(GOOGLE_REDIRECT_FLAG_KEY);
+  } catch {}
   return signInWithGooglePopup();
 }
 
@@ -261,7 +269,17 @@ export async function consumeGoogleRedirectResult(): Promise<GoogleAuthOutcome |
       sessionStorage.removeItem(GOOGLE_REDIRECT_FLAG_KEY);
     } catch {}
     if (!result) return null;
-    return { status: 'signed_in', user: result.user };
+    const info = getAdditionalUserInfo(result);
+    const googlePhoto =
+      result.user.photoURL ||
+      result.user.providerData.find((p) => p.providerId === 'google.com')?.photoURL ||
+      undefined;
+    return {
+      status: 'signed_in',
+      user: result.user,
+      isNewUser: Boolean(info?.isNewUser),
+      photoURL: googlePhoto,
+    };
   } catch (err: any) {
     try {
       sessionStorage.removeItem(GOOGLE_REDIRECT_FLAG_KEY);
@@ -893,6 +911,10 @@ export function formatFirebaseAuthError(error: unknown): string {
       return 'Google sign-in popup was closed. Please try again.';
     case 'auth/popup-blocked':
       return 'Popup was blocked by your browser. Please allow popups and try again.';
+    case 'auth/unauthorized-domain': {
+      const currentHost = typeof window !== 'undefined' ? window.location.hostname : 'this domain';
+      return `Google Sign-In is not authorized for "${currentHost}". Add this domain in Firebase Console → Authentication → Settings → Authorized domains.`;
+    }
     case 'auth/operation-not-allowed':
       return 'Email/Password sign-in is not yet enabled in Firebase Console. You can sign in with Google right now.';
     case 'auth/too-many-requests':

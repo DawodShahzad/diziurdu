@@ -403,6 +403,8 @@ export interface AdminSettings {
   backdropDarkness?: number; // 0 to 100 percentage
   enableStretchableCards?: boolean; // Hover expands portrait poster into 16:9 landscape with logo and preview
   profilePictureGroups?: ProfilePictureGroup[];
+  defaultAvatarMode?: 'default_png' | 'custom_url'; // Default & fallback avatar used when signed out, on PIN screen fallback, or when profile image fails to load
+  defaultAvatarCustomUrl?: string; // Admin custom default avatar image link when defaultAvatarMode === 'custom_url'
 
   platformIconUrl?: string; // Custom platform icon/logo displayed in header and drawer
   mobileNavbarStyle?: 'floating' | 'bottom_fixed'; // Floating pill island vs full-width fixed bottom dock
@@ -424,6 +426,7 @@ export interface AdminSettings {
   desktopPopoutStyle?: 'classic' | 'overlay_red' | 'immersive_fade'; // Desktop hover popout style
   desktopNavbarStyle?: 'classic' | 'floating_glass'; // Classic top bar vs floating blurred transparent glass top bar (hamburger left, logo center, search + profile right)
   desktopFeedScrollMode?: 'free' | 'fixed'; // Free smooth scrolling vs Fixed page-by-page infinite loop scrolling on desktop feed rows
+  shareStyle?: 'classic' | 'minimal'; // Share popout style: Classic ambient card vs Minimal centered desktop modal + hybrid mobile sheet
 
   // Promotional Sign-Up Tile Banner (Apple TV style)
   signupTileEnabled?: boolean;

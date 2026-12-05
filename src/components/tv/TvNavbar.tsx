@@ -2,12 +2,14 @@ import React from 'react';
 import { Search } from 'lucide-react';
 import { DiziLogo } from '../DiziLogo';
 import { TvFocusArea, TvNavSlot, TvTab } from './types';
+import { FallbackAvatarImg } from '../FallbackAvatarImg';
 
 interface TvNavbarProps {
   activeTab: TvTab;
   focusedArea: TvFocusArea;
   focusedNavSlot: TvNavSlot;
   isTransparent: boolean;
+  isLoggedIn?: boolean;
   userAvatar: string;
   userName?: string;
   platformName: string;
@@ -28,6 +30,7 @@ export const TvNavbar: React.FC<TvNavbarProps> = ({
   focusedArea,
   focusedNavSlot,
   isTransparent,
+  isLoggedIn = true,
   userAvatar,
   userName,
   platformName,
@@ -61,10 +64,10 @@ export const TvNavbar: React.FC<TvNavbarProps> = ({
               : 'ring-1 ring-white/25 opacity-95 hover:opacity-100'
           }`}
         >
-          <img
+          <FallbackAvatarImg
             src={userAvatar}
+            isLoggedIn={isLoggedIn}
             alt={userName || 'Profile'}
-            referrerPolicy="no-referrer"
             className="w-full h-full object-cover"
           />
         </button>

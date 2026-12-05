@@ -67,10 +67,35 @@ const tryNativeOrientationLock = async (
   return false;
 };
 
+export const isStandalonePwa = (): boolean => {
+  if (typeof window === 'undefined') return false;
+  try {
+    if (
+      typeof window.matchMedia === 'function' &&
+      (window.matchMedia('(display-mode: standalone)').matches ||
+        window.matchMedia('(display-mode: fullscreen)').matches ||
+        window.matchMedia('(display-mode: minimal-ui)').matches)
+    ) {
+      return true;
+    }
+    if ((window.navigator as Navigator & { standalone?: boolean }).standalone === true) {
+      return true;
+    }
+  } catch {
+    // ignore
+  }
+  return false;
+};
+
 const requestImmersiveFullscreen = (
   fullscreenTarget?: HTMLElement | null
 ): Promise<boolean> => {
   if (typeof document === 'undefined') return Promise.resolve(false);
+  // In an installed mobile PWA (standalone/fullscreen display-mode), skip DOM requestFullscreen()
+  // so Android/WebAPK does not show the system "Drag from top and press back" fullscreen toast.
+  if (isStandalonePwa()) {
+    return Promise.resolve(false);
+  }
   const doc = document as Document & {
     webkitFullscreenElement?: Element | null;
   };

@@ -1,4 +1,63 @@
+import { useEffect, useState } from 'react';
 import { WatchProgressItem } from './watchProgress';
+
+export const DEFAULT_TRANSPARENT_AVATAR_URL = '/default-avatar.png';
+export type DefaultAvatarMode = 'default_png' | 'custom_url';
+
+export interface DefaultAvatarSettingsLike {
+  defaultAvatarMode?: DefaultAvatarMode;
+  defaultAvatarCustomUrl?: string;
+}
+
+export function resolveDefaultAvatarUrl(settings?: DefaultAvatarSettingsLike | null): string {
+  let mode = settings?.defaultAvatarMode;
+  let customUrl = settings?.defaultAvatarCustomUrl;
+
+  if (!settings && typeof window !== 'undefined') {
+    try {
+      const raw = localStorage.getItem('cineflix_settings');
+      if (raw) {
+        const parsed = JSON.parse(raw);
+        if (parsed && typeof parsed === 'object') {
+          mode = parsed.defaultAvatarMode;
+          customUrl = parsed.defaultAvatarCustomUrl;
+        }
+      }
+    } catch {}
+  }
+
+  const cleanCustom = typeof customUrl === 'string' ? customUrl.trim() : '';
+  if (mode === 'custom_url' && cleanCustom) {
+    return cleanCustom;
+  }
+  return DEFAULT_TRANSPARENT_AVATAR_URL;
+}
+
+export function useResolvedDefaultAvatarUrl(
+  explicitSettings?: DefaultAvatarSettingsLike | null
+): string {
+  const [resolvedUrl, setResolvedUrl] = useState<string>(() =>
+    resolveDefaultAvatarUrl(explicitSettings)
+  );
+
+  useEffect(() => {
+    setResolvedUrl(resolveDefaultAvatarUrl(explicitSettings));
+  }, [explicitSettings?.defaultAvatarMode, explicitSettings?.defaultAvatarCustomUrl]);
+
+  useEffect(() => {
+    const syncFromStorage = () => {
+      setResolvedUrl(resolveDefaultAvatarUrl(explicitSettings));
+    };
+    window.addEventListener('cineflix_branding_change', syncFromStorage);
+    window.addEventListener('storage', syncFromStorage);
+    return () => {
+      window.removeEventListener('cineflix_branding_change', syncFromStorage);
+      window.removeEventListener('storage', syncFromStorage);
+    };
+  }, [explicitSettings]);
+
+  return resolvedUrl;
+}
 
 export const MAX_ACCOUNT_PROFILES = 5;
 export const PROFILES_STORAGE_KEY = 'dizi_account_profiles_v1';

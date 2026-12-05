@@ -85,12 +85,15 @@ interface DetailModalProps {
   onNavigateInternal?: (path: string) => void;
 }
 
+const EMPTY_DETAIL_SHOWS: Show[] = [];
+const EMPTY_DETAIL_STRINGS: string[] = [];
+
 export const DetailModal: React.FC<DetailModalProps> = ({
   show,
-  allShows = [],
+  allShows = EMPTY_DETAIL_SHOWS,
   adminSettings,
   isInWatchlist,
-  watchlist = [],
+  watchlist = EMPTY_DETAIL_STRINGS,
   watchProgress,
   onToggleWatchlist,
   onClose,
@@ -105,7 +108,7 @@ export const DetailModal: React.FC<DetailModalProps> = ({
   initialTrailerId = null,
   initialSubView = 'main',
   onSubViewChange,
-  top10ShowIds = [],
+  top10ShowIds = EMPTY_DETAIL_STRINGS,
   isGlobalMuted = false,
   onToggleGlobalMute,
   isFullPlayerOpen = false,
@@ -168,9 +171,13 @@ export const DetailModal: React.FC<DetailModalProps> = ({
   const [localWatchlist, setLocalWatchlist] = useState<string[]>(watchlist || []);
   const [watchlistToast, setWatchlistToast] = useState<{ id: string; message: string } | null>(null);
 
+  const watchlistResetKey = (watchlist || EMPTY_DETAIL_STRINGS).join('|');
   useEffect(() => {
-    setLocalWatchlist(watchlist || []);
-  }, [watchlist]);
+    const next = watchlist || EMPTY_DETAIL_STRINGS;
+    setLocalWatchlist((prev) =>
+      prev.length === next.length && prev.every((id, idx) => id === next[idx]) ? prev : next
+    );
+  }, [watchlistResetKey, watchlist]);
 
   // Find initial episode if provided in deep link
   const initialFoundEpisode = useMemo(() => {
@@ -289,13 +296,13 @@ export const DetailModal: React.FC<DetailModalProps> = ({
     [show, watchProgress]
   );
 
-  // Mobile scroll-linked back button vertical offset (0 = top resting position, -60 = scrolled away)
-  const [mobileBackBtnOffsetY, setMobileBackBtnOffsetY] = useState<number>(0);
+  // Mobile scroll-linked back button visibility (hides smoothly upward on downward scroll, slides back down on upward scroll)
+  const [isMobileBackBtnHidden, setIsMobileBackBtnHidden] = useState<boolean>(false);
   const mobileLastScrollTopRef = useRef<number>(0);
   const [mobileTrailerAspect, setMobileTrailerAspect] = useState<number>(16 / 9);
 
   useEffect(() => {
-    setMobileBackBtnOffsetY(0);
+    setIsMobileBackBtnHidden(false);
     mobileLastScrollTopRef.current = 0;
     setMobileTrailerAspect(16 / 9);
   }, [show.id, isMobileLayout]);
@@ -312,17 +319,16 @@ export const DetailModal: React.FC<DetailModalProps> = ({
       const delta = currentTop - mobileLastScrollTopRef.current;
       mobileLastScrollTopRef.current = currentTop;
 
-      if (currentTop <= 2) {
-        setMobileBackBtnOffsetY(0);
+      if (currentTop <= 8) {
+        setIsMobileBackBtnHidden(false);
         return;
       }
 
-      if (Math.abs(delta) < 0.5) return;
-
-      setMobileBackBtnOffsetY((prev) => {
-        const next = prev - delta;
-        return Math.max(-60, Math.min(0, next));
-      });
+      if (delta > 3 && currentTop > 12) {
+        setIsMobileBackBtnHidden(true);
+      } else if (delta < -3) {
+        setIsMobileBackBtnHidden(false);
+      }
     };
 
     sc.addEventListener('scroll', handleMobileScroll, { passive: true });
@@ -406,6 +412,27 @@ export const DetailModal: React.FC<DetailModalProps> = ({
     }
     setSeasonSheetDragY(0);
   };
+  const handleSeasonMouseDown = (e: React.MouseEvent) => {
+    if (e.button !== 0) return;
+    e.preventDefault();
+    seasonTouchStartYRef.current = e.clientY;
+    setIsSeasonSheetDragging(true);
+    const onMove = (ev: MouseEvent) => {
+      const delta = ev.clientY - seasonTouchStartYRef.current;
+      setSeasonSheetDragY(delta > 0 ? delta : 0);
+    };
+    const onUp = (ev: MouseEvent) => {
+      window.removeEventListener('mousemove', onMove);
+      window.removeEventListener('mouseup', onUp);
+      setIsSeasonSheetDragging(false);
+      if (ev.clientY - seasonTouchStartYRef.current > 60) {
+        setIsMobileSeasonDropdownOpen(false);
+      }
+      setSeasonSheetDragY(0);
+    };
+    window.addEventListener('mousemove', onMove);
+    window.addEventListener('mouseup', onUp);
+  };
 
   const [isShareModalOpen, setIsShareModalOpen] = useState<boolean>(false);
 
@@ -434,6 +461,7 @@ export const DetailModal: React.FC<DetailModalProps> = ({
   const [isMobileTrailerMuted, setIsMobileTrailerMuted] = useState<boolean>(isMuted);
   const [showPosterAfterPause, setShowPosterAfterPause] = useState<boolean>(false);
   const [hasMobileVideoFrame, setHasMobileVideoFrame] = useState<boolean>(false);
+  const [mobileTapFlash, setMobileTapFlash] = useState<'play' | 'pause' | null>(null);
   const mobileVideoRef = useRef<HTMLVideoElement>(null);
   const mobileSavedTimeRef = useRef<number>(getResumableMoreInfoPreviewTime(show.id));
   const pendingDesktopResumeTimeRef = useRef<number>(getResumableMoreInfoPreviewTime(show.id));
@@ -442,9 +470,21 @@ export const DetailModal: React.FC<DetailModalProps> = ({
   const mobileAutoplayCanceledRef = useRef<boolean>(false);
   const mobileAutoplay2sTimerRef = useRef<number | null>(null);
   const mobileAutoplay5sTimerRef = useRef<number | null>(null);
+  const mobileTapFlashTimerRef = useRef<number | null>(null);
 
   const mobileControlsTimerRef = useRef<number | null>(null);
   const mobilePausePosterTimerRef = useRef<number | null>(null);
+
+  const triggerMobileTapFlash = (mode: 'play' | 'pause') => {
+    setMobileTapFlash(mode);
+    if (mobileTapFlashTimerRef.current) {
+      window.clearTimeout(mobileTapFlashTimerRef.current);
+    }
+    mobileTapFlashTimerRef.current = window.setTimeout(() => {
+      setMobileTapFlash(null);
+      mobileTapFlashTimerRef.current = null;
+    }, 450);
+  };
 
   const clearMobileAutoplayTimers = () => {
     if (mobileAutoplay2sTimerRef.current) {
@@ -476,6 +516,9 @@ export const DetailModal: React.FC<DetailModalProps> = ({
       clearMobileAutoplayTimers();
       clearMobileControlsTimer();
       clearMobilePausePosterTimer();
+      if (mobileTapFlashTimerRef.current) {
+        window.clearTimeout(mobileTapFlashTimerRef.current);
+      }
     };
   }, []);
 
@@ -1229,12 +1272,38 @@ export const DetailModal: React.FC<DetailModalProps> = ({
     infoPageTouchStartYRef.current = null;
   };
 
+  const handleInfoPageMouseDown = (e: React.MouseEvent) => {
+    if (e.button !== 0) return;
+    e.preventDefault();
+    const startY = e.clientY;
+    infoPageTouchStartYRef.current = startY;
+    setIsInfoPageDragging(true);
+    const onMove = (ev: MouseEvent) => {
+      const deltaY = ev.clientY - startY;
+      setInfoPageDragY(deltaY > 0 ? deltaY : 0);
+    };
+    const onUp = (ev: MouseEvent) => {
+      window.removeEventListener('mousemove', onMove);
+      window.removeEventListener('mouseup', onUp);
+      const sheetHeight = infoPageContainerRef.current?.offsetHeight || 400;
+      if (ev.clientY - startY > sheetHeight * 0.3) {
+        setIsMobileInfoPageOpen(false);
+      }
+      setInfoPageDragY(0);
+      setIsInfoPageDragging(false);
+      infoPageTouchStartYRef.current = null;
+    };
+    window.addEventListener('mousemove', onMove);
+    window.addEventListener('mouseup', onUp);
+  };
+
   const handleStartMobileTrailer = (e?: React.MouseEvent, isAutoTriggered = false) => {
     e?.stopPropagation();
     if (!currentVideoSrc) return;
     if (!isAutoTriggered) {
       mobileAutoplayCanceledRef.current = true;
       clearMobileAutoplayTimers();
+      triggerMobileTapFlash('play');
     }
     clearMobilePausePosterTimer();
     setShowPosterAfterPause(false);
@@ -1243,8 +1312,10 @@ export const DetailModal: React.FC<DetailModalProps> = ({
     setIsMobileTrailerControlsVisible(true);
     const v = mobileVideoRef.current;
     if (v) {
-      if (v.readyState < 3) {
+      if (hasMobileVideoFrame && v.readyState < 3) {
         setIsMobileTrailerLoading(true);
+      } else {
+        setIsMobileTrailerLoading(false);
       }
       if (mobileSavedTimeRef.current > 0 && Math.abs(v.currentTime - mobileSavedTimeRef.current) > 0.25) {
         try {
@@ -1287,8 +1358,11 @@ export const DetailModal: React.FC<DetailModalProps> = ({
     if (v.paused) {
       clearMobilePausePosterTimer();
       setShowPosterAfterPause(false);
-      if (v.readyState < 3) {
+      triggerMobileTapFlash('play');
+      if (hasMobileVideoFrame && v.readyState < 3) {
         setIsMobileTrailerLoading(true);
+      } else {
+        setIsMobileTrailerLoading(false);
       }
       if (mobileSavedTimeRef.current > 0 && Math.abs(v.currentTime - mobileSavedTimeRef.current) > 0.25) {
         try {
@@ -1311,6 +1385,7 @@ export const DetailModal: React.FC<DetailModalProps> = ({
       setIsMobileTrailerPlaying(false);
       setIsMobileTrailerLoading(false);
       setIsMobileTrailerControlsVisible(true);
+      triggerMobileTapFlash('pause');
       mobilePausePosterTimerRef.current = window.setTimeout(() => {
         setShowPosterAfterPause(true);
         mobilePausePosterTimerRef.current = null;
@@ -1329,8 +1404,9 @@ export const DetailModal: React.FC<DetailModalProps> = ({
     mobileSavedTimeRef.current = 0;
     setIsMobileTrailerEnded(false);
     setHasStartedTrailer(true);
-    setIsMobileTrailerLoading(true);
+    setIsMobileTrailerLoading(false);
     setIsMobileTrailerControlsVisible(true);
+    triggerMobileTapFlash('play');
     const v = mobileVideoRef.current;
     if (v) {
       v.currentTime = 0;
@@ -1620,7 +1696,7 @@ export const DetailModal: React.FC<DetailModalProps> = ({
       isPausedByScrollRef.current = false;
       setIsPausedByScroll(false);
       mobileLastScrollTopRef.current = 0;
-      setMobileBackBtnOffsetY(0);
+      setIsMobileBackBtnHidden(false);
     }
   }, [isFullPlayerOpen]);
 
@@ -1887,8 +1963,11 @@ export const DetailModal: React.FC<DetailModalProps> = ({
 
   const handleShare = async (e?: React.MouseEvent) => {
     e?.stopPropagation();
-    // Pause any active desktop or mobile preview video immediately when Share is clicked
-    if (videoRef.current && !videoRef.current.paused) {
+    const isMinimalShare = (adminSettings?.shareStyle || 'classic') === 'minimal';
+    const isMobileNow = detectIsMobileDevice();
+
+    // In 2nd desktop share style, keep the background preview playing continuously
+    if (!isMinimalShare && videoRef.current && !videoRef.current.paused) {
       videoRef.current.pause();
       setIsVideoPlaying(false);
     }
@@ -1898,10 +1977,16 @@ export const DetailModal: React.FC<DetailModalProps> = ({
       mobileVideoRef.current.pause();
       setIsMobileTrailerPlaying(false);
     }
+
+    if (isMinimalShare && isMobileNow) {
+      setIsShareModalOpen(true);
+      return;
+    }
+
     const handledNatively = await shareShowNative(
       show,
       adminSettings?.platformName || 'Dizi Urdu',
-      detectIsMobileDevice()
+      isMobileNow
     );
     if (!handledNatively) {
       setIsShareModalOpen(true);
@@ -2197,8 +2282,7 @@ export const DetailModal: React.FC<DetailModalProps> = ({
   }, [shouldLoadPreview, currentVideoSrc, isPreviewEnded, isPaused, isFullPlayerOpen]);
 
   // Mobile More Info Preview Preload & Autoplay:
-  // Preloads stream immediately; shows loading spinner in play button while buffering;
-  // starts playback at 2s if already loaded, otherwise waits and starts at 5s.
+  // Preloads stream cleanly with ZERO initial loading spinner; auto-starts strictly at 5s.
   useEffect(() => {
     if (!isMobileLayout || !currentVideoSrc || isPaused || isFullPlayerOpen) {
       return;
@@ -2210,7 +2294,7 @@ export const DetailModal: React.FC<DetailModalProps> = ({
     mobileAutoplayCanceledRef.current = false;
     const initiallyReady = video.readyState >= 3;
     mobilePreviewReadyRef.current = initiallyReady;
-    setIsMobileTrailerLoading(!initiallyReady);
+    setIsMobileTrailerLoading(false);
 
     const markReady = () => {
       mobilePreviewReadyRef.current = true;
@@ -2246,19 +2330,6 @@ export const DetailModal: React.FC<DetailModalProps> = ({
       if (!v) return;
       handleStartMobileTrailer(undefined, true);
     };
-
-    mobileAutoplay2sTimerRef.current = window.setTimeout(() => {
-      mobileAutoplay2sTimerRef.current = null;
-      const v = mobileVideoRef.current;
-      const isAlreadyLoaded = Boolean(mobilePreviewReadyRef.current || (v && v.readyState >= 3));
-      if (isAlreadyLoaded) {
-        if (mobileAutoplay5sTimerRef.current) {
-          window.clearTimeout(mobileAutoplay5sTimerRef.current);
-          mobileAutoplay5sTimerRef.current = null;
-        }
-        triggerAutoplay();
-      }
-    }, 2000);
 
     mobileAutoplay5sTimerRef.current = window.setTimeout(() => {
       mobileAutoplay5sTimerRef.current = null;
@@ -2842,7 +2913,7 @@ export const DetailModal: React.FC<DetailModalProps> = ({
                   onClick={toggleSound}
                   onPointerDown={(e) => e.stopPropagation()}
                   onTouchStart={(e) => e.stopPropagation()}
-                  className="relative before:content-[''] before:absolute before:-inset-3 w-8 h-8 md:w-9 md:h-9 rounded-full bg-black/25 hover:bg-black/45 text-white border border-white/20 flex items-center justify-center transition-colors cursor-pointer backdrop-blur-none shadow-md"
+                  className="relative before:content-[''] before:absolute before:-inset-3 w-8 h-8 md:w-9 md:h-9 rounded-full bg-black/25 hover:bg-black/40 text-white border-0 flex items-center justify-center transition-colors cursor-pointer backdrop-blur-none shadow-md"
                   aria-label="Toggle audio"
                 >
                   {isMuted ? <VolumeX className="w-4 h-4" /> : <Volume2 className="w-4 h-4" />}
@@ -3273,8 +3344,8 @@ export const DetailModal: React.FC<DetailModalProps> = ({
                       fallbackClassName="w-full h-full bg-[#181818] flex items-center justify-center p-3 text-center select-none"
                       className="w-full h-full object-cover"
                     />
-                    {/* Centered Circular White Ring Play Button */}
-                    <div className="absolute inset-0 bg-black/25 flex items-center justify-center">
+                    {/* Centered Circular White Ring Play Button (hover only) */}
+                    <div className="absolute inset-0 bg-black/25 flex items-center justify-center opacity-0 group-hover:opacity-100 transition-opacity duration-200 pointer-events-none">
                       <div className="w-12 h-12 rounded-full border-2 border-white bg-black/60 flex items-center justify-center shadow-lg">
                         <svg className="w-5 h-5 fill-white text-white ml-0.5" viewBox="0 0 24 24">
                           <polygon points="6,4 20,12 6,20" />
@@ -3442,7 +3513,7 @@ export const DetailModal: React.FC<DetailModalProps> = ({
             className="bg-black min-h-[100dvh] pb-14 relative flex flex-col flex-1"
           >
             {/* Mobile Scroll-Linked Thin Shadowless Back Button:
-                Moves away naturally while scrolling down, and smoothly returns to its exact top resting position on even a slight scroll up */}
+                Hides smoothly upward when scrolling down, and slides smoothly down from the top on upward scroll */}
             {!isMobileOpeningHidingContent && !isMobileInfoPageOpen && !isMobileSeasonDropdownOpen && (
               <button
                 onClick={(e) => {
@@ -3450,11 +3521,14 @@ export const DetailModal: React.FC<DetailModalProps> = ({
                   triggerMobileClose('back_button', false);
                 }}
                 style={{
-                  transform: `translate3d(0, ${mobileBackBtnOffsetY}px, 0)`,
-                  opacity: mobileBackBtnOffsetY <= -52 ? 0 : 1,
-                  pointerEvents: mobileBackBtnOffsetY <= -44 ? 'none' : 'auto'
+                  transform: isMobileBackBtnHidden
+                    ? 'translate3d(0, calc(-100% - env(safe-area-inset-top) - 24px), 0)'
+                    : 'translate3d(0, 0, 0)',
+                  opacity: isMobileBackBtnHidden ? 0 : 1,
+                  pointerEvents: isMobileBackBtnHidden ? 'none' : 'auto',
+                  transition: 'transform 240ms cubic-bezier(0.22, 1, 0.36, 1), opacity 180ms ease'
                 }}
-                className="fixed top-3 left-2.5 z-[70] p-1 bg-transparent hover:bg-transparent shadow-none text-white flex items-center justify-center cursor-pointer active:scale-90 transition-opacity duration-150"
+                className="fixed top-[max(calc(env(safe-area-inset-top)+8px),12px)] left-2.5 z-[70] min-w-[44px] min-h-[44px] p-1.5 bg-transparent hover:bg-transparent shadow-none text-white flex items-center justify-center cursor-pointer active:scale-90"
                 aria-label="Back"
               >
                 <ChevronLeft className="w-7 h-7 stroke-[1.75] text-white" />
@@ -3479,7 +3553,11 @@ export const DetailModal: React.FC<DetailModalProps> = ({
                       mobilePreviewReadyRef.current = true;
                       setIsMobileTrailerLoading(false);
                     }}
-                    onWaiting={() => setIsMobileTrailerLoading(true)}
+                    onWaiting={() => {
+                      if (hasStartedTrailer && hasMobileVideoFrame) {
+                        setIsMobileTrailerLoading(true);
+                      }
+                    }}
                     onPlaying={() => {
                       notifyPreviewStarted(getMoreInfoPreviewKey(show.id));
                       mobilePreviewReadyRef.current = true;
@@ -3487,7 +3565,11 @@ export const DetailModal: React.FC<DetailModalProps> = ({
                       setIsMobileTrailerLoading(false);
                       setIsMobileTrailerPlaying(true);
                     }}
-                    onSeeking={() => setIsMobileTrailerLoading(true)}
+                    onSeeking={() => {
+                      if (hasStartedTrailer && hasMobileVideoFrame) {
+                        setIsMobileTrailerLoading(true);
+                      }
+                    }}
                     onSeeked={() => setIsMobileTrailerLoading(false)}
                     onTimeUpdate={() => {
                       if (mobileVideoRef.current) {
@@ -3799,64 +3881,56 @@ export const DetailModal: React.FC<DetailModalProps> = ({
 
               const mobilePreviewControlButtons = (
                 <>
-                  {currentVideoSrc && hasStartedTrailer && !isMobileTrailerEnded && (
-                    <button
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        handleToggleMobileMute(e);
-                      }}
-                      onPointerDown={(e) => e.stopPropagation()}
-                      onTouchStart={(e) => e.stopPropagation()}
-                      className="absolute top-3 right-3 z-30 before:content-[''] before:absolute before:-inset-3 w-8 h-8 rounded-full bg-black/35 hover:bg-black/55 border-0 text-white flex items-center justify-center cursor-pointer active:scale-95 transition-transform"
-                      aria-label="Toggle mute"
-                    >
-                      {isMobileTrailerMuted ? <VolumeX className="w-4 h-4" /> : <Volume2 className="w-4 h-4" />}
-                    </button>
-                  )}
-
-                  {currentVideoSrc && (
-                    <div
-                      className={`absolute ${
-                        isDetailMobileLandscape ? 'bottom-[18px]' : 'bottom-[7px]'
-                      } right-3 z-30 flex items-center`}
-                    >
-                      <button
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          if (isMobileTrailerEnded) {
-                            handleMobileTrailerReplay(e);
-                          } else if (!hasStartedTrailer) {
-                            handleStartMobileTrailer(e);
-                          } else {
-                            handleToggleMobileTrailerPlay(e);
-                          }
-                        }}
-                        className="w-8 h-8 rounded-full bg-black/35 hover:bg-black/55 text-white border border-white/15 flex items-center justify-center cursor-pointer shadow-md active:scale-95 transition-transform"
-                        aria-label={
-                          isMobileTrailerEnded
-                            ? 'Replay preview'
-                            : isMobileTrailerPlaying
-                            ? 'Pause preview'
-                            : 'Play preview'
-                        }
-                      >
-                        {isMobileTrailerLoading ? (
-                          <div className="w-4 h-4 border-2 border-white/25 border-t-white rounded-full animate-spin" />
-                        ) : isMobileTrailerEnded ? (
-                          <RotateCcw className="w-3.5 h-3.5 text-white" />
-                        ) : isMobileTrailerPlaying ? (
-                          <svg className="w-3.5 h-3.5 fill-white text-white" viewBox="0 0 24 24">
+                  {/* Centered BG-less buffering spinner (only during mid-play buffering once video frame exists) OR centered tap-flash play/pause indicator */}
+                  {currentVideoSrc &&
+                  hasStartedTrailer &&
+                  hasMobileVideoFrame &&
+                  isMobileTrailerLoading &&
+                  !isMobileTrailerEnded ? (
+                    <div className="absolute inset-0 flex items-center justify-center pointer-events-none z-30">
+                      <div className="w-11 h-11 border-[3px] border-white/25 border-t-white rounded-full animate-spin drop-shadow-[0_2px_10px_rgba(0,0,0,0.45)]" />
+                    </div>
+                  ) : mobileTapFlash ? (
+                    <div className="absolute inset-0 flex items-center justify-center pointer-events-none z-30">
+                      <div className="bg-transparent border-0 text-white/95 drop-shadow-[0_2px_10px_rgba(0,0,0,0.45)] flex items-center justify-center animate-in fade-in zoom-in-75 duration-200">
+                        {mobileTapFlash === 'pause' ? (
+                          <svg className="w-12 h-12 fill-current" viewBox="0 0 24 24">
                             <rect x="5" y="4" width="4.8" height="16" rx="1" />
                             <rect x="14.2" y="4" width="4.8" height="16" rx="1" />
                           </svg>
                         ) : (
-                          <svg className="w-3.5 h-3.5 fill-white text-white ml-0.5" viewBox="0 0 24 24">
+                          <svg className="w-12 h-12 fill-current ml-1" viewBox="0 0 24 24">
                             <polygon points="6,4 20,12 6,20" />
                           </svg>
                         )}
-                      </button>
+                      </div>
                     </div>
-                  )}
+                  ) : null}
+
+                  {/* Bottom-Right BG-less Mute/Unmute Toggle (visible ONLY while actively playing or mid-play buffering) */}
+                  {currentVideoSrc &&
+                    (isMobileTrailerPlaying ||
+                      (hasStartedTrailer && hasMobileVideoFrame && isMobileTrailerLoading)) &&
+                    !isMobileTrailerEnded && (
+                      <button
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          handleToggleMobileMute(e);
+                        }}
+                        onPointerDown={(e) => e.stopPropagation()}
+                        onTouchStart={(e) => e.stopPropagation()}
+                        className={`absolute ${
+                          isDetailMobileLandscape ? 'bottom-[18px]' : 'bottom-[7px]'
+                        } right-3 z-30 before:content-[''] before:absolute before:-inset-3 w-8 h-8 rounded-full bg-transparent hover:bg-black/25 border-0 text-white flex items-center justify-center cursor-pointer active:scale-95 transition-all`}
+                        aria-label="Toggle mute"
+                      >
+                        {isMobileTrailerMuted ? (
+                          <VolumeX className="w-4 h-4 drop-shadow-[0_1px_4px_rgba(0,0,0,0.8)]" />
+                        ) : (
+                          <Volume2 className="w-4 h-4 drop-shadow-[0_1px_4px_rgba(0,0,0,0.8)]" />
+                        )}
+                      </button>
+                    )}
                 </>
               );
 
@@ -3990,7 +4064,11 @@ export const DetailModal: React.FC<DetailModalProps> = ({
                           mobilePreviewReadyRef.current = true;
                           setIsMobileTrailerLoading(false);
                         }}
-                        onWaiting={() => setIsMobileTrailerLoading(true)}
+                        onWaiting={() => {
+                          if (hasStartedTrailer && hasMobileVideoFrame) {
+                            setIsMobileTrailerLoading(true);
+                          }
+                        }}
                         onPlaying={() => {
                           notifyPreviewStarted(getMoreInfoPreviewKey(show.id));
                           mobilePreviewReadyRef.current = true;
@@ -3998,7 +4076,11 @@ export const DetailModal: React.FC<DetailModalProps> = ({
                           setIsMobileTrailerLoading(false);
                           setIsMobileTrailerPlaying(true);
                         }}
-                        onSeeking={() => setIsMobileTrailerLoading(true)}
+                        onSeeking={() => {
+                          if (hasStartedTrailer && hasMobileVideoFrame) {
+                            setIsMobileTrailerLoading(true);
+                          }
+                        }}
                         onSeeked={() => setIsMobileTrailerLoading(false)}
                         onTimeUpdate={() => {
                           if (mobileVideoRef.current) {
@@ -4551,11 +4633,12 @@ export const DetailModal: React.FC<DetailModalProps> = ({
         >
           {/* Swiping bar does NOT stick (moves naturally with content when user scrolls down) */}
           <div
-            className="pt-1 pb-1 flex justify-center cursor-grab active:cursor-grabbing touch-none select-none"
+            className="pt-1 pb-2 flex justify-center cursor-grab active:cursor-grabbing touch-none select-none"
             onTouchStart={handleInfoPageTouchStart}
             onTouchMove={handleInfoPageTouchMove}
             onTouchEnd={handleInfoPageTouchEnd}
             onTouchCancel={handleInfoPageTouchEnd}
+            onMouseDown={handleInfoPageMouseDown}
           >
             <div className="w-10 h-1 bg-white/70 hover:bg-white/90 rounded-full shadow-sm" />
           </div>
@@ -4718,6 +4801,7 @@ export const DetailModal: React.FC<DetailModalProps> = ({
             onTouchMove={handleSeasonTouchMove}
             onTouchEnd={handleSeasonTouchEnd}
             onTouchCancel={handleSeasonTouchEnd}
+            onMouseDown={handleSeasonMouseDown}
           >
             <div className="w-10 h-1 bg-zinc-500 hover:bg-zinc-400 rounded-full shrink-0" />
           </div>
@@ -4772,6 +4856,7 @@ export const DetailModal: React.FC<DetailModalProps> = ({
       onClose={() => setIsShareModalOpen(false)}
       show={show}
       platformName={adminSettings?.platformName}
+      shareStyle={adminSettings?.shareStyle || 'classic'}
     />
 
     {/* Origin-Card Flying Poster Overlay (Mobile & Desktop Opening & Direct-to-Card Collapse) */}

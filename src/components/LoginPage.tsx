@@ -76,6 +76,7 @@ interface LoginPageProps {
     phone?: string;
     isSignup?: boolean;
     provider?: 'password' | 'google';
+    photoURL?: string;
     logoRect?: DOMRect | null;
   }) => void;
   onBack: () => void;
@@ -725,6 +726,10 @@ export const LoginPage: React.FC<LoginPageProps> = ({
           name: linkedUser.displayName || undefined,
           isSignup: false,
           provider: 'google',
+          photoURL:
+            linkedUser.photoURL ||
+            linkedUser.providerData.find((p) => p.providerId === 'google.com')?.photoURL ||
+            undefined,
           logoRect,
         });
         return;
@@ -758,8 +763,13 @@ export const LoginPage: React.FC<LoginPageProps> = ({
           uid: outcome.user.uid,
           email: outcome.user.email || '',
           name: outcome.user.displayName || undefined,
-          isSignup: false,
+          isSignup: Boolean(outcome.isNewUser),
           provider: 'google',
+          photoURL:
+            outcome.photoURL ||
+            outcome.user.photoURL ||
+            outcome.user.providerData.find((p) => p.providerId === 'google.com')?.photoURL ||
+            undefined,
           logoRect,
         });
       }

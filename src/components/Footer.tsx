@@ -12,7 +12,9 @@ import {
   Loader2,
   ChevronDown,
   ChevronUp,
-  CheckCircle
+  CheckCircle,
+  ExternalLink,
+  Info
 } from 'lucide-react';
 import { DiziLogo } from './DiziLogo';
 import { Show } from '../types';
@@ -26,6 +28,7 @@ interface FooterProps {
   onOpenSettings?: () => void;
   onRequestContent?: () => void;
   onOpenCategories?: () => void;
+  onNavigateInternal?: (path: string) => void;
   platformName?: string;
   isMyListPage?: boolean;
   transparentBg?: boolean;
@@ -41,14 +44,15 @@ type FooterModalTab =
   | 'cookies'
   | 'ways-to-watch'
   | 'legal-notices'
-  | 'faq'
+  | 'about'
   | 'contact';
 
 const MAX_MESSAGE_LENGTH = 2000;
 
 export const Footer: React.FC<FooterProps> = ({
   platformName = 'Dizi Urdu',
-  transparentBg = false
+  transparentBg = false,
+  onNavigateInternal
 }) => {
   const [activeModal, setActiveModal] = useState<FooterModalTab>(null);
   const [promoteSubmitted, setPromoteSubmitted] = useState(false);
@@ -100,6 +104,23 @@ export const Footer: React.FC<FooterProps> = ({
     setPromoteSubmitted(false);
     setDmcaError(null);
     setContactError(null);
+  };
+
+  const navigateToFullPage = (targetPath: string) => {
+    setActiveModal(null);
+    if (onNavigateInternal) {
+      onNavigateInternal(targetPath);
+    } else if (typeof window !== 'undefined') {
+      try {
+        window.history.pushState(null, '', targetPath);
+        window.dispatchEvent(new PopStateEvent('popstate'));
+      } catch {
+        window.location.href = targetPath;
+      }
+    }
+    if (typeof window !== 'undefined') {
+      window.scrollTo({ top: 0, behavior: 'instant' });
+    }
   };
 
   // Lock background page scroll while any footer modal is open, and handle Escape key
@@ -196,9 +217,79 @@ export const Footer: React.FC<FooterProps> = ({
     }
   };
 
-  if (isMobile) return null;
+  // Compact Mobile Footer rendered at page bottom (ensures legal/privacy links and brand info are accessible on mobile without blocking floating nav)
+  const compactMobileFooter = isMobile ? (
+    <footer
+      className={`relative w-full mt-8 pt-6 px-4 pb-[calc(max(env(safe-area-inset-bottom),16px)+72px)] text-center select-none ${
+        transparentBg ? 'bg-transparent' : 'bg-black'
+      }`}
+    >
+      <div className="max-w-md mx-auto flex flex-col items-center gap-2.5">
+        <div className="max-w-[115px]">
+          <DiziLogo variant="red" size="sm" />
+        </div>
+        <p className="text-[11px] text-zinc-400 leading-relaxed max-w-[290px]">
+          Discover cast, official trailers, and Urdu-dubbed Turkish dramas on {platformName}.
+        </p>
+        <div className="flex flex-wrap items-center justify-center gap-x-4 gap-y-1.5 text-[11px] text-zinc-400 font-medium pt-0.5">
+          <a
+            href="/Privacy-Policy"
+            onClick={(e) => {
+              e.preventDefault();
+              openModal('privacy');
+            }}
+            className="hover:text-white transition-colors underline-offset-2 hover:underline"
+          >
+            Privacy Policy
+          </a>
+          <a
+            href="/Terms-of-Service"
+            onClick={(e) => {
+              e.preventDefault();
+              openModal('terms');
+            }}
+            className="hover:text-white transition-colors underline-offset-2 hover:underline"
+          >
+            Terms of Service
+          </a>
+          <a
+            href="/About"
+            onClick={(e) => {
+              e.preventDefault();
+              openModal('about');
+            }}
+            className="hover:text-white transition-colors underline-offset-2 hover:underline"
+          >
+            About
+          </a>
+          <button
+            type="button"
+            onClick={() => openModal('contact')}
+            className="hover:text-white transition-colors cursor-pointer"
+          >
+            Contact Us
+          </button>
+          <button
+            type="button"
+            onClick={() => openModal('dmca')}
+            className="hover:text-white transition-colors cursor-pointer"
+          >
+            DMCA
+          </button>
+        </div>
+        <p className="text-[10px] text-zinc-500 pt-0.5">
+          © {new Date().getFullYear()} {platformName}, All Rights Reserved
+        </p>
+      </div>
+    </footer>
+  ) : null;
 
-  const isCompactFormModal = activeModal === 'dmca' || activeModal === 'contact';
+  const isCompactFormModal =
+    activeModal === 'dmca' ||
+    activeModal === 'contact' ||
+    activeModal === 'privacy' ||
+    activeModal === 'terms' ||
+    activeModal === 'about';
   const dmcaCanSubmit =
     dmcaName.trim().length > 0 &&
     dmcaEmail.trim().length >= 3 &&
@@ -485,109 +576,139 @@ export const Footer: React.FC<FooterProps> = ({
             </div>
           )}
 
-          {/* 3. HELP CENTER & FAQ */}
-          {(activeModal === 'help' || activeModal === 'faq') && (
+          {/* 3. HELP CENTER */}
+          {activeModal === 'help' && (
             <div className="space-y-5">
               <div className="flex items-center gap-3 pr-8">
                 <div className="w-10 h-10 rounded-xl bg-blue-500/10 border border-blue-500/20 flex items-center justify-center text-blue-500 shrink-0">
                   <HelpCircle className="w-5 h-5" />
                 </div>
                 <div>
-                  <h3 className="text-xl sm:text-2xl font-black text-white">Help Center & FAQ</h3>
-                  <p className="text-xs text-zinc-400">Frequently asked questions about streaming, Urdu dubbing & playback</p>
+                  <h3 className="text-xl sm:text-2xl font-black text-white">Help Center</h3>
+                  <p className="text-xs text-zinc-400">Quick playback, audio, and sharing guidance</p>
                 </div>
               </div>
 
-              <div className="space-y-4 pt-2 text-xs sm:text-sm">
-                <div className="p-4 rounded-xl bg-[#1e1e21] border border-white/[0.06] space-y-1.5">
-                  <h4 className="font-bold text-white text-sm">How do I watch episodes in Urdu dubbing?</h4>
-                  <p className="text-zinc-300 text-xs leading-relaxed">
-                    All historical dramas and movies with the “Urdu Dubbed” tag feature full professional audio in Urdu. Click on any show to open the details modal, select your desired Season and Episode, and press play. You can also switch between official video sources (YouTube 4K, Dailymotion, or Direct HD) from the episode picker.
-                  </p>
-                </div>
+              <div className="space-y-3 pt-1 text-xs sm:text-sm text-zinc-300 leading-relaxed">
+                <p>
+                  For full answers on Urdu dubbing, browser preview audio, watchlist syncing, and title requests, visit the About &amp; FAQ page.
+                </p>
+              </div>
 
-                <div className="p-4 rounded-xl bg-[#1e1e21] border border-white/[0.06] space-y-1.5">
-                  <h4 className="font-bold text-white text-sm">Why doesn't the video preview play sound automatically?</h4>
-                  <p className="text-zinc-300 text-xs leading-relaxed">
-                    Modern web browsers (like Google Chrome, Safari, and Microsoft Edge) restrict unmuted video playback until you interact with the webpage. Simply click anywhere on the page or tap the sound speaker icon in the bottom corner of the hero preview to enjoy uninterrupted high-definition audio.
-                  </p>
-                </div>
-
-                <div className="p-4 rounded-xl bg-[#1e1e21] border border-white/[0.06] space-y-1.5">
-                  <h4 className="font-bold text-white text-sm">Can I share a specific drama directly with my friends?</h4>
-                  <p className="text-zinc-300 text-xs leading-relaxed">
-                    Yes! When you click on any show, {platformName} immediately adds a clean, shareable slug to your browser’s address bar (e.g., <code className="text-[#b81d24]">diziurdu.com/?watch=dirilis-ertugrul</code>). You can copy this link and share it on WhatsApp, Facebook, or Twitter. The recipient will see high-resolution poster artwork and synopsis automatically!
-                  </p>
-                </div>
-
-                <div className="p-4 rounded-xl bg-[#1e1e21] border border-white/[0.06] space-y-1.5">
-                  <h4 className="font-bold text-white text-sm">How can I request a new Turkish drama?</h4>
-                  <p className="text-zinc-300 text-xs leading-relaxed">
-                    Open the "Request Content" option from your Profile menu or Settings. Type the movie, series, or episode title you'd like to watch, and our content curation team will review it directly in our queue.
-                  </p>
-                </div>
+              <div className="pt-4 border-t border-white/[0.08] flex items-center justify-end">
+                <a
+                  href="/About"
+                  onClick={(e) => {
+                    e.preventDefault();
+                    navigateToFullPage('/About');
+                  }}
+                  className="inline-flex items-center justify-center gap-2.5 px-7 py-3 rounded-full bg-[#0066FF] hover:bg-[#1a75ff] active:scale-[0.98] text-white font-medium text-[17px] leading-none transition-all cursor-pointer shadow-sm whitespace-nowrap shrink-0"
+                >
+                  <span>Go</span>
+                  <ExternalLink className="w-[19px] h-[19px] stroke-[2.2]" aria-hidden="true" />
+                </a>
               </div>
             </div>
           )}
 
-          {/* 4. PRIVACY POLICY */}
-          {activeModal === 'privacy' && (
-            <div className="space-y-5">
+          {/* 4. ABOUT (Replaces FAQ modal — concise summary + Go button to /About with FAQ) */}
+          {activeModal === 'about' && (
+            <div className="space-y-4">
               <div className="flex items-center gap-3 pr-8">
-                <div className="w-10 h-10 rounded-xl bg-purple-500/10 border border-purple-500/20 flex items-center justify-center text-purple-500 shrink-0">
+                <div className="w-10 h-10 rounded-xl bg-blue-500/10 border border-blue-500/20 flex items-center justify-center text-blue-400 shrink-0">
+                  <Info className="w-5 h-5" />
+                </div>
+                <div>
+                  <h3 className="text-xl font-black text-white">About {platformName}</h3>
+                  <p className="text-xs text-zinc-400">Platform overview &amp; FAQ • dizi.dawod.pk</p>
+                </div>
+              </div>
+
+              <p className="text-xs sm:text-sm text-zinc-300 leading-relaxed">
+                {platformName} curates Turkish dramas, films, cast profiles, and Urdu-dubbed guides for seamless viewing across web, mobile, and TV. Open the full About page to explore platform details and frequently asked questions.
+              </p>
+
+              <div className="pt-3 border-t border-white/[0.08] flex items-center justify-between gap-4">
+                <span className="text-xs text-zinc-400">Open full About &amp; FAQ page</span>
+                <a
+                  href="/About"
+                  onClick={(e) => {
+                    e.preventDefault();
+                    navigateToFullPage('/About');
+                  }}
+                  className="inline-flex items-center justify-center gap-2.5 px-7 py-3 rounded-full bg-[#0066FF] hover:bg-[#1a75ff] active:scale-[0.98] text-white font-medium text-[17px] leading-none transition-all cursor-pointer shadow-sm whitespace-nowrap shrink-0"
+                >
+                  <span>Go</span>
+                  <ExternalLink className="w-[19px] h-[19px] stroke-[2.2]" aria-hidden="true" />
+                </a>
+              </div>
+            </div>
+          )}
+
+          {/* 5. PRIVACY POLICY (Concise summary + Go button to /Privacy-Policy) */}
+          {activeModal === 'privacy' && (
+            <div className="space-y-4">
+              <div className="flex items-center gap-3 pr-8">
+                <div className="w-10 h-10 rounded-xl bg-purple-500/10 border border-purple-500/20 flex items-center justify-center text-purple-400 shrink-0">
                   <Lock className="w-5 h-5" />
                 </div>
                 <div>
-                  <h3 className="text-xl sm:text-2xl font-black text-white">Privacy Policy</h3>
-                  <p className="text-xs text-zinc-400">Effective Date: October 2026 • {platformName} (diziurdu.com)</p>
+                  <h3 className="text-xl font-black text-white">Privacy Policy</h3>
+                  <p className="text-xs text-zinc-400">Effective October 2026 • {platformName}</p>
                 </div>
               </div>
 
-              <div className="text-xs sm:text-sm text-zinc-300 leading-relaxed space-y-4 pt-2">
-                <p>
-                  Your privacy is critically important to us. This Privacy Policy outlines the types of information {platformName} collects, how we use it, and how your data is secured when visiting diziurdu.com.
-                </p>
-                <h4 className="font-bold text-white text-xs uppercase tracking-wider">1. Information We Collect</h4>
-                <p className="text-xs">
-                  We collect minimal personal data necessary to provide a personalized streaming experience. This includes locally stored viewing preferences (My List watchlist, audio mute toggle, playback timestamps), anonymized browser telemetry to optimize video playback performance, and correspondence if you contact our support team.
-                </p>
-                <h4 className="font-bold text-white text-xs uppercase tracking-wider">2. Data Security & Storage</h4>
-                <p className="text-xs">
-                  {platformName} does not sell, lease, or rent your personal information to third parties. Watchlist bookmarks and preferences are stored safely on your client browser using local storage sandboxing.
-                </p>
-                <h4 className="font-bold text-white text-xs uppercase tracking-wider">3. Third-Party Embeds</h4>
-                <p className="text-xs">
-                  Official video trailers and episodes embedded via YouTube or Dailymotion are governed by their respective privacy policies. We utilize strict referrer-policy protection to safeguard user anonymity.
-                </p>
+              <p className="text-xs sm:text-sm text-zinc-300 leading-relaxed">
+                {platformName} collects only the account and viewing preferences needed to sync your profile, watchlist, and playback progress, and never sells your personal information. Read the complete policy on the full page.
+              </p>
+
+              <div className="pt-3 border-t border-white/[0.08] flex items-center justify-between gap-4">
+                <span className="text-xs text-zinc-400">View full Privacy Policy</span>
+                <a
+                  href="/Privacy-Policy"
+                  onClick={(e) => {
+                    e.preventDefault();
+                    navigateToFullPage('/Privacy-Policy');
+                  }}
+                  className="inline-flex items-center justify-center gap-2.5 px-7 py-3 rounded-full bg-[#0066FF] hover:bg-[#1a75ff] active:scale-[0.98] text-white font-medium text-[17px] leading-none transition-all cursor-pointer shadow-sm whitespace-nowrap shrink-0"
+                >
+                  <span>Go</span>
+                  <ExternalLink className="w-[19px] h-[19px] stroke-[2.2]" aria-hidden="true" />
+                </a>
               </div>
             </div>
           )}
 
-          {/* 5. TERMS OF USE */}
+          {/* 6. TERMS OF SERVICE (Concise summary + Go button to /Terms-of-Service) */}
           {activeModal === 'terms' && (
-            <div className="space-y-5">
+            <div className="space-y-4">
               <div className="flex items-center gap-3 pr-8">
-                <div className="w-10 h-10 rounded-xl bg-emerald-500/10 border border-emerald-500/20 flex items-center justify-center text-emerald-500 shrink-0">
+                <div className="w-10 h-10 rounded-xl bg-emerald-500/10 border border-emerald-500/20 flex items-center justify-center text-emerald-400 shrink-0">
                   <FileText className="w-5 h-5" />
                 </div>
                 <div>
-                  <h3 className="text-xl sm:text-2xl font-black text-white">Terms of Use</h3>
-                  <p className="text-xs text-zinc-400">Agreement for Accessing {platformName} (diziurdu.com)</p>
+                  <h3 className="text-xl font-black text-white">Terms of Service</h3>
+                  <p className="text-xs text-zinc-400">Personal streaming terms • {platformName}</p>
                 </div>
               </div>
 
-              <div className="text-xs sm:text-sm text-zinc-300 leading-relaxed space-y-4 pt-2">
-                <p>
-                  By accessing or using {platformName} at diziurdu.com, you agree to be bound by these Terms of Use and all applicable laws and regulations in the Islamic Republic of Pakistan and internationally.
-                </p>
-                <h4 className="font-bold text-white text-xs uppercase tracking-wider">1. License & Personal Use</h4>
-                <p className="text-xs">
-                  {platformName} grants you a revocable, non-exclusive, non-transferable, limited license to stream content, trailers, and series summaries strictly for personal, non-commercial entertainment.
-                </p>
-                <h4 className="font-bold text-white text-xs uppercase tracking-wider">2. Content Availability</h4>
-                <p className="text-xs">
-                  Content availability, video resolutions (4K, 1080p), and episode release schedules may vary over time depending on distribution agreements and regional rights.
-                </p>
+              <p className="text-xs sm:text-sm text-zinc-300 leading-relaxed">
+                Using {platformName} grants a limited license for personal, non-commercial streaming while respecting studio copyrights and third-party stream availability. View the full Terms of Service below.
+              </p>
+
+              <div className="pt-3 border-t border-white/[0.08] flex items-center justify-between gap-4">
+                <span className="text-xs text-zinc-400">View full Terms of Service</span>
+                <a
+                  href="/Terms-of-Service"
+                  onClick={(e) => {
+                    e.preventDefault();
+                    navigateToFullPage('/Terms-of-Service');
+                  }}
+                  className="inline-flex items-center justify-center gap-2.5 px-7 py-3 rounded-full bg-[#0066FF] hover:bg-[#1a75ff] active:scale-[0.98] text-white font-medium text-[17px] leading-none transition-all cursor-pointer shadow-sm whitespace-nowrap shrink-0"
+                >
+                  <span>Go</span>
+                  <ExternalLink className="w-[19px] h-[19px] stroke-[2.2]" aria-hidden="true" />
+                </a>
               </div>
             </div>
           )}
@@ -810,6 +931,15 @@ export const Footer: React.FC<FooterProps> = ({
     </div>
   ) : null;
 
+  if (isMobile) {
+    return (
+      <>
+        {compactMobileFooter}
+        {modalPortal && (typeof document !== 'undefined' ? createPortal(modalPortal, document.body) : modalPortal)}
+      </>
+    );
+  }
+
   // Unified Minimal Desktop Footer: zero divider line, subtle ultra-smooth eased fade into page base color (or transparent when requested)
   return (
     <footer
@@ -878,21 +1008,42 @@ export const Footer: React.FC<FooterProps> = ({
 
           {/* Main Footer Links */}
           <div className="flex flex-wrap items-center gap-x-5 gap-y-2 text-xs text-zinc-400 font-medium">
-            <button onClick={() => openModal('privacy')} className="hover:text-white transition-colors cursor-pointer">
+            <a
+              href="/Privacy-Policy"
+              onClick={(e) => {
+                e.preventDefault();
+                openModal('privacy');
+              }}
+              className="hover:text-white transition-colors cursor-pointer"
+            >
               Privacy Policy
-            </button>
-            <button onClick={() => openModal('terms')} className="hover:text-white transition-colors cursor-pointer">
-              Terms of Use
-            </button>
+            </a>
+            <a
+              href="/Terms-of-Service"
+              onClick={(e) => {
+                e.preventDefault();
+                openModal('terms');
+              }}
+              className="hover:text-white transition-colors cursor-pointer"
+            >
+              Terms of Service
+            </a>
             <button onClick={() => openModal('dmca')} className="hover:text-white transition-colors cursor-pointer">
               DMCA Takedown
             </button>
             <button onClick={() => openModal('contact')} className="hover:text-white transition-colors cursor-pointer">
               Contact Us
             </button>
-            <button onClick={() => openModal('faq')} className="hover:text-white transition-colors cursor-pointer">
-              FAQ
-            </button>
+            <a
+              href="/About"
+              onClick={(e) => {
+                e.preventDefault();
+                openModal('about');
+              }}
+              className="hover:text-white transition-colors cursor-pointer"
+            >
+              About
+            </a>
           </div>
         </div>
       </div>

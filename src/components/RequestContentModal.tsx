@@ -2,6 +2,7 @@ import React, { useEffect, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { X, Check, Loader2, LogIn } from 'lucide-react';
 import { auth, submitContentRequestToFirestore } from '../firebase';
+import { useSheetDragDismiss } from '../utils/useSheetDragDismiss';
 
 interface RequestContentModalProps {
   isOpen: boolean;
@@ -36,6 +37,12 @@ export const RequestContentModal: React.FC<RequestContentModalProps> = ({
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [isOpen, isSubmitting, onClose]);
+
+  const requestSheetDrag = useSheetDragDismiss({
+    isOpen,
+    onDismiss: onClose,
+    disabled: isSubmitting
+  });
 
   if (!isOpen) return null;
 
@@ -168,11 +175,18 @@ export const RequestContentModal: React.FC<RequestContentModalProps> = ({
     >
       {/* Mobile Bottom Sheet (overlays Profile Tab cleanly like reference) */}
       <div
+        ref={requestSheetDrag.sheetRef}
+        style={requestSheetDrag.sheetDragStyle}
         onClick={(e) => e.stopPropagation()}
-        className="w-full sm:hidden bg-[#151517] border-t border-white/[0.08] rounded-t-[26px] px-5 pt-3 pb-[max(env(safe-area-inset-bottom),24px)] shadow-[0_-18px_50px_rgba(0,0,0,0.85)] animate-in slide-in-from-bottom duration-200"
+        className="w-full sm:hidden bg-[#151517] border-t border-white/[0.08] rounded-t-[26px] px-5 pt-1.5 pb-[max(env(safe-area-inset-bottom),24px)] shadow-[0_-18px_50px_rgba(0,0,0,0.85)] animate-in slide-in-from-bottom duration-200"
       >
         {/* Top Grab Handle */}
-        <div className="w-10 h-1 rounded-full bg-white/25 mx-auto mb-5" />
+        <div
+          {...requestSheetDrag.handleDragBind}
+          className="w-full pt-1.5 pb-4 flex justify-center cursor-grab active:cursor-grabbing touch-none select-none"
+        >
+          <div className="w-10 h-1 rounded-full bg-white/30" />
+        </div>
 
         <div className="text-center mb-5 px-2">
           <h3 className="text-[19px] font-bold text-white tracking-tight">

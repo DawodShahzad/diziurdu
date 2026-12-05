@@ -2,6 +2,7 @@ import React, { useEffect, useRef, useState } from 'react';
 import { CheckCircle2, Loader2, LogOut, Tv } from 'lucide-react';
 import { DiziLogo } from './DiziLogo';
 import { approveTvPairCodeFromBrowser } from '../services/backendSync';
+import { FallbackAvatarImg } from './FallbackAvatarImg';
 
 interface MyTvPairPageProps {
   platformName: string;
@@ -145,10 +146,10 @@ export const MyTvPairPage: React.FC<MyTvPairPageProps> = ({
         {isLoggedIn ? (
           <div className="flex items-center gap-3">
             <div className="flex items-center gap-2">
-              <img
+              <FallbackAvatarImg
                 src={userAvatar}
+                isLoggedIn={isLoggedIn}
                 alt={userName || 'Account'}
-                referrerPolicy="no-referrer"
                 className="w-8 h-8 rounded-full object-cover border border-zinc-200"
               />
               <span className="hidden sm:inline text-sm font-semibold text-zinc-700 truncate max-w-[160px]">

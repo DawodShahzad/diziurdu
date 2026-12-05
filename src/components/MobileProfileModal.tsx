@@ -12,7 +12,6 @@ import {
   ChevronRight,
   HelpCircle,
   LogOut,
-  User,
   Trash2,
   MessageSquarePlus,
   Check,
@@ -28,16 +27,21 @@ import {
   Loader2,
   MessageCircle,
   Globe,
-  Info
+  Info,
+  ThumbsUp,
+  History
 } from 'lucide-react';
 import { PROFILE_AVATAR_GROUPS } from './AccountModal';
 import { ProfileLockScreen } from './ProfileLockScreen';
 import { EmptyListCard } from './EmptyListCard';
+import { MediaImage } from './MediaImage';
 import { PROFILE_EDIT_BG_STYLE, AVATAR_SELECTOR_BG_STYLE } from './EditProfilePage';
 import { getDefaultHelpCenterItems, getDefaultAboutSocialItems } from './AppSettingsModal';
 import { isFingerprintUnlockEnabled, registerNativeFingerprint, setFingerprintUnlockEnabled } from '../utils/biometricUnlock';
 import { formatProgressTime } from '../utils/watchProgress';
 import { useDeviceLayout } from '../utils/deviceLayout';
+import { FallbackAvatarImg } from './FallbackAvatarImg';
+import { useSheetDragDismiss } from '../utils/useSheetDragDismiss';
 import fullBackupData from '../full_backup.json';
 import { auth, hasPasswordProvider } from '../firebase';
 import {
@@ -55,6 +59,7 @@ interface MobileProfileModalProps {
   userHandle?: string;
   userEmail?: string;
   userWhatsapp?: string;
+  googlePhotoUrl?: string;
   watchHistory?: Record<string, any>;
   onOpenPosterActionSheet?: (show: Show) => void;
   watchlistShows: Show[];
@@ -62,6 +67,7 @@ interface MobileProfileModalProps {
   likedShows?: Show[];
   onRemoveFromWatchlist: (showId: string) => void;
   onRemoveFromContinueWatching?: (showId: string) => void;
+  onToggleLike?: (showId: string) => void;
   onClearWatchlist?: () => void;
   onClearWatchHistory?: () => void;
   onOpenDetails: (show: Show) => void;
@@ -99,6 +105,7 @@ export const MobileProfileModal: React.FC<MobileProfileModalProps> = ({
   userHandle,
   userEmail,
   userWhatsapp,
+  googlePhotoUrl = '',
   watchHistory,
   onOpenPosterActionSheet,
   watchlistShows,
@@ -106,6 +113,7 @@ export const MobileProfileModal: React.FC<MobileProfileModalProps> = ({
   likedShows = [],
   onRemoveFromWatchlist,
   onRemoveFromContinueWatching,
+  onToggleLike,
   onClearWatchlist,
   onClearWatchHistory,
   onOpenDetails,
@@ -133,7 +141,9 @@ export const MobileProfileModal: React.FC<MobileProfileModalProps> = ({
   const isMobileLandscape = isMobile && isLandscape;
   const [isNotificationsViewOpen, setIsNotificationsViewOpen] = useState<boolean>(false);
   const [isAboutViewOpen, setIsAboutViewOpen] = useState<boolean>(false);
-  const [seeAllView, setSeeAllView] = useState<'none' | 'continue-watching' | 'my-list'>('none');
+  const [seeAllView, setSeeAllView] = useState<'none' | 'continue-watching' | 'my-list' | 'liked'>('none');
+  const [isPlaylistEditMode, setIsPlaylistEditMode] = useState<boolean>(false);
+  const [isPlaylistMenuOpen, setIsPlaylistMenuOpen] = useState<boolean>(false);
 
   const [isEditPopoutOpen, setIsEditPopoutOpen] = useState<boolean>(false);
   const [isEditPageScrolled, setIsEditPageScrolled] = useState<boolean>(false);
@@ -181,6 +191,14 @@ export const MobileProfileModal: React.FC<MobileProfileModalProps> = ({
   const [deleteAccountError, setDeleteAccountError] = useState<string | null>(null);
   const [isDeletingAccount, setIsDeletingAccount] = useState<boolean>(false);
   const [activeInfoSheet, setActiveInfoSheet] = useState<'none' | 'help' | 'about'>('none');
+  const helpSheetDrag = useSheetDragDismiss({
+    isOpen: activeInfoSheet === 'help',
+    onDismiss: () => setActiveInfoSheet('none')
+  });
+  const aboutSheetDrag = useSheetDragDismiss({
+    isOpen: activeInfoSheet === 'about',
+    onDismiss: () => setActiveInfoSheet('none')
+  });
 
   const helpCenterItems: SettingsSheetLinkItem[] =
     adminSettings?.helpCenterItems && adminSettings.helpCenterItems.length > 0
@@ -281,17 +299,26 @@ export const MobileProfileModal: React.FC<MobileProfileModalProps> = ({
   const [isDisablePinBusy, setIsDisablePinBusy] = useState<boolean>(false);
   const [pinToast, setPinToast] = useState<string | null>(null);
 
+  const normalizeMobileGroups = (list: any[]) =>
+    list.map((g) => {
+      const raw = (g?.title || g?.showTitle || '').toString().trim();
+      if (raw.toLowerCase() === 'classical') {
+        return { ...g, title: 'Specials', showTitle: 'Specials' };
+      }
+      return g;
+    });
+
   const [adminGroups, setAdminGroups] = useState<any[]>(() => {
     try {
       const saved = localStorage.getItem('cineflix_profile_picture_groups');
       if (saved) {
         const parsed = JSON.parse(saved);
-        if (Array.isArray(parsed) && parsed.length > 0) return parsed;
+        if (Array.isArray(parsed) && parsed.length > 0) return normalizeMobileGroups(parsed);
       }
     } catch {}
     const fromBackup = (fullBackupData as any)?.profilePictureGroups;
-    if (Array.isArray(fromBackup) && fromBackup.length > 0) return fromBackup;
-    return PROFILE_AVATAR_GROUPS;
+    if (Array.isArray(fromBackup) && fromBackup.length > 0) return normalizeMobileGroups(fromBackup);
+    return normalizeMobileGroups(PROFILE_AVATAR_GROUPS);
   });
 
   useEffect(() => {
@@ -300,7 +327,7 @@ export const MobileProfileModal: React.FC<MobileProfileModalProps> = ({
         const saved = localStorage.getItem('cineflix_profile_picture_groups');
         if (saved) {
           const parsed = JSON.parse(saved);
-          if (Array.isArray(parsed) && parsed.length > 0) setAdminGroups(parsed);
+          if (Array.isArray(parsed) && parsed.length > 0) setAdminGroups(normalizeMobileGroups(parsed));
         }
       } catch {}
     };
@@ -462,6 +489,8 @@ export const MobileProfileModal: React.FC<MobileProfileModalProps> = ({
       setIsNotificationsViewOpen(false);
       setIsAboutViewOpen(false);
       setSeeAllView('none');
+      setIsPlaylistEditMode(false);
+      setIsPlaylistMenuOpen(false);
       setDragY(0);
       setIsDragging(false);
       touchStartYRef.current = null;
@@ -593,192 +622,329 @@ export const MobileProfileModal: React.FC<MobileProfileModalProps> = ({
         </div>
       )}
 
-      {/* Floating Back Button: Transparent & sticky to screen on scroll */}
-      <button
-        onClick={() => {
-          if (seeAllView !== 'none') {
-            setSeeAllView('none');
-          } else if (isAboutViewOpen || isNotificationsViewOpen) {
-            setIsAboutViewOpen(false);
-            setIsNotificationsViewOpen(false);
-          } else {
-            onClose();
-          }
-        }}
-        className="absolute top-3.5 left-3 z-40 h-9 w-9 bg-transparent text-white hover:text-white/80 flex items-center justify-center cursor-pointer transition-transform active:scale-90"
-        aria-label="Back"
-      >
-        <ChevronLeft className="w-7 h-7 stroke-[2.2] drop-shadow-[0_2px_6px_rgba(0,0,0,0.85)]" />
-      </button>
+      {/* Floating Back Button & Pill Title (hidden inside dedicated Playlist views which render their own gradient playlist top bar) */}
+      {seeAllView === 'none' && (
+        <button
+          onClick={() => {
+            if (isAboutViewOpen || isNotificationsViewOpen) {
+              setIsAboutViewOpen(false);
+              setIsNotificationsViewOpen(false);
+            } else {
+              onClose();
+            }
+          }}
+          className="absolute top-[calc(env(safe-area-inset-top)+12px)] left-3 z-40 h-9 w-9 bg-transparent text-white hover:text-white/80 flex items-center justify-center cursor-pointer transition-transform active:scale-90"
+          aria-label="Back"
+        >
+          <ChevronLeft className="w-7 h-7 stroke-[2.2] drop-shadow-[0_2px_6px_rgba(0,0,0,0.85)]" />
+        </button>
+      )}
 
-      {/* Subview Title pill (floating centered badge only when in a subview) */}
-      {(isAboutViewOpen || isNotificationsViewOpen || seeAllView !== 'none') && (
-        <div className="absolute top-4 inset-x-0 flex justify-center pointer-events-none z-30">
+      {(isAboutViewOpen || isNotificationsViewOpen) && (
+        <div className="absolute top-[calc(env(safe-area-inset-top)+14px)] inset-x-0 flex justify-center pointer-events-none z-30">
           <span className="text-sm font-bold text-white tracking-tight px-3.5 py-1.5 rounded-full bg-black/60 backdrop-blur-md border border-white/10 shadow pointer-events-auto">
-            {seeAllView === 'continue-watching'
-              ? 'Keep Watching'
-              : seeAllView === 'my-list'
-              ? 'My List'
-              : isAboutViewOpen
-              ? 'About Dizi Urdu'
-              : 'Notifications'}
+            {isAboutViewOpen ? `About ${platformName}` : 'Notifications'}
           </span>
         </div>
       )}
 
-      {/* SUBVIEW 1: SEE ALL KEEP WATCHING (1 title per row with edit/remove) */}
-      {seeAllView === 'continue-watching' ? (
-        <div className="flex-1 overflow-y-auto no-scrollbar px-4 pt-16 pb-16">
-          <div className="flex items-center justify-between mb-4 pb-2 border-b border-white/10 px-1">
-            <span className="text-xs font-semibold text-zinc-400 uppercase tracking-wider">
-              Titles
-            </span>
-            {continueWatchingShows.length > 0 && onClearWatchHistory && (
-              <button
-                onClick={onClearWatchHistory}
-                className="text-xs text-red-500 hover:text-red-400 font-semibold cursor-pointer"
-              >
-                Clear All
-              </button>
-            )}
-          </div>
+      {/* DEDICATED PLAYLIST PAGES: Liked, My List, & Watch History */}
+      {seeAllView !== 'none' ? (() => {
+        const isLikedPage = seeAllView === 'liked';
+        const isMyListPage = seeAllView === 'my-list';
+        const playlistShows = isLikedPage
+          ? likedShows
+          : isMyListPage
+          ? watchlistShows
+          : continueWatchingShows;
 
-          {continueWatchingShows.length === 0 ? (
-            <div className="p-8 rounded-2xl bg-white/[0.02] border-0 text-center my-6">
-              <p className="text-sm font-medium text-white">No titles in keep watching</p>
-              <p className="text-xs text-zinc-400 mt-1">Shows you start watching will appear here.</p>
-            </div>
-          ) : (
-            <div className="divide-y divide-white/[0.06]">
-              {continueWatchingShows.map((show) => (
-                <div
-                  key={`all-cw-${show.id}`}
-                  className="py-3 flex items-center gap-3.5 group cursor-pointer"
+        const pageTitle = isLikedPage ? 'Liked' : isMyListPage ? 'My List' : 'Watch History';
+        const countLabel = `${playlistShows.length} ${playlistShows.length === 1 ? 'title' : 'titles'}`;
+        const pageDescription = isLikedPage
+          ? 'Shows and films you liked will appear here.'
+          : isMyListPage
+          ? 'Saved dramas and movies in your personal watchlist.'
+          : 'Recently watched episodes and films will appear here.';
+
+        const headerGradientStyle: React.CSSProperties = isLikedPage
+          ? {
+              background:
+                'radial-gradient(ellipse 92% 95% at 62% 24%, rgba(217, 132, 232, 0.56) 0%, rgba(126, 34, 206, 0.78) 46%, rgba(36, 10, 48, 0.94) 78%, #000000 100%), linear-gradient(180deg, #7e22ce 0%, #4c1d95 45%, #000000 100%)'
+            }
+          : {
+              background:
+                'radial-gradient(ellipse 92% 95% at 58% 24%, rgba(165, 180, 224, 0.48) 0%, rgba(67, 81, 140, 0.78) 46%, rgba(16, 20, 40, 0.94) 78%, #000000 100%), linear-gradient(180deg, #4b578f 0%, #242b4d 45%, #000000 100%)'
+            };
+
+        const badgeGradientStyle: React.CSSProperties = isLikedPage
+          ? { background: 'linear-gradient(145deg, #a78bfa 0%, #e879f9 50%, #ec4899 100%)' }
+          : isMyListPage
+          ? { background: 'linear-gradient(145deg, #93a8f4 0%, #5b72d9 52%, #3b52b8 100%)' }
+          : { background: 'linear-gradient(145deg, #7dd3fc 0%, #4f46e5 55%, #312e81 100%)' };
+
+        const formatMetaText = (s: Show) => {
+          const year = s.releaseYear ? s.releaseYear.split('-')[0].trim() : '';
+          const extra =
+            s.durationOrSeasons?.trim() ||
+            (s.type === 'series'
+              ? `${s.seasons?.length || 1} ${(s.seasons?.length || 1) === 1 ? 'Season' : 'Seasons'}`
+              : '');
+          return [year, extra].filter(Boolean).join('  ');
+        };
+
+        const handleRemoveItem = (showId: string) => {
+          if (isLikedPage) {
+            onToggleLike?.(showId);
+          } else if (isMyListPage) {
+            onRemoveFromWatchlist(showId);
+          } else if (onRemoveFromContinueWatching) {
+            onRemoveFromContinueWatching(showId);
+          } else if (onClearWatchHistory) {
+            onClearWatchHistory();
+          }
+        };
+
+        const canClearAll =
+          playlistShows.length > 0 &&
+          ((isMyListPage && Boolean(onClearWatchlist)) ||
+            (!isLikedPage && !isMyListPage && Boolean(onClearWatchHistory)));
+
+        return (
+          <div className="flex-1 overflow-y-auto no-scrollbar bg-black pb-28">
+            {/* Ambient Gradient Top Playlist Header (flows edge-to-edge under status bar) */}
+            <div style={headerGradientStyle} className="w-full pt-[calc(env(safe-area-inset-top)+8px)] pb-5 px-4 relative">
+              {/* Top Nav Row: Back Arrow on left, Three Dots menu on right */}
+              <div className="flex items-center justify-between -mx-2">
+                <button
+                  type="button"
                   onClick={() => {
-                    onClose();
-                    onPlayShow(show);
+                    setIsPlaylistMenuOpen(false);
+                    setIsPlaylistEditMode(false);
+                    setSeeAllView('none');
                   }}
+                  className="w-11 h-11 rounded-full flex items-center justify-center text-white hover:bg-white/10 active:scale-90 transition-all cursor-pointer"
+                  aria-label="Back to Profile"
                 >
-                  {/* 16:9 Thumbnail (no color border, thin progress line at bottom) */}
-                  <div className="relative w-32 aspect-video rounded-lg overflow-hidden bg-[#181818] border-0 shrink-0">
-                    <img
-                      src={show.posterLandscapeUrl || show.backdropUrl}
-                      alt={show.title}
-                      className="w-full h-full object-cover"
-                    />
-                    {/* Bottom Progress Line - not so thick */}
-                    <div className="absolute inset-x-0 bottom-0 h-[2.5px] bg-white/20 overflow-hidden pointer-events-none">
-                      <div className="h-full bg-red-600 rounded-full w-2/3" />
-                    </div>
-                  </div>
+                  <ArrowLeft className="w-6 h-6 stroke-[2]" />
+                </button>
 
-                  {/* Title & Metadata */}
-                  <div className="flex-1 min-w-0">
-                    <h5 className="text-sm font-bold text-white truncate group-hover:text-red-400 transition-colors">
-                      {show.title}
-                    </h5>
-                    <div className="text-xs text-zinc-400 mt-1 flex items-center gap-2">
-                      <span>{show.type === 'movie' ? 'Film' : 'Series'}</span>
-                      {show.releaseYear && <span>• {show.releaseYear}</span>}
-                      {show.genres && show.genres.length > 0 && (
-                        <span className="truncate">• {show.genres[0]}</span>
+                <div className="relative">
+                  <button
+                    type="button"
+                    onClick={() => setIsPlaylistMenuOpen((prev) => !prev)}
+                    className="w-11 h-11 rounded-full flex items-center justify-center text-white hover:bg-white/10 active:scale-90 transition-all cursor-pointer"
+                    aria-label="List options"
+                  >
+                    <MoreVertical className="w-5.5 h-5.5" />
+                  </button>
+
+                  {isPlaylistMenuOpen && (
+                    <div className="absolute right-1 top-11 z-40 w-44 rounded-xl bg-[#1c1d22] border border-white/10 shadow-2xl py-1.5 overflow-hidden animate-in fade-in zoom-in-95 duration-150">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setIsPlaylistMenuOpen(false);
+                          setIsPlaylistEditMode((prev) => !prev);
+                        }}
+                        className="w-full px-3.5 py-2.5 text-left text-xs font-semibold text-white hover:bg-white/10 flex items-center gap-2.5 cursor-pointer"
+                      >
+                        <Pencil className="w-3.5 h-3.5 text-zinc-300" />
+                        <span>{isPlaylistEditMode ? 'Done Editing' : 'Edit List'}</span>
+                      </button>
+                      {canClearAll && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setIsPlaylistMenuOpen(false);
+                            setIsPlaylistEditMode(false);
+                            if (isMyListPage) {
+                              onClearWatchlist?.();
+                            } else {
+                              onClearWatchHistory?.();
+                            }
+                          }}
+                          className="w-full px-3.5 py-2.5 text-left text-xs font-semibold text-red-400 hover:bg-red-500/10 flex items-center gap-2.5 cursor-pointer"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                          <span>Clear All</span>
+                        </button>
                       )}
                     </div>
-                  </div>
-
-                  {/* Remove Title Button */}
-                  <button
-                    onClick={(e) => {
-                      e.stopPropagation();
-                      if (onRemoveFromContinueWatching) {
-                        onRemoveFromContinueWatching(show.id);
-                      } else if (onClearWatchHistory) {
-                        onClearWatchHistory();
-                      }
-                    }}
-                    className="p-2.5 rounded-full hover:bg-red-500/20 text-zinc-400 hover:text-red-400 transition-colors cursor-pointer shrink-0"
-                    aria-label={`Remove ${show.title}`}
-                    title="Remove from history"
-                  >
-                    <Trash2 className="w-4 h-4" />
-                  </button>
+                  )}
                 </div>
-              ))}
-            </div>
-          )}
-        </div>
-      ) : seeAllView === 'my-list' ? (
-        /* SUBVIEW 2: SEE ALL MY LIST (1 title per row with edit/remove) */
-        <div className="flex-1 overflow-y-auto no-scrollbar px-4 pt-16 pb-16">
-          <div className="flex items-center justify-between mb-4 pb-2 border-b border-white/10 px-1">
-            <span className="text-xs font-semibold text-zinc-400 uppercase tracking-wider">
-              Saved Titles
-            </span>
-            {watchlistShows.length > 0 && onClearWatchlist && (
-              <button
-                onClick={onClearWatchlist}
-                className="text-xs text-red-500 hover:text-red-400 font-semibold cursor-pointer"
-              >
-                Clear All
-              </button>
-            )}
-          </div>
+              </div>
 
-          {watchlistShows.length === 0 ? (
-            <div className="p-8 rounded-2xl bg-white/[0.02] border-0 text-center my-6">
-              <p className="text-sm font-medium text-white">Your list is empty</p>
-              <p className="text-xs text-zinc-400 mt-1">Tap + My List on any title to save it here.</p>
-            </div>
-          ) : (
-            <div className="divide-y divide-white/[0.06]">
-              {watchlistShows.map((show) => (
+              {/* Playlist Square Icon + Title + Count */}
+              <div className="flex items-center gap-4 mt-3">
                 <div
-                  key={`all-wl-${show.id}`}
-                  className="py-3 flex items-center gap-3.5 group cursor-pointer"
-                  onClick={() => {
-                    onClose();
-                    onOpenDetails(show);
-                  }}
+                  style={badgeGradientStyle}
+                  className="w-[64px] h-[64px] rounded-[12px] shadow-[0_10px_26px_rgba(0,0,0,0.45)] flex items-center justify-center shrink-0"
                 >
-                  {/* 2:3 Vertical Poster Thumbnail (no color border) */}
-                  <div className="relative w-18 aspect-[2/3] rounded-lg overflow-hidden bg-[#181818] border-0 shrink-0">
-                    <img
-                      src={show.posterVerticalUrl || show.posterLandscapeUrl}
-                      alt={show.title}
-                      className="w-full h-full object-cover"
-                    />
-                  </div>
-
-                  {/* Title & Metadata */}
-                  <div className="flex-1 min-w-0">
-                    <h5 className="text-sm font-bold text-white truncate group-hover:text-red-400 transition-colors">
-                      {show.title}
-                    </h5>
-                    <div className="text-xs text-zinc-400 mt-1 flex items-center gap-2">
-                      <span>{show.type === 'movie' ? 'Film' : 'Series'}</span>
-                      {show.releaseYear && <span>• {show.releaseYear}</span>}
-                      {show.maturityRating && <span>• {show.maturityRating}</span>}
+                  {isLikedPage ? (
+                    <ThumbsUp className="w-8 h-8 text-white fill-white" />
+                  ) : isMyListPage ? (
+                    <div className="w-9 h-9 rounded-full bg-white flex items-center justify-center shadow">
+                      <Check className="w-5.5 h-5.5 text-[#3b52b8] stroke-[3]" />
                     </div>
-                  </div>
-
-                  {/* Remove Title Button */}
-                  <button
-                    onClick={(e) => {
-                      e.stopPropagation();
-                      onRemoveFromWatchlist(show.id);
-                    }}
-                    className="p-2.5 rounded-full hover:bg-red-500/20 text-zinc-400 hover:text-red-400 transition-colors cursor-pointer shrink-0"
-                    aria-label={`Remove ${show.title}`}
-                    title="Remove from My List"
-                  >
-                    <Trash2 className="w-4 h-4" />
-                  </button>
+                  ) : (
+                    <History className="w-8 h-8 text-white stroke-[2.3]" />
+                  )}
                 </div>
-              ))}
+
+                <div className="min-w-0 flex-1">
+                  <h2 className="text-[24px] font-extrabold text-white tracking-tight leading-tight truncate">
+                    {pageTitle}
+                  </h2>
+                  <p className="text-[13px] font-medium text-white/75 mt-1">
+                    {countLabel}
+                  </p>
+                </div>
+              </div>
+
+              {/* Concise Playlist Description */}
+              <p className="text-[13px] text-white/75 leading-snug mt-3.5">
+                {pageDescription}
+              </p>
+
+              {/* Bottom Controls Row: Left Status Badge + Large White Circular Pencil FAB on Right */}
+              <div className="flex items-center justify-between mt-4 pt-1">
+                <div
+                  className="w-10 h-10 rounded-full bg-white/[0.12] flex items-center justify-center"
+                  aria-hidden="true"
+                >
+                  <div className="w-5 h-5 rounded-full bg-white flex items-center justify-center">
+                    <Check className="w-3.5 h-3.5 text-black stroke-[3]" />
+                  </div>
+                </div>
+
+                <button
+                  type="button"
+                  onClick={() => {
+                    setIsPlaylistMenuOpen(false);
+                    setIsPlaylistEditMode((prev) => !prev);
+                  }}
+                  className={`w-14 h-14 rounded-full bg-white hover:bg-zinc-100 text-black shadow-[0_8px_24px_rgba(0,0,0,0.55)] flex items-center justify-center active:scale-95 transition-all cursor-pointer ${
+                    isPlaylistEditMode ? 'ring-4 ring-white/25' : ''
+                  }`}
+                  aria-label={isPlaylistEditMode ? 'Done editing' : 'Edit list'}
+                >
+                  {isPlaylistEditMode ? (
+                    <Check className="w-6 h-6 stroke-[2.6] text-black" />
+                  ) : (
+                    <Pencil className="w-5.5 h-5.5 stroke-[2.2] text-black" />
+                  )}
+                </button>
+              </div>
             </div>
-          )}
-        </div>
-      ) : isAboutViewOpen ? (
+
+            {/* List Body on Pure Black (MobileSearchModal-style 16:9 landscape rows) */}
+            <div className="px-4 pt-2 space-y-0.5 bg-black">
+              {playlistShows.length === 0 ? (
+                <div className="p-8 rounded-2xl bg-white/[0.03] text-center my-4">
+                  <p className="text-sm font-medium text-white">
+                    {isLikedPage
+                      ? 'No liked titles yet'
+                      : isMyListPage
+                      ? 'Your list is empty'
+                      : 'No titles in watch history'}
+                  </p>
+                  <p className="text-xs text-zinc-400 mt-1">
+                    {isLikedPage
+                      ? 'Tap Like on any drama or movie to find it here.'
+                      : isMyListPage
+                      ? 'Tap + My List on any title to save it here.'
+                      : 'Shows and movies you start watching will appear here.'}
+                  </p>
+                </div>
+              ) : (
+                playlistShows.map((show) => {
+                  const ratingBadge = show.maturityRating?.trim();
+                  const metaText = formatMetaText(show);
+                  const prog = !isLikedPage && !isMyListPage && watchHistory ? watchHistory[show.id] : undefined;
+                  const progPct = prog?.progressPercent && prog.progressPercent > 0 ? prog.progressPercent : 0;
+
+                  return (
+                    <div
+                      key={`playlist-${seeAllView}-${show.id}`}
+                      onClick={() => {
+                        onClose();
+                        onOpenDetails(show);
+                      }}
+                      className="flex items-center gap-3 py-2 cursor-pointer active:opacity-80 transition-opacity"
+                    >
+                      {/* 16:9 Landscape Thumbnail */}
+                      <div className="relative w-[140px] sm:w-[158px] aspect-video rounded-[8px] overflow-hidden shrink-0 bg-[#181920]">
+                        <MediaImage
+                          src={show.posterLandscapeUrl || show.backdropUrl || show.posterVerticalUrl}
+                          fallbackTitle={show.title}
+                          fallbackClassName="w-full h-full bg-[#181920] flex items-center justify-center p-2 text-center select-none"
+                          fallbackTextClassName="text-white/90 font-semibold text-xs leading-tight line-clamp-2"
+                          className="w-full h-full object-cover"
+                        />
+                        {!isLikedPage && !isMyListPage && progPct > 0 && (
+                          <div className="absolute inset-x-0 bottom-0 h-[2.5px] bg-white/25 overflow-hidden pointer-events-none">
+                            <div
+                              className="h-full bg-white"
+                              style={{ width: `${Math.min(100, Math.max(4, progPct))}%` }}
+                            />
+                          </div>
+                        )}
+                      </div>
+
+                      {/* Title + Age Rating Pill + Metadata */}
+                      <div className="flex-1 min-w-0">
+                        <p className="text-[15px] font-bold text-white leading-snug line-clamp-2">
+                          {show.title}
+                        </p>
+                        <div className="flex items-center flex-wrap gap-1.5 mt-1.5">
+                          {ratingBadge && (
+                            <span className="inline-flex items-center justify-center px-1.5 py-[2px] rounded-[4px] bg-[#2f323a] text-white/95 text-[10.5px] font-bold leading-none shrink-0">
+                              {ratingBadge}
+                            </span>
+                          )}
+                          {metaText && (
+                            <span className="text-[13px] text-zinc-400 font-normal truncate">
+                              {metaText}
+                            </span>
+                          )}
+                        </div>
+                      </div>
+
+                      {/* Right Action Button: Play in normal mode, Bin remove in edit mode */}
+                      {isPlaylistEditMode ? (
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            handleRemoveItem(show.id);
+                          }}
+                          className="w-11 h-11 rounded-full bg-red-500/15 hover:bg-red-500/25 text-red-400 flex items-center justify-center active:scale-90 transition-all cursor-pointer shrink-0"
+                          aria-label={`Remove ${show.title}`}
+                        >
+                          <Trash2 className="w-4.5 h-4.5" />
+                        </button>
+                      ) : (
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            onClose();
+                            onPlayShow(show);
+                          }}
+                          className="w-11 h-11 rounded-full bg-white/[0.09] hover:bg-white/[0.16] text-white flex items-center justify-center active:scale-90 transition-all cursor-pointer shrink-0"
+                          aria-label={`Play ${show.title}`}
+                        >
+                          <Play className="w-4.5 h-4.5 fill-white text-white ml-0.5" />
+                        </button>
+                      )}
+                    </div>
+                  );
+                })
+              )}
+            </div>
+          </div>
+        );
+      })() : isAboutViewOpen ? (
         /* SUBVIEW 3: ABOUT */
         <div className="flex-1 overflow-y-auto no-scrollbar px-4 pt-16 pb-14 space-y-5">
           <div className="p-5 rounded-2xl bg-gradient-to-br from-red-950/40 via-[#181818] to-black border border-red-500/20 text-center space-y-2.5 shadow-xl">
@@ -874,8 +1040,9 @@ export const MobileProfileModal: React.FC<MobileProfileModalProps> = ({
             <div className="relative rounded-2xl bg-[#141416] border border-white/[0.06] p-4 shadow-xl flex items-center justify-between">
               <div className="flex items-center gap-3.5 min-w-0">
                 {/* Profile Avatar on Left (Circular) */}
-                <img
+                <FallbackAvatarImg
                   src={selectedAvatarUrl || userAvatar}
+                  isLoggedIn={isLoggedIn}
                   alt={userName || 'Guest'}
                   className="w-16 h-16 rounded-full object-cover shadow-lg border-0 shrink-0"
                 />
@@ -945,7 +1112,11 @@ export const MobileProfileModal: React.FC<MobileProfileModalProps> = ({
                 </h4>
                 {/* See All Element */}
                 <button
-                  onClick={() => setSeeAllView('continue-watching')}
+                  onClick={() => {
+                    setIsPlaylistEditMode(false);
+                    setIsPlaylistMenuOpen(false);
+                    setSeeAllView('continue-watching');
+                  }}
                   className="text-xs font-semibold text-zinc-300 hover:text-white flex items-center gap-1 cursor-pointer transition-colors"
                 >
                   <span>See All</span>
@@ -1054,7 +1225,11 @@ export const MobileProfileModal: React.FC<MobileProfileModalProps> = ({
                   My List
                 </h4>
                 <button
-                  onClick={() => setSeeAllView('my-list')}
+                  onClick={() => {
+                    setIsPlaylistEditMode(false);
+                    setIsPlaylistMenuOpen(false);
+                    setSeeAllView('my-list');
+                  }}
                   className="text-xs font-semibold text-zinc-300 hover:text-white flex items-center gap-1 cursor-pointer transition-colors"
                 >
                   <span>See All</span>
@@ -1090,8 +1265,19 @@ export const MobileProfileModal: React.FC<MobileProfileModalProps> = ({
             <div className="space-y-1.5 pt-1">
               <div className="flex items-center justify-between px-1">
                 <h4 className="text-sm font-bold text-white tracking-tight">
-                  Series & Films You've Liked
+                  Series &amp; Films You&apos;ve Liked
                 </h4>
+                <button
+                  onClick={() => {
+                    setIsPlaylistEditMode(false);
+                    setIsPlaylistMenuOpen(false);
+                    setSeeAllView('liked');
+                  }}
+                  className="text-xs font-semibold text-zinc-300 hover:text-white flex items-center gap-1 cursor-pointer transition-colors"
+                >
+                  <span>See All</span>
+                  <ChevronRight className="w-3.5 h-3.5 stroke-[2.5]" />
+                </button>
               </div>
               <div className="flex items-center gap-2 overflow-x-auto no-scrollbar py-1 -mx-3 px-3">
                 {likedShows.map((show) => (
@@ -1219,10 +1405,17 @@ export const MobileProfileModal: React.FC<MobileProfileModalProps> = ({
           className="fixed inset-0 z-[140] bg-black/72 flex items-end justify-center animate-in fade-in duration-150 select-none"
         >
           <div
+            ref={helpSheetDrag.sheetRef}
+            style={helpSheetDrag.sheetDragStyle}
             onClick={(e) => e.stopPropagation()}
-            className="w-full bg-[#151517] border-t border-white/[0.08] rounded-t-[26px] px-4 pt-3 pb-[max(env(safe-area-inset-bottom),28px)] shadow-[0_-18px_50px_rgba(0,0,0,0.85)] animate-in slide-in-from-bottom duration-200"
+            className="w-full bg-[#151517] border-t border-white/[0.08] rounded-t-[26px] px-4 pt-1.5 pb-[max(env(safe-area-inset-bottom),28px)] shadow-[0_-18px_50px_rgba(0,0,0,0.85)] animate-in slide-in-from-bottom duration-200"
           >
-            <div className="w-10 h-1 rounded-full bg-white/25 mx-auto mb-5" />
+            <div
+              {...helpSheetDrag.handleDragBind}
+              className="w-full pt-1.5 pb-4 flex justify-center cursor-grab active:cursor-grabbing touch-none select-none"
+            >
+              <div className="w-10 h-1 rounded-full bg-white/30" />
+            </div>
             <h3 className="text-[19px] font-bold text-white text-center tracking-tight mb-5">
               Contact support
             </h3>
@@ -1266,10 +1459,17 @@ export const MobileProfileModal: React.FC<MobileProfileModalProps> = ({
           className="fixed inset-0 z-[140] bg-black/72 flex items-end justify-center animate-in fade-in duration-150 select-none"
         >
           <div
+            ref={aboutSheetDrag.sheetRef}
+            style={aboutSheetDrag.sheetDragStyle}
             onClick={(e) => e.stopPropagation()}
-            className="w-full bg-[#151517] border-t border-white/[0.08] rounded-t-[26px] px-4 pt-3 pb-[max(env(safe-area-inset-bottom),28px)] shadow-[0_-18px_50px_rgba(0,0,0,0.85)] animate-in slide-in-from-bottom duration-200"
+            className="w-full bg-[#151517] border-t border-white/[0.08] rounded-t-[26px] px-4 pt-1.5 pb-[max(env(safe-area-inset-bottom),28px)] shadow-[0_-18px_50px_rgba(0,0,0,0.85)] animate-in slide-in-from-bottom duration-200"
           >
-            <div className="w-10 h-1 rounded-full bg-white/25 mx-auto mb-5" />
+            <div
+              {...aboutSheetDrag.handleDragBind}
+              className="w-full pt-1.5 pb-4 flex justify-center cursor-grab active:cursor-grabbing touch-none select-none"
+            >
+              <div className="w-10 h-1 rounded-full bg-white/30" />
+            </div>
             <div className="text-center mb-5 px-2">
               <h3 className="text-[19px] font-bold text-white tracking-tight">
                 About {platformName}
@@ -1375,10 +1575,10 @@ export const MobileProfileModal: React.FC<MobileProfileModalProps> = ({
                   className="group relative w-28 h-28 rounded-full overflow-hidden bg-black/50 block cursor-pointer active:scale-95 transition-transform focus:outline-none shadow-[0_12px_32px_rgba(0,0,0,0.65)]"
                   aria-label="Edit avatar"
                 >
-                  <img
+                  <FallbackAvatarImg
                     src={selectedAvatarUrl || userAvatar}
+                    isLoggedIn={true}
                     alt="Profile Avatar"
-                    referrerPolicy="no-referrer"
                     className="w-full h-full object-cover brightness-[0.82] group-active:brightness-[0.72] transition-all duration-200"
                   />
                   <div className="absolute inset-0 flex items-center justify-center bg-black/15">
@@ -1650,10 +1850,41 @@ export const MobileProfileModal: React.FC<MobileProfileModalProps> = ({
 
             {/* Avatar Collection Rows with Identical Vertical Rhythm */}
             <div className="flex-1 pt-2 pb-[max(env(safe-area-inset-bottom),36px)] space-y-7">
-              {adminGroups
-                .filter((g: any) => g && g.enabled !== false && !g.isHidden)
-                .map((group: any, gIdx: number) => {
-                  const title = group.showTitle || group.title || group.seriesTitle || 'Profile Icons';
+              {(() => {
+                const baseVisible = adminGroups.filter((g: any) => g && g.enabled !== false && !g.isHidden);
+                const cleanGooglePhoto = (googlePhotoUrl || '').trim();
+                let groupsWithGoogle = baseVisible;
+                if (cleanGooglePhoto) {
+                  let addedToSpecials = false;
+                  groupsWithGoogle = baseVisible.map((g: any) => {
+                    const raw = (g.showTitle || g.title || '').toString().trim().toLowerCase();
+                    if (raw === 'specials' || raw === 'classical') {
+                      addedToSpecials = true;
+                      const prevImages = Array.isArray(g.images) ? g.images : [];
+                      const nextImages = prevImages.includes(cleanGooglePhoto)
+                        ? prevImages
+                        : [...prevImages, cleanGooglePhoto];
+                      return { ...g, title: 'Specials', showTitle: 'Specials', images: nextImages };
+                    }
+                    return g;
+                  });
+                  if (!addedToSpecials) {
+                    groupsWithGoogle = [
+                      ...groupsWithGoogle,
+                      {
+                        id: 'group-specials-google',
+                        title: 'Specials',
+                        showTitle: 'Specials',
+                        images: [cleanGooglePhoto],
+                        enabled: true,
+                      },
+                    ];
+                  }
+                }
+                return groupsWithGoogle;
+              })().map((group: any, gIdx: number) => {
+                  const rawTitle = group.showTitle || group.title || group.seriesTitle || 'Profile Icons';
+                  const title = rawTitle.toString().trim().toLowerCase() === 'classical' ? 'Specials' : rawTitle;
                   const logoUrl = resolveMobileGroupLogoUrl(group);
                   const avatars: { url: string; name: string }[] = Array.isArray(group.images)
                     ? group.images.map((img: string, i: number) => ({ url: img, name: `${title} #${i + 1}` }))

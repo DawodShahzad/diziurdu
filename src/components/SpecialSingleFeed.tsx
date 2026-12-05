@@ -4,7 +4,13 @@ import { ChevronLeft, ChevronRight, Volume2, VolumeX, Loader2, Play, Plus, Check
 import { MediaImage } from './MediaImage';
 import { ShowTitleLogo } from './ShowTitleLogo';
 import { detectIsMobileDevice, useDeviceLayout } from '../utils/deviceLayout';
-import { notifyPreviewStarted } from '../utils/previewResumeTracker';
+import {
+  getSpecialSingleFeedPreviewKey,
+  notifyPreviewStarted,
+  recordSpecialFeedPreviewTime,
+  clearSpecialFeedPreviewTime,
+  getResumableSpecialFeedPreviewTime
+} from '../utils/previewResumeTracker';
 import { useTopmostAutoPreview } from '../utils/autoPreviewCoordinator';
 import { formatButtonEpisodeLabel } from '../utils/episodeLabel';
 import { getLogoShrunkScale } from '../utils/logoShrink';
@@ -40,9 +46,9 @@ export const SpecialSingleFeed: React.FC<SpecialSingleFeedProps> = ({
   isSearchSpotlight = false,
   desktopFeedScrollMode = 'free'
 }) => {
-  // Keep up to 4 curated shows in single special feed carousel (memoized for stable effect deps)
+  // Keep up to 6 curated available shows in single special feed carousel (memoized for stable effect deps)
   const feedShows = useMemo(
-    () => (shows && shows.length > 0 ? shows.slice(0, 4) : []),
+    () => (shows && shows.length > 0 ? shows.slice(0, 6) : []),
     [shows]
   );
   const mobileFeedShows = feedShows;
@@ -59,6 +65,8 @@ export const SpecialSingleFeed: React.FC<SpecialSingleFeedProps> = ({
   const [shouldPlayVideo, setShouldPlayVideo] = useState<boolean>(false);
   const [isDesktopPosterFadedForPreview, setIsDesktopPosterFadedForPreview] = useState<boolean>(false);
   const [isDesktopScrollBlackFade, setIsDesktopScrollBlackFade] = useState<boolean>(false);
+  const [isDesktopSlowFadeActive, setIsDesktopSlowFadeActive] = useState<boolean>(false);
+  const [isMobileScrollFadingOut, setIsMobileScrollFadingOut] = useState<boolean>(false);
   const [desktopNavPhase, setDesktopNavPhase] = useState<'idle' | 'exiting' | 'entering-prepare' | 'entering'>('idle');
   const [isMobileLogoShrunk, setIsMobileLogoShrunk] = useState<boolean>(false);
   const [mobileLogoShrunkScaleMap, setMobileLogoShrunkScaleMap] = useState<Record<string, number>>({});
@@ -95,7 +103,11 @@ export const SpecialSingleFeed: React.FC<SpecialSingleFeedProps> = ({
   const desktopPosterAspectRef = useRef<Record<string, number>>({});
   const desktopVideoAspectRef = useRef<Record<string, number>>({});
   const desktopPlayInitiatedRef = useRef<boolean>(false);
+  const desktopResumeAppliedRef = useRef<boolean>(false);
+  const mobileResumeAppliedRef = useRef<boolean>(false);
   const isDesktop50VisibleRef = useRef<boolean>(true);
+  const isMobileCardExposedRef = useRef<boolean>(isMobileCardFullyExposed);
+  isMobileCardExposedRef.current = isMobileCardFullyExposed;
   const feedShowsRef = useRef(feedShows);
   feedShowsRef.current = feedShows;
   const currentIndexRef = useRef(currentIndex);
@@ -146,11 +158,23 @@ export const SpecialSingleFeed: React.FC<SpecialSingleFeedProps> = ({
     isVideoLoading,
     isPosterFaded: isDesktopPosterFadedForPreview
   };
+  const mobilePlaybackStateRef = useRef({
+    isVideoPlaying: false,
+    shouldPlayVideo: false
+  });
+  mobilePlaybackStateRef.current = {
+    isVideoPlaying,
+    shouldPlayVideo
+  };
   const startPreviewTimerRef = useRef<number | null>(null);
   const desktopPosterFadeTimerRef = useRef<number | null>(null);
   const previewEndedHoldTimerRef = useRef<number | null>(null);
   const previewFadeCleanupTimerRef = useRef<number | null>(null);
   const desktopBlackFadeTimerRef = useRef<number | null>(null);
+  const desktopSlowFadeCleanupRef = useRef<number | null>(null);
+  const desktopScrollingOutRef = useRef<boolean>(false);
+  const mobileFadeOutTimerRef = useRef<number | null>(null);
+  const mobileScrollingOutRef = useRef<boolean>(false);
   const slideAnimTimerRef = useRef<number | null>(null);
   const slideRafRef = useRef<number | null>(null);
   const desktopNavTimerRef = useRef<number | null>(null);
@@ -184,6 +208,49 @@ export const SpecialSingleFeed: React.FC<SpecialSingleFeedProps> = ({
     });
   };
 
+  const saveActivePreviewProgress = useCallback(
+    (video: HTMLVideoElement | null | undefined, showId?: string) => {
+      if (!video || !showId) return;
+      const cur = video.currentTime;
+      if (
+        Number.isFinite(cur) &&
+        cur > 0.25 &&
+        (!Number.isFinite(video.duration) || cur < video.duration - 0.5)
+      ) {
+        recordSpecialFeedPreviewTime(showId, cur);
+      }
+    },
+    []
+  );
+
+  const applySpecialResumeSeek = useCallback(
+    (
+      vidEl: HTMLVideoElement | null,
+      showId: string,
+      appliedRef: React.MutableRefObject<boolean>
+    ) => {
+      if (!vidEl || !showId || appliedRef.current) return;
+      const savedSec = getResumableSpecialFeedPreviewTime(showId);
+      if (savedSec > 0.25) {
+        const seekTarget =
+          Number.isFinite(vidEl.duration) && vidEl.duration > 1
+            ? Math.min(savedSec, Math.max(0, vidEl.duration - 0.5))
+            : savedSec;
+        if (seekTarget > 0.25 && Math.abs(vidEl.currentTime - seekTarget) > 0.35) {
+          try {
+            vidEl.currentTime = seekTarget;
+            appliedRef.current = true;
+          } catch {}
+        } else {
+          appliedRef.current = true;
+        }
+      } else {
+        appliedRef.current = true;
+      }
+    },
+    []
+  );
+
   const clearPreviewEndTimers = useCallback(() => {
     if (desktopPosterFadeTimerRef.current) {
       window.clearTimeout(desktopPosterFadeTimerRef.current);
@@ -201,6 +268,16 @@ export const SpecialSingleFeed: React.FC<SpecialSingleFeedProps> = ({
       window.clearTimeout(desktopBlackFadeTimerRef.current);
       desktopBlackFadeTimerRef.current = null;
     }
+    if (desktopSlowFadeCleanupRef.current) {
+      window.clearTimeout(desktopSlowFadeCleanupRef.current);
+      desktopSlowFadeCleanupRef.current = null;
+    }
+    if (mobileFadeOutTimerRef.current) {
+      window.clearTimeout(mobileFadeOutTimerRef.current);
+      mobileFadeOutTimerRef.current = null;
+    }
+    desktopScrollingOutRef.current = false;
+    mobileScrollingOutRef.current = false;
   }, []);
 
   useEffect(() => {
@@ -244,8 +321,17 @@ export const SpecialSingleFeed: React.FC<SpecialSingleFeedProps> = ({
       if (desktopNavRafRef.current) cancelAnimationFrame(desktopNavRafRef.current);
 
       desktopPlayInitiatedRef.current = false;
+      desktopResumeAppliedRef.current = false;
+      mobileResumeAppliedRef.current = false;
+      desktopScrollingOutRef.current = false;
+      mobileScrollingOutRef.current = false;
+      setIsDesktopSlowFadeActive(false);
+      setIsMobileScrollFadingOut(false);
 
       if (!isMobileScreen) {
+        // Save current show's preview position before leaving if it was playing
+        const curShowId = feedShowsRef.current[currentIndexRef.current]?.id;
+        saveActivePreviewProgress(videoRefs.current[currentIndexRef.current], curShowId);
         // Desktop: fade & swipe away current picture/preview first to pure black, then slide in new title
         setSlideDirection(direction);
         setDesktopNavPhase('exiting');
@@ -274,10 +360,12 @@ export const SpecialSingleFeed: React.FC<SpecialSingleFeedProps> = ({
         return;
       }
 
+      const curMobileShowId = feedShowsRef.current[currentIndexRef.current]?.id;
+      saveActivePreviewProgress(mobileVideoRefs.current[currentIndexRef.current], curMobileShowId);
       setSlideDirection(direction);
       setCurrentIndex(targetIdx);
     },
-    [isMobileScreen]
+    [isMobileScreen, saveActivePreviewProgress]
   );
 
   // Desktop navigation handlers (cyclic when Fixed Scrolling is selected)
@@ -472,20 +560,66 @@ export const SpecialSingleFeed: React.FC<SpecialSingleFeedProps> = ({
         rect.bottom < bottomLimit - clearance;
     }
 
+    isMobileCardExposedRef.current = fullyExposed;
     setIsMobileCardFullyExposed(fullyExposed);
     if (!fullyExposed) {
       if (startPreviewTimerRef.current) {
         window.clearTimeout(startPreviewTimerRef.current);
+        startPreviewTimerRef.current = null;
       }
-      clearPreviewEndTimers();
-      setShouldPlayVideo(false);
-      setIsVideoPlaying(false);
-      setIsVideoLoading(false);
+      if (previewEndedHoldTimerRef.current) {
+        window.clearTimeout(previewEndedHoldTimerRef.current);
+        previewEndedHoldTimerRef.current = null;
+      }
+      if (previewFadeCleanupTimerRef.current) {
+        window.clearTimeout(previewFadeCleanupTimerRef.current);
+        previewFadeCleanupTimerRef.current = null;
+      }
+
+      const activeVid = mobileVideoRefs.current[currentIndex];
+      const activeShowId = feedShowsRef.current[currentIndex]?.id;
+      saveActivePreviewProgress(activeVid, activeShowId);
       mobileVideoRefs.current.forEach((v) => {
         if (v && !v.paused) v.pause();
       });
+
+      const hadActiveMobilePreview =
+        mobilePlaybackStateRef.current.shouldPlayVideo ||
+        mobilePlaybackStateRef.current.isVideoPlaying;
+
+      if (hadActiveMobilePreview) {
+        if (!mobileScrollingOutRef.current) {
+          mobileScrollingOutRef.current = true;
+          setIsMobileScrollFadingOut(true);
+          setIsVideoPlaying(false);
+          setIsVideoLoading(false);
+          if (mobileFadeOutTimerRef.current) {
+            window.clearTimeout(mobileFadeOutTimerRef.current);
+          }
+          mobileFadeOutTimerRef.current = window.setTimeout(() => {
+            mobileScrollingOutRef.current = false;
+            setIsMobileScrollFadingOut(false);
+            setShouldPlayVideo(false);
+            mobileFadeOutTimerRef.current = null;
+          }, 880);
+        }
+      } else {
+        mobileScrollingOutRef.current = false;
+        setIsMobileScrollFadingOut(false);
+        setShouldPlayVideo(false);
+        setIsVideoPlaying(false);
+        setIsVideoLoading(false);
+      }
+    } else if (mobileScrollingOutRef.current || mobileFadeOutTimerRef.current) {
+      if (mobileFadeOutTimerRef.current) {
+        window.clearTimeout(mobileFadeOutTimerRef.current);
+        mobileFadeOutTimerRef.current = null;
+      }
+      mobileScrollingOutRef.current = false;
+      setIsMobileScrollFadingOut(false);
+      setShouldPlayVideo(false);
     }
-  }, [currentIndex, isMobileScreen, isLandscape, isSearchSpotlight, clearPreviewEndTimers]);
+  }, [currentIndex, isMobileScreen, isLandscape, isSearchSpotlight, saveActivePreviewProgress]);
 
   const scheduleDesktopPreviewStart = useCallback(() => {
     if (isSearchSpotlight) return;
@@ -521,29 +655,35 @@ export const SpecialSingleFeed: React.FC<SpecialSingleFeedProps> = ({
       }
       // Mount and buffer <video> silently BEFORE fading poster out, so poster NEVER turns into a black void if video is slow/failing
       desktopPlayInitiatedRef.current = false;
+      desktopResumeAppliedRef.current = false;
       setIsVideoLoading(true);
       setShouldPlayVideo(true);
     }, 1500);
   }, [isSearchSpotlight]);
 
-  // Preview timing logic:
-  // Search spotlight NEVER loads or plays preview videos.
-  // Desktop buffers video silently behind poster, then once ready fades poster to pure black before showing playing video.
+  // Hard-reset preview state ONLY when active show, feed list, layout mode, or search spotlight mode changes
   useEffect(() => {
     clearPreviewEndTimers();
     desktopPlayInitiatedRef.current = false;
+    desktopResumeAppliedRef.current = false;
+    mobileResumeAppliedRef.current = false;
     setIsVideoLoading(false);
     setIsVideoPlaying(false);
     setShouldPlayVideo(false);
     setIsDesktopPosterFadedForPreview(false);
     setIsDesktopScrollBlackFade(false);
+    setIsDesktopSlowFadeActive(false);
+    setIsMobileScrollFadingOut(false);
     setIsMobileLogoShrunk(false);
 
     if (startPreviewTimerRef.current) {
       window.clearTimeout(startPreviewTimerRef.current);
       startPreviewTimerRef.current = null;
     }
+  }, [currentIndex, feedShows, isMobileScreen, isSearchSpotlight, clearPreviewEndTimers]);
 
+  // Schedule preview playback whenever card becomes clearly eligible & topmost (never aborts an in-flight smooth edge fade-out)
+  useEffect(() => {
     if (isSearchSpotlight || isPaused) return;
 
     const activeShowItem = feedShows[currentIndex];
@@ -552,26 +692,49 @@ export const SpecialSingleFeed: React.FC<SpecialSingleFeedProps> = ({
 
     const isReadyForPreview =
       isInViewport &&
-      (isMobileScreen ? isMobileCardFullyExposed : isDesktop50VisibleRef.current) &&
+      (isMobileScreen ? isMobileCardExposedRef.current : isDesktop50VisibleRef.current) &&
       isTopmostAutoPreview &&
       !document.hidden &&
       !isPaused &&
       (!isAnyOtherCardHovered || isMobileScreen);
 
-    if (isReadyForPreview) {
-      if (!isMobileScreen) {
+    if (!isReadyForPreview) return;
+
+    if (!isMobileScreen) {
+      if (
+        !desktopPlaybackStateRef.current.shouldPlayVideo &&
+        !desktopPlaybackStateRef.current.isVideoPlaying &&
+        !desktopScrollingOutRef.current &&
+        !startPreviewTimerRef.current
+      ) {
         scheduleDesktopPreviewStart();
-      } else {
-        startPreviewTimerRef.current = window.setTimeout(() => {
-          startPreviewTimerRef.current = null;
-          const latest = readinessRef.current;
-          if (latest.isPaused || latest.isSearchSpotlight || document.hidden || !latest.isInViewport || !latest.isTopmostAutoPreview) {
-            return;
-          }
-          setIsVideoLoading(true);
-          setShouldPlayVideo(true);
-        }, 1500);
       }
+      return;
+    }
+
+    if (
+      !mobilePlaybackStateRef.current.shouldPlayVideo &&
+      !mobilePlaybackStateRef.current.isVideoPlaying &&
+      !mobileScrollingOutRef.current &&
+      !startPreviewTimerRef.current
+    ) {
+      mobileResumeAppliedRef.current = false;
+      startPreviewTimerRef.current = window.setTimeout(() => {
+        startPreviewTimerRef.current = null;
+        const latest = readinessRef.current;
+        if (
+          latest.isPaused ||
+          latest.isSearchSpotlight ||
+          document.hidden ||
+          !latest.isInViewport ||
+          !isMobileCardExposedRef.current ||
+          !latest.isTopmostAutoPreview
+        ) {
+          return;
+        }
+        setIsVideoLoading(true);
+        setShouldPlayVideo(true);
+      }, 1500);
     }
 
     return () => {
@@ -585,29 +748,17 @@ export const SpecialSingleFeed: React.FC<SpecialSingleFeedProps> = ({
     feedShows,
     isInViewport,
     isMobileScreen,
+    isDesktop50Visible,
     isMobileCardFullyExposed,
     isTopmostAutoPreview,
     isPaused,
     isAnyOtherCardHovered,
     isSearchSpotlight,
-    clearPreviewEndTimers,
     scheduleDesktopPreviewStart
   ]);
 
-  // Re-schedule preview when card scrolls back above the 50% visibility threshold (do NOT interrupt fade-to-black when scrolling out)
-  useEffect(() => {
-    if (isMobileScreen || !isDesktop50Visible || isSearchSpotlight) return;
-    if (
-      !desktopPlaybackStateRef.current.shouldPlayVideo &&
-      !desktopPlaybackStateRef.current.isVideoPlaying &&
-      !startPreviewTimerRef.current
-    ) {
-      scheduleDesktopPreviewStart();
-    }
-  }, [isDesktop50Visible, isMobileScreen, isSearchSpotlight, scheduleDesktopPreviewStart]);
-
   // Desktop page scroll visibility rule:
-  // Whenever the container hits the top navbar or bottom screen edge, pause preview, fade cleanly through black,
+  // Whenever the container hits the top navbar or bottom screen edge, pause preview, fade smoothly through black,
   // and restore the poster at its exact original position and natural poster width (never stretched to video width).
   const evaluateDesktopExposure = useCallback(() => {
     if (isMobileScreen || isSearchSpotlight) return;
@@ -634,7 +785,6 @@ export const SpecialSingleFeed: React.FC<SpecialSingleFeedProps> = ({
       }
     }
 
-    const availableBand = Math.max(0, vh - navBottom);
     const visibleTop = Math.max(rect.top, navBottom, 0);
     const visibleBottom = Math.min(rect.bottom, vh);
     const visibleHeight = Math.max(0, visibleBottom - visibleTop);
@@ -668,16 +818,26 @@ export const SpecialSingleFeed: React.FC<SpecialSingleFeedProps> = ({
         window.clearTimeout(desktopPosterFadeTimerRef.current);
         desktopPosterFadeTimerRef.current = null;
       }
+      if (desktopSlowFadeCleanupRef.current) {
+        window.clearTimeout(desktopSlowFadeCleanupRef.current);
+        desktopSlowFadeCleanupRef.current = null;
+      }
       desktopPlayInitiatedRef.current = false;
 
       const curState = desktopPlaybackStateRef.current;
       const hadActivePreview =
         curState.isVideoPlaying || curState.shouldPlayVideo || curState.isPosterFaded;
+
+      const activeVid = videoRefs.current[currentIndexRef.current];
+      const activeShowId = feedShowsRef.current[currentIndexRef.current]?.id;
+      saveActivePreviewProgress(activeVid, activeShowId);
       videoRefs.current.forEach((v) => {
         if (v && !v.paused) v.pause();
       });
 
       if (hadActivePreview) {
+        desktopScrollingOutRef.current = true;
+        setIsDesktopSlowFadeActive(true);
         setIsDesktopScrollBlackFade(true);
         setIsDesktopPosterFadedForPreview(true);
         setIsVideoPlaying(false);
@@ -686,18 +846,37 @@ export const SpecialSingleFeed: React.FC<SpecialSingleFeedProps> = ({
           window.clearTimeout(desktopBlackFadeTimerRef.current);
         }
         desktopBlackFadeTimerRef.current = window.setTimeout(() => {
+          desktopScrollingOutRef.current = false;
           setShouldPlayVideo(false);
           requestAnimationFrame(() => {
             requestAnimationFrame(() => {
               setIsDesktopScrollBlackFade(false);
               setIsDesktopPosterFadedForPreview(false);
+              desktopSlowFadeCleanupRef.current = window.setTimeout(() => {
+                setIsDesktopSlowFadeActive(false);
+                desktopSlowFadeCleanupRef.current = null;
+              }, 920);
             });
           });
           desktopBlackFadeTimerRef.current = null;
-        }, 540);
+        }, 850);
       }
+    } else if (desktopScrollingOutRef.current || desktopBlackFadeTimerRef.current || desktopSlowFadeCleanupRef.current) {
+      if (desktopBlackFadeTimerRef.current) {
+        window.clearTimeout(desktopBlackFadeTimerRef.current);
+        desktopBlackFadeTimerRef.current = null;
+      }
+      if (desktopSlowFadeCleanupRef.current) {
+        window.clearTimeout(desktopSlowFadeCleanupRef.current);
+        desktopSlowFadeCleanupRef.current = null;
+      }
+      desktopScrollingOutRef.current = false;
+      setIsDesktopSlowFadeActive(false);
+      setIsDesktopScrollBlackFade(false);
+      setIsDesktopPosterFadedForPreview(false);
+      setShouldPlayVideo(false);
     }
-  }, [isMobileScreen, isSearchSpotlight]);
+  }, [isMobileScreen, isSearchSpotlight, saveActivePreviewProgress]);
 
   useEffect(() => {
     if (isMobileScreen || isSearchSpotlight) return;
@@ -721,7 +900,23 @@ export const SpecialSingleFeed: React.FC<SpecialSingleFeedProps> = ({
 
   // Pause all preview videos immediately when isPaused is true, another card is hovered, or another auto-preview row is topmost
   useEffect(() => {
-    if (isPaused || isAnyOtherCardHovered || isSearchSpotlight || !isTopmostAutoPreview) {
+    const isHardInterrupt = isPaused || isAnyOtherCardHovered || isSearchSpotlight;
+    if (isHardInterrupt || !isTopmostAutoPreview) {
+      const activeShowId = feedShowsRef.current[currentIndexRef.current]?.id;
+      const activeVid = isMobileScreen
+        ? mobileVideoRefs.current[currentIndexRef.current]
+        : videoRefs.current[currentIndexRef.current];
+      saveActivePreviewProgress(activeVid, activeShowId);
+
+      // Do NOT abort an active smooth scroll-edge fade back to image when !isTopmostAutoPreview triggers as the edge is crossed
+      if (
+        !isHardInterrupt &&
+        ((!isMobileScreen && (desktopScrollingOutRef.current || desktopBlackFadeTimerRef.current !== null)) ||
+          (isMobileScreen && (mobileScrollingOutRef.current || mobileFadeOutTimerRef.current !== null)))
+      ) {
+        return;
+      }
+
       if (startPreviewTimerRef.current) {
         window.clearTimeout(startPreviewTimerRef.current);
         startPreviewTimerRef.current = null;
@@ -734,11 +929,24 @@ export const SpecialSingleFeed: React.FC<SpecialSingleFeedProps> = ({
         window.clearTimeout(desktopBlackFadeTimerRef.current);
         desktopBlackFadeTimerRef.current = null;
       }
+      if (desktopSlowFadeCleanupRef.current) {
+        window.clearTimeout(desktopSlowFadeCleanupRef.current);
+        desktopSlowFadeCleanupRef.current = null;
+      }
+      if (mobileFadeOutTimerRef.current) {
+        window.clearTimeout(mobileFadeOutTimerRef.current);
+        mobileFadeOutTimerRef.current = null;
+      }
+      desktopScrollingOutRef.current = false;
+      mobileScrollingOutRef.current = false;
       desktopPlayInitiatedRef.current = false;
       setShouldPlayVideo(false);
       setIsVideoPlaying(false);
       setIsVideoLoading(false);
       setIsDesktopPosterFadedForPreview(false);
+      setIsDesktopScrollBlackFade(false);
+      setIsDesktopSlowFadeActive(false);
+      setIsMobileScrollFadingOut(false);
       videoRefs.current.forEach((v) => {
         if (v && !v.paused) v.pause();
       });
@@ -746,11 +954,14 @@ export const SpecialSingleFeed: React.FC<SpecialSingleFeedProps> = ({
         if (v && !v.paused) v.pause();
       });
     }
-  }, [isPaused, isAnyOtherCardHovered, isSearchSpotlight, isTopmostAutoPreview]);
+  }, [isPaused, isAnyOtherCardHovered, isSearchSpotlight, isTopmostAutoPreview, isMobileScreen, saveActivePreviewProgress]);
 
   // Mark video as playing once frames start rolling
   const handleVideoPlaying = () => {
-    notifyPreviewStarted(`special-single-feed::${feedShows[currentIndex]?.id || 'active'}`);
+    const activeShowId = feedShows[currentIndex]?.id;
+    if (activeShowId) {
+      notifyPreviewStarted(getSpecialSingleFeedPreviewKey(activeShowId));
+    }
     setIsVideoLoading(false);
     setIsVideoPlaying(true);
   };
@@ -773,6 +984,7 @@ export const SpecialSingleFeed: React.FC<SpecialSingleFeedProps> = ({
     if (vidEl.videoWidth > 0 && vidEl.videoHeight > 0) {
       desktopVideoAspectRef.current[showId] = vidEl.videoWidth / vidEl.videoHeight;
     }
+    applySpecialResumeSeek(vidEl, showId, desktopResumeAppliedRef);
     desktopPlayInitiatedRef.current = true;
     setIsDesktopPosterFadedForPreview(true);
 
@@ -799,6 +1011,7 @@ export const SpecialSingleFeed: React.FC<SpecialSingleFeedProps> = ({
       if (vidRatio) {
         setDesktopVideoAspect(vidRatio);
       }
+      applySpecialResumeSeek(vidEl, showId, desktopResumeAppliedRef);
       vidEl.muted = effectiveMuted;
       vidEl.play().catch(() => {
         vidEl.muted = true;
@@ -828,6 +1041,11 @@ export const SpecialSingleFeed: React.FC<SpecialSingleFeedProps> = ({
           evaluateMobileCardExposure();
         }
         if (!isVisible) {
+          const activeShowId = feedShowsRef.current[currentIndexRef.current]?.id;
+          const activeVid = isMobileScreen
+            ? mobileVideoRefs.current[currentIndexRef.current]
+            : videoRefs.current[currentIndexRef.current];
+          saveActivePreviewProgress(activeVid, activeShowId);
           videoRefs.current.forEach((v) => {
             if (v && !v.paused) v.pause();
           });
@@ -852,13 +1070,18 @@ export const SpecialSingleFeed: React.FC<SpecialSingleFeedProps> = ({
       window.removeEventListener('scroll', evaluateMobileCardExposure, { capture: true } as EventListenerOptions);
       window.removeEventListener('resize', evaluateMobileCardExposure);
     };
-  }, [isMobileScreen, isSearchSpotlight, evaluateMobileCardExposure]);
+  }, [isMobileScreen, isSearchSpotlight, evaluateMobileCardExposure, saveActivePreviewProgress]);
 
   // Pause preview when user leaves page / switches tab
   useEffect(() => {
     if (isSearchSpotlight) return;
     const handleVisibilityChange = () => {
       if (document.hidden) {
+        const activeShowId = feedShowsRef.current[currentIndexRef.current]?.id;
+        const activeVid = isMobileScreen
+          ? mobileVideoRefs.current[currentIndexRef.current]
+          : videoRefs.current[currentIndexRef.current];
+        saveActivePreviewProgress(activeVid, activeShowId);
         videoRefs.current.forEach((v) => {
           if (v && !v.paused) v.pause();
         });
@@ -883,7 +1106,7 @@ export const SpecialSingleFeed: React.FC<SpecialSingleFeedProps> = ({
 
     document.addEventListener('visibilitychange', handleVisibilityChange);
     return () => document.removeEventListener('visibilitychange', handleVisibilityChange);
-  }, [isInViewport, isMobileCardFullyExposed, shouldPlayVideo, currentIndex, isMobileScreen, isPaused, isSearchSpotlight]);
+  }, [isInViewport, isMobileCardFullyExposed, shouldPlayVideo, currentIndex, isMobileScreen, isPaused, isSearchSpotlight, saveActivePreviewProgress]);
 
   // Helper to convert any hex color to atmospheric rgba for deep background glow
   const getAtmosphericBg = (hex: string, alpha = 0.22) => {
@@ -903,7 +1126,10 @@ export const SpecialSingleFeed: React.FC<SpecialSingleFeedProps> = ({
   // Desktop: fade video out completely to pure black (#000000) first, restore original poster size while black, then fade poster back in for 2s before advancing.
   const handleVideoEnded = () => {
     clearPreviewEndTimers();
+    clearSpecialFeedPreviewTime(feedShows[currentIndex]?.id);
     desktopPlayInitiatedRef.current = false;
+    desktopResumeAppliedRef.current = false;
+    mobileResumeAppliedRef.current = false;
     setIsVideoPlaying(false);
     setIsVideoLoading(false);
 
@@ -1021,11 +1247,15 @@ export const SpecialSingleFeed: React.FC<SpecialSingleFeedProps> = ({
       if (targetIdx === currentIndexRef.current) return;
       mobileLastStepTimeRef.current = Date.now();
       suppressMobileClickUntilRef.current = Date.now() + 340;
+      const curShowId = feedShowsRef.current[currentIndexRef.current]?.id;
+      saveActivePreviewProgress(mobileVideoRefs.current[currentIndexRef.current], curShowId);
       clearPreviewEndTimers();
       if (startPreviewTimerRef.current) {
         window.clearTimeout(startPreviewTimerRef.current);
         startPreviewTimerRef.current = null;
       }
+      mobileResumeAppliedRef.current = false;
+      setIsMobileScrollFadingOut(false);
       setIsVideoPlaying(false);
       setShouldPlayVideo(false);
       setIsVideoLoading(false);
@@ -1390,7 +1620,11 @@ export const SpecialSingleFeed: React.FC<SpecialSingleFeedProps> = ({
                   className="absolute inset-0 w-full h-full bg-black will-change-transform"
                 >
                   <div
-                    className={`absolute inset-0 w-full h-full bg-black transition-opacity duration-[540ms] ease-out ${
+                    className={`absolute inset-0 w-full h-full bg-black transition-opacity ${
+                      isDesktopSlowFadeActive || isDesktopScrollBlackFade
+                        ? 'duration-[900ms] ease-in-out'
+                        : 'duration-[540ms] ease-out'
+                    } ${
                       isVideoPlaying || isDesktopPosterFadedForPreview || isDesktopScrollBlackFade
                         ? 'opacity-0'
                         : 'opacity-100'
@@ -1454,6 +1688,10 @@ export const SpecialSingleFeed: React.FC<SpecialSingleFeedProps> = ({
                           desktopVideoAspectRef.current[desktopShow.id] = ratio;
                           setDesktopVideoAspect(ratio);
                         }
+                        applySpecialResumeSeek(vid, desktopShow.id, desktopResumeAppliedRef);
+                      }}
+                      onLoadedData={(e) => {
+                        applySpecialResumeSeek(e.currentTarget, desktopShow.id, desktopResumeAppliedRef);
                       }}
                       onWaiting={() => setIsVideoLoading(true)}
                       onPlaying={handleVideoPlaying}
@@ -1463,6 +1701,12 @@ export const SpecialSingleFeed: React.FC<SpecialSingleFeedProps> = ({
                       onCanPlayThrough={(e) => {
                         handleDesktopVideoReady(e.currentTarget, desktopShow.id);
                       }}
+                      onTimeUpdate={(e) => {
+                        const vid = e.currentTarget;
+                        if (!vid.paused && desktopResumeAppliedRef.current && vid.currentTime > 0.25) {
+                          recordSpecialFeedPreviewTime(desktopShow.id, vid.currentTime);
+                        }
+                      }}
                       onError={() => {
                         desktopPlayInitiatedRef.current = false;
                         setIsVideoLoading(false);
@@ -1471,7 +1715,11 @@ export const SpecialSingleFeed: React.FC<SpecialSingleFeedProps> = ({
                         setIsDesktopPosterFadedForPreview(false);
                       }}
                       onEnded={handleVideoEnded}
-                      className={`absolute inset-0 w-full h-full object-cover z-[3] transition-opacity duration-[540ms] ease-out ${
+                      className={`absolute inset-0 w-full h-full object-cover z-[3] transition-opacity ${
+                        isDesktopSlowFadeActive || isDesktopScrollBlackFade
+                          ? 'duration-[850ms] ease-in-out'
+                          : 'duration-[540ms] ease-out'
+                      } ${
                         isVideoPlaying && !isDesktopScrollBlackFade ? 'opacity-100' : 'opacity-0'
                       }`}
                     />
@@ -1479,7 +1727,7 @@ export const SpecialSingleFeed: React.FC<SpecialSingleFeedProps> = ({
 
                   {/* Full Black Fade Layer when container crosses 20% navbar/bottom edge */}
                   <div
-                    className={`absolute inset-0 bg-black pointer-events-none z-[4] transition-opacity duration-[540ms] ease-out ${
+                    className={`absolute inset-0 bg-black pointer-events-none z-[4] transition-opacity duration-[850ms] ease-in-out ${
                       isDesktopScrollBlackFade ? 'opacity-100' : 'opacity-0'
                     }`}
                   />
@@ -1574,7 +1822,7 @@ export const SpecialSingleFeed: React.FC<SpecialSingleFeedProps> = ({
                     onClick={handleToggleMute}
                     onPointerDown={(e) => e.stopPropagation()}
                     onTouchStart={(e) => e.stopPropagation()}
-                    className="relative before:content-[''] before:absolute before:-inset-3 w-8 h-8 rounded-full bg-black/20 hover:bg-black/40 text-white flex items-center justify-center cursor-pointer border border-white/15 transition-colors"
+                    className="relative before:content-[''] before:absolute before:-inset-3 w-8 h-8 rounded-full bg-black/25 hover:bg-black/40 text-white border-0 flex items-center justify-center cursor-pointer transition-colors shadow-md"
                     aria-label={effectiveMuted ? 'Unmute preview' : 'Mute preview'}
                   >
                     {effectiveMuted ? <VolumeX className="w-4 h-4" /> : <Volume2 className="w-4 h-4" />}
@@ -1654,13 +1902,13 @@ export const SpecialSingleFeed: React.FC<SpecialSingleFeedProps> = ({
                     src={itemBackdrop}
                     fallbackTitle={showItem.title}
                     hideFallback={true}
-                    className={`absolute inset-0 w-full h-full object-cover scale-[1.01] transition-opacity duration-400 ${
+                    className={`absolute inset-0 w-full h-full object-cover scale-[1.01] transition-opacity duration-[850ms] ease-in-out ${
                       isActive && isVideoPlaying ? 'opacity-0' : 'opacity-100'
                     }`}
                   />
 
                   {/* Video Preview: Rendered ONLY when NOT Search Spotlight */}
-                  {!isSearchSpotlight && isMobileScreen && isActive && itemTrailer && shouldPlayVideo && isInViewport && isMobileCardFullyExposed && !isPaused && (
+                  {!isSearchSpotlight && isMobileScreen && isActive && itemTrailer && shouldPlayVideo && isInViewport && (isMobileCardFullyExposed || isMobileScrollFadingOut) && !isPaused && (
                     <video
                       ref={(el) => {
                         mobileVideoRefs.current[idx] = el;
@@ -1671,15 +1919,33 @@ export const SpecialSingleFeed: React.FC<SpecialSingleFeedProps> = ({
                       autoPlay
                       muted={effectiveMuted}
                       playsInline
+                      onLoadedMetadata={(e) => {
+                        applySpecialResumeSeek(e.currentTarget, showItem.id, mobileResumeAppliedRef);
+                      }}
+                      onLoadedData={(e) => {
+                        applySpecialResumeSeek(e.currentTarget, showItem.id, mobileResumeAppliedRef);
+                      }}
+                      onCanPlay={(e) => {
+                        applySpecialResumeSeek(e.currentTarget, showItem.id, mobileResumeAppliedRef);
+                      }}
                       onWaiting={() => setIsVideoLoading(true)}
-                      onPlaying={handleVideoPlaying}
+                      onPlaying={(e) => {
+                        applySpecialResumeSeek(e.currentTarget, showItem.id, mobileResumeAppliedRef);
+                        handleVideoPlaying();
+                      }}
+                      onTimeUpdate={(e) => {
+                        const vid = e.currentTarget;
+                        if (!vid.paused && mobileResumeAppliedRef.current && vid.currentTime > 0.25) {
+                          recordSpecialFeedPreviewTime(showItem.id, vid.currentTime);
+                        }
+                      }}
                       onError={() => {
                         setIsVideoLoading(false);
                         setIsVideoPlaying(false);
                         setShouldPlayVideo(false);
                       }}
                       onEnded={handleVideoEnded}
-                      className={`absolute inset-0 w-full h-full object-cover scale-[1.02] transition-opacity duration-500 ${
+                      className={`absolute inset-0 w-full h-full object-cover scale-[1.02] transition-opacity duration-[850ms] ease-in-out ${
                         isVideoPlaying ? 'opacity-100' : 'opacity-0'
                       }`}
                     />

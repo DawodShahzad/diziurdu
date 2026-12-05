@@ -2,6 +2,7 @@ import React, { useState, useEffect, useLayoutEffect, useMemo, useRef } from 're
 import fullBackupData from './full_backup.json';
 import { Show, FeedConfig, AdminSettings, CastMember, VideoSourceType, NotificationItem, Episode, TrailerItem, CategoryItem, ProfilePictureGroup, DetailsOriginMeta, AdDeviceLayout, PwaStatusBarMode, PwaStatusBarPageKey } from './types';
 import { NotFound404Page } from './components/NotFound404Page';
+import { LegalAboutFullPage, LegalAboutPageType } from './components/LegalAboutFullPage';
 import { acquireScrollLock, releaseScrollLock, forceReleaseScrollLock } from './utils/scrollLock';
 
 // Extract full database contents directly from full_backup.json
@@ -36,6 +37,7 @@ const DB_SETTINGS: AdminSettings = (fullBackupData && (fullBackupData as any).ad
       top10RankStyle: 'modern',
       desktopNavbarStyle: 'classic',
       desktopFeedScrollMode: 'free',
+      shareStyle: 'classic',
       signupTileEnabled: false,
       signupTileLayouts: ['desktop', 'tablet', 'mobile'],
       alertPosterEnabled: false,
@@ -85,7 +87,7 @@ import { BrowseByGenreRow, GenreItem, DEFAULT_GENRES } from './components/Browse
 import { StartFromFirstEpisodeRow } from './components/StartFromFirstEpisodeRow';
 import { EmptyListCard } from './components/EmptyListCard';
 import { GlobalTooltip } from './components/GlobalTooltip';
-import { OfflineAlertBar, useOfflineStatus } from './components/OfflineAlertBar';
+import { OfflineAlertBar, DesktopOfflineBanner, useOfflineStatus } from './components/OfflineAlertBar';
 import { MobileBottomNav } from './components/MobileBottomNav';
 import { MobileSearchModal } from './components/MobileSearchModal';
 import { MobileProfileModal } from './components/MobileProfileModal';
@@ -113,6 +115,7 @@ import { DesktopTop10Page } from './components/DesktopTop10Page';
 import { detectIsMobileDevice, detectIsTabletDevice } from './utils/deviceLayout';
 import { usePWAInstall } from './hooks/usePWAInstall';
 import { PWAInstallPopout } from './components/PWAInstallPopout';
+import { MobileTopAppBanner } from './components/MobileTopAppBanner';
 import { triggerHaptic } from './utils/haptics';
 import {
   resolveShowPlaybackState,
@@ -164,15 +167,34 @@ import {
   type GuestSnapshot,
   type HydratedCloudState,
 } from './services/backendSync';
+import { resolveDefaultAvatarUrl } from './utils/profiles';
+import { FallbackAvatarImg } from './components/FallbackAvatarImg';
+
+function mixHexWithBlack(hex: string | undefined, factor: number): string {
+  if (!hex || typeof hex !== 'string') return '#000000';
+  const clean = hex.trim().replace(/^#/, '');
+  const full =
+    clean.length === 3
+      ? clean
+          .split('')
+          .map((c) => c + c)
+          .join('')
+      : clean;
+  if (!/^[0-9a-fA-F]{6}$/.test(full)) return '#000000';
+  const r = Math.max(0, Math.min(255, Math.round(parseInt(full.slice(0, 2), 16) * factor)));
+  const g = Math.max(0, Math.min(255, Math.round(parseInt(full.slice(2, 4), 16) * factor)));
+  const b = Math.max(0, Math.min(255, Math.round(parseInt(full.slice(4, 6), 16) * factor)));
+  return `#${r.toString(16).padStart(2, '0')}${g.toString(16).padStart(2, '0')}${b.toString(16).padStart(2, '0')}`;
+}
 
 const DEFAULT_PWA_STATUS_BAR_CONFIG: Record<PwaStatusBarPageKey, PwaStatusBarMode> = {
   home: 'transparent',
-  detail: 'black',
+  detail: 'transparent',
   player: 'black',
   categories: 'transparent',
   top10: 'transparent',
   search: 'black',
-  profile: 'black',
+  profile: 'transparent',
   login: 'transparent'
 };
 
@@ -342,6 +364,14 @@ export default function App() {
   const [selectedCategoryFilter, setSelectedCategoryFilter] = useState<CategoryItem | null>(null);
   const [categoryRandomHeroShow, setCategoryRandomHeroShow] = useState<Show | null>(null);
   const [selectedShowForDetail, setSelectedShowForDetail] = useState<Show | null>(null);
+  const [legalAboutPage, setLegalAboutPage] = useState<LegalAboutPageType | null>(() => {
+    if (typeof window === 'undefined') return null;
+    const p = (window.location.pathname.replace(/\/+$/, '') || '/').toLowerCase();
+    if (p === '/privacy-policy') return 'privacy';
+    if (p === '/terms-of-service') return 'terms';
+    if (p === '/about') return 'about';
+    return null;
+  });
   const selectedShowRef = useRef<Show | null>(null);
   const isClosingViaPopstateRef = useRef<boolean>(false);
   useEffect(() => {
@@ -469,12 +499,19 @@ export default function App() {
     return () => window.removeEventListener('storage', handleStorageChange);
   }, []);
 
-  // Sync document title dynamically with platformName
+  // Sync document title dynamically with platformName and dedicated info pages
   useEffect(() => {
-    if (!selectedShowForDetail) {
+    if (selectedShowForDetail) return;
+    if (legalAboutPage === 'privacy') {
+      document.title = `Privacy Policy – ${platformName}`;
+    } else if (legalAboutPage === 'terms') {
+      document.title = `Terms of Service – ${platformName}`;
+    } else if (legalAboutPage === 'about') {
+      document.title = `About & FAQ – ${platformName}`;
+    } else {
       document.title = `${platformName} – Discover Cast, Official Trailers, and Urdu Dubbed Turkish Dramas`;
     }
-  }, [platformName, selectedShowForDetail]);
+  }, [platformName, selectedShowForDetail, legalAboutPage]);
 
   // Pinned recommendations for Home, Series, and Movies that do NOT change on reload
   // Stable on page reload; refreshes after 10 minutes or on mobile triple tap of home button
@@ -670,16 +707,19 @@ export default function App() {
         return (firstGroup as any).avatars[0]?.url || (firstGroup as any).avatars[0];
       }
     }
-    return 'https://images.unsplash.com/photo-1507003211169-0a1dd7228f2d?auto=format&fit=crop&w=320&q=80';
+    return resolveDefaultAvatarUrl(adminSettings);
   };
 
-  // User Profile state: pick first picture from first picture row as initial when not saved in local browser
+  // User Profile state: keep empty when signed out so UI uses transparent default avatar PNG
   const [userAvatar, setUserAvatar] = useState<string>(() => {
     try {
+      if (localStorage.getItem('cineflix_is_logged_in') !== 'true') {
+        return '';
+      }
       const saved = localStorage.getItem('cineflix_user_avatar');
       if (saved) return saved;
     } catch {}
-    return getDefaultProfileAvatar();
+    return '';
   });
 
   // Keep chosen profile picture saved in local browser storage
@@ -705,6 +745,13 @@ export default function App() {
   });
   const [userGender, setUserGender] = useState<string>(() => {
     return localStorage.getItem('cineflix_user_gender') || '';
+  });
+  const [googlePhotoUrl, setGooglePhotoUrl] = useState<string>(() => {
+    try {
+      return localStorage.getItem('dizi_google_photo_url') || '';
+    } catch {
+      return '';
+    }
   });
   const [firebaseUid, setFirebaseUid] = useState<string | null>(null);
   const [pendingGoogleLinkFromRedirect, setPendingGoogleLinkFromRedirect] = useState<{
@@ -916,7 +963,6 @@ export default function App() {
   };
 
   const resetLocalProfileToGuestDefaults = () => {
-    const defaultAvatar = getDefaultProfileAvatar();
     try {
       localStorage.removeItem('cineflix_is_logged_in');
       localStorage.removeItem('cineflix_user_password');
@@ -929,14 +975,16 @@ export default function App() {
       localStorage.removeItem('cineflix_user_gender');
       localStorage.removeItem('dizi_profile_lock_enabled');
       localStorage.removeItem('dizi_profile_lock_pin');
+      localStorage.removeItem('dizi_google_photo_url');
       sessionStorage.removeItem('dizi_profile_unlocked');
     } catch {}
-    setUserAvatar(defaultAvatar);
+    setUserAvatar('');
     setUserName('');
     setUserHandle('');
     setUserEmail('');
     setUserWhatsapp('');
     setUserGender('');
+    setGooglePhotoUrl('');
     setIsProfileLocked(false);
     postAuthSplashActiveRef.current = false;
     setPostAuthSplash({ active: false, mode: 'loading', avatarReady: false });
@@ -960,16 +1008,14 @@ export default function App() {
       try {
         localStorage.removeItem(LAST_AUTH_UID_KEY);
         clearDirtyQueue();
-        // Only clear cached user history/watchlist if there is no unconfirmed guest merge waiting
-        if (!loadPendingGuestMerge()) {
-          localStorage.setItem('dizi_watch_history', '{}');
-          localStorage.setItem('cineflix_watch_history', '{}');
-          localStorage.setItem('cineflix_watchlist', '[]');
-          localStorage.setItem('cineflix_liked_shows', '[]');
-          setWatchHistory({});
-          setWatchlist([]);
-          setLikedShowIds([]);
-        }
+        clearPendingGuestMerge();
+        localStorage.setItem('dizi_watch_history', '{}');
+        localStorage.setItem('cineflix_watch_history', '{}');
+        localStorage.setItem('cineflix_watchlist', '[]');
+        localStorage.setItem('cineflix_liked_shows', '[]');
+        setWatchHistory({});
+        setWatchlist([]);
+        setLikedShowIds([]);
       } catch {}
     }
     hydratedVerifiedUidRef.current = null;
@@ -1163,12 +1209,14 @@ export default function App() {
     setLikedShowIds(cloudLikes);
 
     if (cloudState.profile) {
-      if (cloudState.profile.email) setUserEmail(cloudState.profile.email);
-      if (cloudState.profile.displayName) setUserName(cloudState.profile.displayName);
+      setUserEmail(cloudState.profile.email || '');
+      setUserName(cloudState.profile.displayName || '');
       setUserHandle(cloudState.profile.handle || '');
       setUserWhatsapp(cloudState.profile.whatsapp || '');
       setUserGender(cloudState.profile.gender || '');
-      if (cloudState.profile.avatarUrl) setUserAvatar(cloudState.profile.avatarUrl);
+      // Preserve exact saved avatar URL from user's account even if Admin removed/reordered preset icons
+      const resolvedAvatar = cloudState.profile.avatarUrl || getDefaultProfileAvatar();
+      setUserAvatar(resolvedAvatar);
 
       const lockEnabled = Boolean(cloudState.profile.profileLockEnabled && cloudState.profile.hasProfilePin);
       try {
@@ -1196,12 +1244,15 @@ export default function App() {
       localStorage.setItem('cineflix_watch_history', JSON.stringify(reconstructedHistory));
       localStorage.setItem('cineflix_watchlist', JSON.stringify(cloudWatchlist));
       localStorage.setItem('cineflix_liked_shows', JSON.stringify(cloudLikes));
-      if (cloudState.profile?.email) localStorage.setItem('cineflix_user_email', cloudState.profile.email);
-      if (cloudState.profile?.displayName) localStorage.setItem('cineflix_user_name', cloudState.profile.displayName);
+      localStorage.setItem('cineflix_user_email', cloudState.profile?.email || '');
+      localStorage.setItem('cineflix_user_name', cloudState.profile?.displayName || '');
       localStorage.setItem('cineflix_user_handle', cloudState.profile?.handle || '');
       localStorage.setItem('cineflix_user_whatsapp', cloudState.profile?.whatsapp || '');
       localStorage.setItem('cineflix_user_gender', cloudState.profile?.gender || '');
-      if (cloudState.profile?.avatarUrl) localStorage.setItem('cineflix_user_avatar', cloudState.profile.avatarUrl);
+      localStorage.setItem(
+        'cineflix_user_avatar',
+        cloudState.profile?.avatarUrl || getDefaultProfileAvatar()
+      );
     } catch {}
   };
 
@@ -1210,6 +1261,7 @@ export default function App() {
     username?: string;
     gender?: string;
     phone?: string;
+    photoURL?: string;
   };
 
   const hydratedVerifiedUidRef = useRef<string | null>(null);
@@ -1292,6 +1344,48 @@ export default function App() {
     const runPromise = (async (): Promise<{ hasPin: boolean; avatarUrl: string }> => {
       hydratedVerifiedUidRef.current = fbUser.uid;
 
+      let previousAuthUid = '';
+      try {
+        previousAuthUid = localStorage.getItem(LAST_AUTH_UID_KEY) || '';
+      } catch {}
+      const isFreshOrSwitchedAccountSession = !previousAuthUid || previousAuthUid !== fbUser.uid;
+
+      // Strictly isolate every account session: wipe guest/stale local data whenever logging in fresh or switching accounts,
+      // and clear sessionStorage unlock flag so PIN lock is enforced across all devices/browsers.
+      if (isFreshOrSwitchedAccountSession) {
+        clearDirtyQueue();
+        clearPendingGuestMerge();
+        try {
+          sessionStorage.removeItem('dizi_profile_unlocked');
+          localStorage.setItem('dizi_watch_history', '{}');
+          localStorage.setItem('cineflix_watch_history', '{}');
+          localStorage.setItem('cineflix_watchlist', '[]');
+          localStorage.setItem('cineflix_liked_shows', '[]');
+          localStorage.removeItem('cineflix_user_avatar');
+          localStorage.removeItem('cineflix_user_name');
+          localStorage.removeItem('cineflix_user_handle');
+          localStorage.removeItem('cineflix_user_whatsapp');
+          localStorage.removeItem('cineflix_user_gender');
+          localStorage.removeItem('dizi_profile_lock_enabled');
+          localStorage.removeItem('dizi_profile_lock_pin');
+          localStorage.removeItem('dizi_google_photo_url');
+        } catch {}
+        setWatchHistory({});
+        setWatchlist([]);
+        setLikedShowIds([]);
+        userNameRef.current = '';
+        userHandleRef.current = '';
+        userWhatsappRef.current = '';
+        userGenderRef.current = '';
+        userAvatarRef.current = '';
+        setUserName('');
+        setUserHandle('');
+        setUserWhatsapp('');
+        setUserGender('');
+        setGooglePhotoUrl('');
+        setIsProfileLocked(false);
+      }
+
       setFirebaseUid(fbUser.uid);
       setIsLoggedIn(true);
       if (fbUser.email) setUserEmail(fbUser.email);
@@ -1300,6 +1394,19 @@ export default function App() {
       const cleanExplicitUsername = (explicitProfile?.username || '').trim().replace(/^@+/, '');
       const cleanExplicitGender = (explicitProfile?.gender || '').trim();
       const cleanExplicitPhone = (explicitProfile?.phone || '').trim();
+      const fbGooglePhoto = (
+        explicitProfile?.photoURL ||
+        fbUser.photoURL ||
+        fbUser.providerData.find((p) => p.providerId === 'google.com')?.photoURL ||
+        ''
+      ).trim();
+
+      if (fbGooglePhoto) {
+        setGooglePhotoUrl(fbGooglePhoto);
+        try {
+          localStorage.setItem('dizi_google_photo_url', fbGooglePhoto);
+        } catch {}
+      }
 
       const resolvedDisplayName = (cleanExplicitName || fbUser.displayName || '').trim();
       if (resolvedDisplayName && (!userNameRef.current || cleanExplicitName)) {
@@ -1328,30 +1435,7 @@ export default function App() {
         if (cleanExplicitPhone) localStorage.setItem('cineflix_user_whatsapp', cleanExplicitPhone);
       } catch {}
 
-      let previousAuthUid = '';
-      try {
-        previousAuthUid = localStorage.getItem(LAST_AUTH_UID_KEY) || '';
-      } catch {}
-
-      // Capture guest snapshot ONLY when transitioning from Guest (no previous authenticated UID)
-      const guestSnapshot: GuestSnapshot | null = !previousAuthUid
-        ? {
-            capturedAt: Date.now(),
-            watchHistory: watchHistoryRef.current,
-            watchlist: watchlistRef.current,
-            likes: likedShowIdsRef.current,
-            profile: {
-              email: fbUser.email || '',
-              displayName: userNameRef.current || resolvedDisplayName || '',
-              handle: userHandleRef.current || '',
-              avatarUrl: userAvatarRef.current || '',
-              whatsapp: userWhatsappRef.current || '',
-              gender: userGenderRef.current || '',
-            },
-          }
-        : null;
-
-      const result = await hydrateAndMergeAccountOnSignIn(guestSnapshot);
+      const result = await hydrateAndMergeAccountOnSignIn(null);
 
       let hasPin = false;
       if (result.ok && result.cloudState) {
@@ -1364,7 +1448,7 @@ export default function App() {
         );
         applyHydratedCloudState(result.cloudState);
 
-        // Preserve any explicit sign-up fields that were not yet present on the cloud profile
+        // Preserve any explicit sign-up fields (or first-time Google photoURL) that were not yet present on cloud profile
         const missingSignupPatch: Record<string, string> = {};
         if (cleanExplicitName && !result.cloudState.profile?.displayName) {
           missingSignupPatch.displayName = cleanExplicitName;
@@ -1386,12 +1470,18 @@ export default function App() {
           userWhatsappRef.current = cleanExplicitPhone;
           setUserWhatsapp(cleanExplicitPhone);
         }
+        if (fbGooglePhoto && !result.cloudState.profile?.avatarUrl) {
+          missingSignupPatch.avatarUrl = fbGooglePhoto;
+          userAvatarRef.current = fbGooglePhoto;
+          setUserAvatar(fbGooglePhoto);
+        }
         if (Object.keys(missingSignupPatch).length > 0) {
           try {
             if (missingSignupPatch.displayName) localStorage.setItem('cineflix_user_name', missingSignupPatch.displayName);
             if (missingSignupPatch.handle) localStorage.setItem('cineflix_user_handle', missingSignupPatch.handle);
             if (missingSignupPatch.gender) localStorage.setItem('cineflix_user_gender', missingSignupPatch.gender);
             if (missingSignupPatch.whatsapp) localStorage.setItem('cineflix_user_whatsapp', missingSignupPatch.whatsapp);
+            if (missingSignupPatch.avatarUrl) localStorage.setItem('cineflix_user_avatar', missingSignupPatch.avatarUrl);
           } catch {}
           queueProfileDelta(missingSignupPatch);
           void flushDirtyDeltasToCloud();
@@ -1612,15 +1702,7 @@ export default function App() {
     if (!firebaseUid) return;
 
     const runSyncCycle = async () => {
-      if (loadPendingGuestMerge()) {
-        const mergeRetry = await hydrateAndMergeAccountOnSignIn(null);
-        if (mergeRetry.ok && mergeRetry.cloudState) {
-          try {
-            localStorage.setItem(LAST_AUTH_UID_KEY, firebaseUid);
-          } catch {}
-          applyHydratedCloudState(mergeRetry.cloudState);
-        }
-      }
+      clearPendingGuestMerge();
       await flushDirtyDeltasToCloud();
     };
 
@@ -2079,9 +2161,8 @@ export default function App() {
     return window.innerWidth > window.innerHeight;
   });
   const isMobileLandscape = isMobile && !isTablet && isLandscape;
-  const isMobileTransparentBlurOn = Boolean(
-    adminSettings.mobileTransparentBlurNavbar || adminSettings.mobileNavbarTheme === 'glass'
-  );
+  const isMobileTransparentBlurOn =
+    adminSettings.mobileTransparentBlurNavbar !== false && adminSettings.mobileNavbarTheme !== 'solid';
   const [mobileLandscapeTopBarHidden, setMobileLandscapeTopBarHidden] = useState<boolean>(false);
   const mobileLandscapeLastScrollYRef = useRef<number>(0);
   const mobileLandscapeUpAccumRef = useRef<number>(0);
@@ -2261,6 +2342,7 @@ export default function App() {
   const handleGoHome = () => {
     // Return to home without changing recommendation (only mobile triple tap reloads/rotates)
     setIs404Page(false);
+    setLegalAboutPage(null);
     setDrawerDedicatedView(null);
     setSelectedShowForDetail(null);
     setSharedTitleShow(null);
@@ -2307,6 +2389,8 @@ export default function App() {
       localStorage.setItem('dizi_reload_count', String(current + 3));
     } catch {}
 
+    setIs404Page(false);
+    setLegalAboutPage(null);
     setDrawerDedicatedView(null);
     setSelectedShowForDetail(null);
     setSharedTitleShow(null);
@@ -2351,6 +2435,7 @@ export default function App() {
       // Coming back from another page/tab: return to homepage at the exact scroll position where user left off
       const savedScrollY = homeSavedScrollYRef.current || 0;
       setIs404Page(false);
+      setLegalAboutPage(null);
       setDrawerDedicatedView(null);
       setSelectedShowForDetail(null);
       setSharedTitleShow(null);
@@ -2476,6 +2561,7 @@ export default function App() {
         !isLoginPageOpen &&
         !isAdminPanelOpen &&
         !drawerDedicatedView &&
+        !legalAboutPage &&
         !selectedGenreView &&
         !selectedCategoryFilter &&
         !selectedSpecialFeed
@@ -2569,6 +2655,7 @@ export default function App() {
 
   const handleSelectPage = (target: 'all' | 'series' | 'movies' | 'categories' | 'watchlist' | 'trends') => {
     setIs404Page(false);
+    setLegalAboutPage(null);
     setDrawerDedicatedView(null);
     if (target === 'trends') return;
     if (target === 'all') {
@@ -2902,6 +2989,7 @@ export default function App() {
   ) => {
     isClosingViaPopstateRef.current = false;
     setIs404Page(false);
+    setLegalAboutPage(null);
     setDetailOriginMeta(originMeta || { sourceFeedType: 'other' });
     const slug = show.slug || show.id || show.title.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/(^-|-$)/g, '');
     const liveShow = shows.find((s) => s.id === show.id) || show;
@@ -3087,8 +3175,13 @@ export default function App() {
 
         const pathname = window.location.pathname;
         const normalizedPathname = pathname.replace(/\/+$/, '') || '/';
+        const isLegalAboutTarget =
+          normalizedPathname.toLowerCase() === '/privacy-policy' ||
+          normalizedPathname.toLowerCase() === '/terms-of-service' ||
+          normalizedPathname.toLowerCase() === '/about';
         if (normalizedPathname === '/login' || normalizedPathname === '/signup') {
           setIs404Page(false);
+          setLegalAboutPage(null);
           setLoginInitialMode(normalizedPathname === '/signup' ? 'create' : 'login');
           setIsLoginPageOpen(true);
           return;
@@ -3210,7 +3303,7 @@ export default function App() {
         } else {
           shareBackStackRef.current = [];
           let handledShareAnim = false;
-          if (sharedTitleShowRef.current) {
+          if (!isLegalAboutTarget && sharedTitleShowRef.current) {
             const ev = new CustomEvent('dizi-share-system-back', { cancelable: true });
             window.dispatchEvent(ev);
             if (ev.defaultPrevented) {
@@ -3222,7 +3315,7 @@ export default function App() {
           }
 
           let handledWithAnimation = false;
-          if (selectedShowRef.current) {
+          if (!isLegalAboutTarget && selectedShowRef.current) {
             const ev = new CustomEvent('dizi-detail-system-back', { cancelable: true });
             window.dispatchEvent(ev);
             if (ev.defaultPrevented) {
@@ -3235,9 +3328,44 @@ export default function App() {
           }
         }
 
-        // Hydrate full page URL routes (Home, Series, Movies, Categories, Category Slug, My List, Top 10, Collection, Search, Profile, Account, Settings, TV, MyTV)
+        // Hydrate full page URL routes (Home, Series, Movies, Categories, Category Slug, My List, Top 10, Collection, Search, Profile, Account, Settings, TV, MyTV, Privacy, Terms, About)
         if (!pathname.startsWith('/watch/') && !pathname.startsWith('/share/') && !pathname.startsWith('/admin')) {
           const cleanPath = pathname.replace(/\/+$/, '') || '/';
+          const lowerCleanPath = cleanPath.toLowerCase();
+          if (
+            lowerCleanPath === '/privacy-policy' ||
+            lowerCleanPath === '/terms-of-service' ||
+            lowerCleanPath === '/about'
+          ) {
+            const targetPage: LegalAboutPageType =
+              lowerCleanPath === '/privacy-policy'
+                ? 'privacy'
+                : lowerCleanPath === '/terms-of-service'
+                ? 'terms'
+                : 'about';
+            setIs404Page(false);
+            setIsTvRoute(false);
+            setIsMyTvRoute(false);
+            setIsShareOverlayClosing(false);
+            setSharedTitleShow(null);
+            setSelectedShowForDetail(null);
+            setDrawerDedicatedView(null);
+            setSelectedSpecialFeed(null);
+            setSelectedCategoryFilter(null);
+            setSelectedCategoryFromGenre(null);
+            setSelectedGenreView(null);
+            setIsCategoriesDetailOpen(false);
+            setIsMobileSearchOpen(false);
+            setIsMobileProfileOpen(false);
+            setIsAccountModalOpen(false);
+            setIsAppSettingsModalOpen(false);
+            setSearchQuery('');
+            setLegalAboutPage(targetPage);
+            window.scrollTo({ top: 0, behavior: 'instant' });
+            return;
+          }
+          setLegalAboutPage(null);
+
           if (cleanPath === '/mytv' || cleanPath === '/tv8') {
             setIs404Page(false);
             setIsTvRoute(false);
@@ -4373,19 +4501,66 @@ export default function App() {
     );
   }, [activeFilter, selectedCategoryFilter, categoryMatchingShows, shows, pageRecommendations, heroShow, customHeroShow, categoryRandomHeroShow]);
 
-  // 3-4 special single feed titles for carousel on desktop and mobile homepage
+  // 6 available special single feed titles for carousel on desktop and mobile homepage (rotates randomly every 5 minutes)
   const specialSingleFeedShows = useMemo<Show[]>(() => {
-    if (!shows || shows.length === 0) return [];
-    // 1. Look for shows explicitly toggled as special single feed eligible in admin panel
-    const explicit = shows.filter((s) => s.isSpecialSingleFeedEligible === true);
-    if (explicit.length >= 3) return explicit.slice(0, 4);
+    const availableShows = (shows || []).filter((s) => s.isAvailable !== false);
+    if (availableShows.length === 0) return [];
 
-    // 2. Supplement with other high-quality shows not equal to currentHeroShow
-    const others = shows.filter(
-      (s) => !explicit.some((e) => e.id === s.id) && s.id !== currentHeroShow?.id
+    const explicitAvailable = availableShows.filter((s) => s.isSpecialSingleFeedEligible === true);
+    const nonExplicitAvailable = availableShows.filter(
+      (s) => !explicitAvailable.some((e) => e.id === s.id) && s.id !== currentHeroShow?.id
     );
-    const combined = [...explicit, ...others];
-    return combined.slice(0, 4);
+    const pool =
+      explicitAvailable.length >= 6
+        ? explicitAvailable
+        : [...explicitAvailable, ...nonExplicitAvailable];
+
+    const STORAGE_KEY = 'dizi_pinned_special_single_ids';
+    const now = Date.now();
+    try {
+      const raw = localStorage.getItem(STORAGE_KEY);
+      if (raw) {
+        const parsed = JSON.parse(raw) as { ids?: string[]; ts?: number };
+        const ts = Number(parsed?.ts) || 0;
+        const isFresh = ts > 0 && now - ts < HERO_REC_ROTATE_TTL_MS;
+        if (isFresh && Array.isArray(parsed?.ids) && parsed.ids.length > 0) {
+          const resolved = parsed.ids
+            .map((id) => pool.find((s) => s.id === id))
+            .filter((s): s is Show => Boolean(s));
+          const targetLen = Math.min(6, pool.length);
+          if (resolved.length === targetLen) {
+            return resolved;
+          }
+        }
+      }
+    } catch {}
+
+    // Pick 6 random titles (preferring explicit first, shuffled cleanly)
+    const shuffleCopy = <T,>(arr: T[]): T[] => {
+      const copy = [...arr];
+      for (let i = copy.length - 1; i > 0; i--) {
+        const j = Math.floor(Math.random() * (i + 1));
+        [copy[i], copy[j]] = [copy[j], copy[i]];
+      }
+      return copy;
+    };
+
+    const chosen =
+      explicitAvailable.length >= 6
+        ? shuffleCopy(explicitAvailable).slice(0, 6)
+        : [
+            ...shuffleCopy(explicitAvailable),
+            ...shuffleCopy(nonExplicitAvailable),
+          ].slice(0, 6);
+
+    try {
+      localStorage.setItem(
+        STORAGE_KEY,
+        JSON.stringify({ ids: chosen.map((s) => s.id), ts: now })
+      );
+    } catch {}
+
+    return chosen;
   }, [shows, currentHeroShow]);
 
   // Handler for selecting genre card from Browse by Genre row:
@@ -4512,16 +4687,35 @@ export default function App() {
     return [...shows].sort(() => 0.5 - Math.random()).slice(0, 14);
   });
 
-  // PWA Install Engine (Custom Install Popout + Settings Download Option, auto-hidden when installed)
+  // PWA Install Engine (No automatic floating popouts; vertical mobile portrait uses slim top-of-navbar strip)
   const pwaInstall = usePWAInstall({
-    suppressAutoPopout: Boolean(
-      playingMedia ||
-        isAdminPanelOpen ||
-        isLoginPageOpen ||
-        isOverlayLockActive ||
-        isAppSettingsModalOpen
-    )
+    suppressAutoPopout: true
   });
+
+  const isMobileVerticalAppBannerVisible = Boolean(
+    isMobile &&
+      !isTablet &&
+      !isLandscape &&
+      !pwaInstall.isInstalled &&
+      !pwaInstall.isVerticalBannerDismissed &&
+      !playingMedia &&
+      !isAdminPanelOpen &&
+      !isLoginPageOpen &&
+      !isOverlayLockActive &&
+      !isHamburgerDrawerOpen &&
+      !selectedShowForDetail &&
+      !isMobileSearchOpen &&
+      !isMobileProfileOpen &&
+      !isAppSettingsModalOpen &&
+      !isAccountModalOpen &&
+      !isCategoriesDetailOpen &&
+      !selectedCategoryFilter &&
+      !selectedGenreView &&
+      !is404Page &&
+      !legalAboutPage &&
+      !drawerDedicatedView &&
+      !selectedSpecialFeed
+  );
 
   // Global foreground-overlay flag (true whenever PIN lock, post-auth splash, login, admin, full player, alerts, drawers, sheets, or modals sit in front of any page)
   const isForegroundOverlayBlockingPreviews = Boolean(
@@ -4556,6 +4750,7 @@ export default function App() {
       isMyTvRoute ||
       isForegroundOverlayBlockingPreviews ||
       is404Page ||
+      legalAboutPage ||
       drawerDedicatedView ||
       selectedShowForDetail ||
       sharedTitleShow ||
@@ -4575,6 +4770,7 @@ export default function App() {
         isMyTvRoute ||
         isForegroundOverlayBlockingPreviews ||
         is404Page ||
+        legalAboutPage ||
         drawerDedicatedView ||
         selectedShowForDetail ||
         (sharedTitleShow && !isMobile) ||
@@ -4585,6 +4781,7 @@ export default function App() {
     isTvActive,
     isForegroundOverlayBlockingPreviews,
     is404Page,
+    legalAboutPage,
     drawerDedicatedView,
     selectedShowForDetail,
     sharedTitleShow,
@@ -4653,7 +4850,27 @@ export default function App() {
       isMobileScrolled &&
       isMobileTransparentBlurOn;
 
-    const targetColor = isTransparentWithScrolledBlur ? '#141418' : '#000000';
+    const isHeroAmbientSurface =
+      activePwaStatusBarMode === 'transparent' &&
+      isMobile &&
+      !isMobileScrolled &&
+      (activePwaPageKey === 'home' || activePwaPageKey === 'categories') &&
+      !isMobileProfileOpen &&
+      !isMobileSearchOpen &&
+      !selectedShowForDetail &&
+      !drawerDedicatedView &&
+      !selectedGenreView;
+
+    const heroTopAmbient =
+      currentHeroShow?.mobileNoPreviewCard2x3Ambiance ||
+      currentHeroShow?.mobileRecommendation9x16BackdropAmbiance ||
+      currentHeroShow?.ambientColor;
+
+    const targetColor = isTransparentWithScrolledBlur
+      ? '#14151a'
+      : isHeroAmbientSurface && heroTopAmbient
+      ? mixHexWithBlack(heroTopAmbient, 0.32)
+      : '#000000';
 
     let themeMeta = document.querySelector('meta[name="theme-color"]') as HTMLMetaElement | null;
     if (!themeMeta) {
@@ -4673,7 +4890,21 @@ export default function App() {
     }
     appleStatusMeta.content = activePwaStatusBarMode === 'black' ? 'black' : 'black-translucent';
     document.documentElement.dataset.pwaStatusBar = activePwaStatusBarMode;
-  }, [activePwaStatusBarMode, isMobile, isMobileScrolled, isMobileTransparentBlurOn]);
+  }, [
+    activePwaStatusBarMode,
+    activePwaPageKey,
+    isMobile,
+    isMobileScrolled,
+    isMobileTransparentBlurOn,
+    isMobileProfileOpen,
+    isMobileSearchOpen,
+    selectedShowForDetail,
+    drawerDedicatedView,
+    selectedGenreView,
+    currentHeroShow?.mobileNoPreviewCard2x3Ambiance,
+    currentHeroShow?.mobileRecommendation9x16BackdropAmbiance,
+    currentHeroShow?.ambientColor
+  ]);
 
   // If in Admin Mode, render the standalone full-screen Admin Management GUI
   if (isAdminPanelOpen) {
@@ -4751,12 +4982,17 @@ export default function App() {
               localStorage.setItem('cineflix_global_muted', String(muted));
             } catch {}
           }}
-          onAuthSuccess={({ uid, email, name, username, gender, phone }) => {
+          onAuthSuccess={({ uid, email, name, username, gender, phone, photoURL }) => {
             setPendingGoogleLinkFromRedirect(null);
             const cleanName = (name || '').trim();
             const cleanUsername = (username || '').trim().replace(/^@+/, '');
             const cleanGender = (gender || '').trim();
             const cleanPhone = (phone || '').trim();
+            const cleanPhoto = (photoURL || '').trim();
+
+            if (cleanPhoto) {
+              setGooglePhotoUrl(cleanPhoto);
+            }
 
             try {
               localStorage.setItem('cineflix_is_logged_in', 'true');
@@ -4765,6 +5001,7 @@ export default function App() {
               if (cleanUsername) localStorage.setItem('cineflix_user_handle', cleanUsername);
               if (cleanGender) localStorage.setItem('cineflix_user_gender', cleanGender);
               if (cleanPhone) localStorage.setItem('cineflix_user_whatsapp', cleanPhone);
+              if (cleanPhoto) localStorage.setItem('dizi_google_photo_url', cleanPhoto);
             } catch {}
 
             if (uid) setFirebaseUid(uid);
@@ -4794,6 +5031,7 @@ export default function App() {
               username: cleanUsername || undefined,
               gender: cleanGender || undefined,
               phone: cleanPhone || undefined,
+              photoURL: cleanPhoto || undefined,
             });
 
             setIsLoginPageOpen(false);
@@ -4894,15 +5132,19 @@ export default function App() {
   }
 
   const handleNavigateInternalUrl = (path: string) => {
+    const cleanLower = (path.split('?')[0].replace(/\/+$/, '') || '/').toLowerCase();
+    if (cleanLower === '/privacy-policy' || cleanLower === '/terms-of-service' || cleanLower === '/about') {
+      setIsShareOverlayClosing(false);
+      setSharedTitleShow(null);
+      setSelectedShowForDetail(null);
+      setIsLoginPageOpen(false);
+    }
     pushRoute(path);
     window.dispatchEvent(new PopStateEvent('popstate'));
   };
 
   return (
     <div
-      style={{
-        paddingTop: isOffline && !isMobile ? '52px' : undefined
-      }}
       className={`min-h-screen text-zinc-100 flex flex-col font-sans selection:bg-red-600 selection:text-white ${
         sharedTitleShow && !isMobile && !isShareOverlayClosing ? 'bg-[#181818]' : isMobile ? 'bg-black' : 'bg-[#141414]'
       }`}
@@ -4915,18 +5157,20 @@ export default function App() {
         />
       )}
 
-      {/* Custom-Designed In-App PWA Install Popout (Auto-hidden once installed) */}
-      <PWAInstallPopout
-        isOpen={pwaInstall.isPopoutOpen}
-        isIOS={pwaInstall.isIOS}
-        canPromptInstall={pwaInstall.canPromptInstall}
-        isInstalling={pwaInstall.isInstalling}
-        platformName={platformName}
-        onInstall={() => {
-          pwaInstall.promptInstall();
-        }}
-        onClose={() => pwaInstall.closePopout(true)}
-      />
+      {/* Custom-Designed In-App PWA Install Popout (Manual iOS/install guide trigger only in vertical mobile or Settings) */}
+      {(!isMobileLandscape && (isMobile || isAppSettingsModalOpen)) && (
+        <PWAInstallPopout
+          isOpen={pwaInstall.isPopoutOpen}
+          isIOS={pwaInstall.isIOS}
+          canPromptInstall={pwaInstall.canPromptInstall}
+          isInstalling={pwaInstall.isInstalling}
+          platformName={platformName}
+          onInstall={() => {
+            pwaInstall.promptInstall();
+          }}
+          onClose={() => pwaInstall.closePopout(true)}
+        />
+      )}
 
       {/* Live Internet Connection Offline Alert Bar */}
       <OfflineAlertBar isOffline={isOffline} />
@@ -5011,8 +5255,28 @@ export default function App() {
         />
       ) : (
         <>
+      {!isMobile && <DesktopOfflineBanner isOffline={isOffline} />}
+      {/* Mobile Vertical (Portrait) Top App Install / Open Banner above Top Navbar */}
+      <MobileTopAppBanner
+        isVisible={isMobileVerticalAppBannerVisible}
+        isInstalledOnDevice={pwaInstall.isInstalledOnDevice}
+        isInstalling={pwaInstall.isInstalling}
+        platformName={platformName}
+        platformIconUrl={adminSettings.platformIconUrl}
+        onInstall={() => {
+          void pwaInstall.promptInstall();
+        }}
+        onOpenApp={() => {
+          pwaInstall.dismissVerticalBanner(false);
+          if (typeof window !== 'undefined') {
+            window.location.assign(window.location.href);
+          }
+        }}
+        onDismiss={() => pwaInstall.dismissVerticalBanner(true)}
+      />
       {/* 1. Transparent Navbar (Same like Netflix) - NO admin buttons or links visible to users */}
       <Navbar
+        mobileTopBannerOffsetPx={isMobileVerticalAppBannerVisible ? 46 : 0}
         isOffline={isOffline}
         watchlistCount={watchlist.length}
         onOpenWatchlist={() => handleSelectPage('watchlist')}
@@ -5224,6 +5488,13 @@ export default function App() {
             }}
             platformName={platformName}
           />
+        ) : legalAboutPage ? (
+          <LegalAboutFullPage
+            page={legalAboutPage}
+            platformName={platformName}
+            onNavigate={handleNavigateInternalUrl}
+            onGoHome={handleGoHome}
+          />
         ) : drawerDedicatedView && !isMobile && (drawerDedicatedView === 'top_10_series' || drawerDedicatedView === 'top_10_movies' || drawerDedicatedView === 'top_10_trending') ? (
           /* Desktop Top 10 & Trending Showcase Page: red-top-right & blue-bottom-left ambient glow, classical rank cards, Series/Movies pill; transparent footer only on direct /top10 slug */
           <DesktopTop10Page
@@ -5256,6 +5527,7 @@ export default function App() {
                   }}
                   onRequestContent={() => setIsRequestContentModalOpen(true)}
                   onOpenCategories={() => handleSelectPage('categories')}
+                  onNavigateInternal={handleNavigateInternalUrl}
                   platformName={platformName}
                   transparentBg={true}
                 />
@@ -5271,14 +5543,14 @@ export default function App() {
                 isMobile && isMobileTransparentBlurOn
                   ? isMobileScrolled
                     ? {
-                        backgroundColor: 'rgba(20, 20, 24, 0.56)',
+                        backgroundColor: 'rgba(18, 19, 24, 0.56)',
                         backdropFilter: 'blur(22px) saturate(165%)',
                         WebkitBackdropFilter: 'blur(22px) saturate(165%)'
                       }
                     : {
-                        backgroundColor: 'rgba(0, 0, 0, 0.72)',
-                        backdropFilter: 'blur(14px)',
-                        WebkitBackdropFilter: 'blur(14px)'
+                        backgroundColor: 'rgba(18, 19, 24, 0.72)',
+                        backdropFilter: 'blur(18px) saturate(150%)',
+                        WebkitBackdropFilter: 'blur(18px) saturate(150%)'
                       }
                   : { backgroundColor: '#000000' }
               }
@@ -5914,7 +6186,18 @@ export default function App() {
           >
             <div className="pt-2">
               {isMobile ? (
-                <div className="fixed top-0 inset-x-0 z-50 h-14 bg-black px-4 flex items-center justify-between border-b border-white/10 select-none">
+                <div
+                  style={
+                    isMobileTransparentBlurOn
+                      ? {
+                          backgroundColor: isMobileScrolled ? 'rgba(18, 19, 24, 0.56)' : 'rgba(18, 19, 24, 0.72)',
+                          backdropFilter: 'blur(22px) saturate(165%)',
+                          WebkitBackdropFilter: 'blur(22px) saturate(165%)'
+                        }
+                      : { backgroundColor: '#000000' }
+                  }
+                  className="fixed top-0 inset-x-0 z-50 pt-[env(safe-area-inset-top)] min-h-[calc(56px+env(safe-area-inset-top))] px-4 flex items-center justify-between border-b border-white/10 select-none transition-colors duration-200"
+                >
                   <div className="flex items-center gap-3 min-w-0">
                     <button
                       onClick={handleCloseGenreView}
@@ -5976,16 +6259,17 @@ export default function App() {
           </div>
         ) : activeFilter === 'categories' && !selectedCategoryFilter ? (
           /* Dedicated Categories View with top mobile filter strip (hidden when a mobile category detail grid is open) */
-          <div className={`w-full ${adminSettings.mobileRecommendationStyle === 'poster_no_preview' && !isCategoriesDetailOpen ? 'pt-14' : ''}`}>
+          <div className={`w-full ${adminSettings.mobileRecommendationStyle === 'poster_no_preview' && !isCategoriesDetailOpen ? (isMobileVerticalAppBannerVisible ? 'pt-[calc(102px+env(safe-area-inset-top))]' : 'pt-14') : ''}`}>
             {!isCategoriesDetailOpen && isMobile && (
               adminSettings.mobileRecommendationStyle === 'poster_no_preview' ? (
                 <div
                   data-mobile-top-navbar="true"
                   style={{
+                    top: isMobileVerticalAppBannerVisible ? 'calc(46px + env(safe-area-inset-top))' : '0px',
                     ...(isMobileTransparentBlurOn
                       ? mobileHeaderOpacity > 0.05
                         ? {
-                            backgroundColor: 'rgba(20, 20, 24, 0.56)',
+                            backgroundColor: 'rgba(18, 19, 24, 0.56)',
                             backdropFilter: 'blur(22px) saturate(165%)',
                             WebkitBackdropFilter: 'blur(22px) saturate(165%)',
                             borderBottom: 'none'
@@ -5998,7 +6282,11 @@ export default function App() {
                           }
                       : {
                           backgroundColor:
-                            mobileHeaderOpacity > 0.05 ? `rgba(0, 0, 0, ${mobileHeaderOpacity})` : 'transparent',
+                            mobileHeaderOpacity > 0.05
+                              ? `rgba(18, 19, 24, ${Math.min(0.84, mobileHeaderOpacity * 0.78)})`
+                              : 'transparent',
+                          backdropFilter: mobileHeaderOpacity > 0.05 ? 'blur(18px) saturate(150%)' : 'none',
+                          WebkitBackdropFilter: mobileHeaderOpacity > 0.05 ? 'blur(18px) saturate(150%)' : 'none',
                           borderBottom: 'none'
                         }),
                     transform:
@@ -6006,7 +6294,11 @@ export default function App() {
                         ? 'translate3d(0, -100%, 0)'
                         : undefined
                   }}
-                  className={`fixed top-0 ${isMobileLandscape ? 'left-14 right-0' : 'inset-x-0'} z-50 px-4 pt-[env(safe-area-inset-top)] min-h-[calc(56px+env(safe-area-inset-top))] flex items-center justify-between select-none transition-[background-color,transform] duration-300 ease-out border-0 ${
+                  className={`fixed ${isMobileLandscape ? 'left-14 right-0' : 'inset-x-0'} z-50 px-4 ${
+                    isMobileVerticalAppBannerVisible
+                      ? 'pt-0 min-h-[56px]'
+                      : 'pt-[env(safe-area-inset-top)] min-h-[calc(56px+env(safe-area-inset-top))]'
+                  } flex items-center justify-between select-none transition-[top,background-color,transform] duration-300 ease-out border-0 ${
                     mobileHeaderOpacity > 0.05 && !isMobileTransparentBlurOn ? 'shadow-md' : 'shadow-none'
                   }`}
                 >
@@ -6037,7 +6329,7 @@ export default function App() {
                         />
                       ) : (
                         <span className="text-white font-black text-lg tracking-wider font-sans">
-                          HBO <span className="font-light text-zinc-300">max</span>
+                          {platformName || 'Dizi Urdu'}
                         </span>
                       )}
                     </div>
@@ -6057,7 +6349,7 @@ export default function App() {
                   </div>
                 </div>
               ) : (
-                <div className={`relative z-30 w-full px-4 ${isMobileLandscape ? 'pt-[52px] pb-3.5' : 'pt-[calc(54px+env(safe-area-inset-top))] pb-[18px]'} flex items-center gap-2 overflow-x-auto no-scrollbar select-none`}>
+                <div className={`relative z-30 w-full px-4 ${isMobileLandscape ? 'pt-[52px] pb-3.5' : isMobileVerticalAppBannerVisible ? 'pt-[calc(100px+env(safe-area-inset-top))] pb-[18px]' : 'pt-[calc(54px+env(safe-area-inset-top))] pb-[18px]'} flex items-center gap-2 overflow-x-auto no-scrollbar select-none transition-[padding-top] duration-300 ease-out`}>
                   {[
                     { id: 'all' as const, label: 'All' },
                     { id: 'series' as const, label: 'Series' },
@@ -6126,37 +6418,46 @@ export default function App() {
             {/* Mobile Top Header / Filter Strip (hidden on mobile when category detail grid uses Top-10-style header) */}
             {!selectedCategoryFilter && isMobile && (adminSettings.mobileRecommendationStyle === 'poster_no_preview' ? (
               /* Mobile Header: Hamburger Menu + Platform Icon on left, Notification Bell on right (without profile icon) */
-              <div
-                data-mobile-top-navbar="true"
-                style={{
-                  ...(isMobileTransparentBlurOn
-                    ? mobileHeaderOpacity > 0.05
-                      ? {
-                          backgroundColor: 'rgba(20, 20, 24, 0.56)',
-                          backdropFilter: 'blur(22px) saturate(165%)',
-                          WebkitBackdropFilter: 'blur(22px) saturate(165%)',
-                          borderBottom: 'none'
-                        }
+                <div
+                  data-mobile-top-navbar="true"
+                  style={{
+                    top: isMobileVerticalAppBannerVisible ? 'calc(46px + env(safe-area-inset-top))' : '0px',
+                    ...(isMobileTransparentBlurOn
+                      ? mobileHeaderOpacity > 0.05
+                        ? {
+                            backgroundColor: 'rgba(18, 19, 24, 0.56)',
+                            backdropFilter: 'blur(22px) saturate(165%)',
+                            WebkitBackdropFilter: 'blur(22px) saturate(165%)',
+                            borderBottom: 'none'
+                          }
+                        : {
+                            backgroundColor: 'transparent',
+                            backdropFilter: 'none',
+                            WebkitBackdropFilter: 'none',
+                            borderBottom: 'none'
+                          }
                       : {
-                          backgroundColor: 'transparent',
-                          backdropFilter: 'none',
-                          WebkitBackdropFilter: 'none',
+                          backgroundColor:
+                            mobileHeaderOpacity > 0.05
+                              ? `rgba(18, 19, 24, ${Math.min(0.84, mobileHeaderOpacity * 0.78)})`
+                              : 'transparent',
+                          backdropFilter: mobileHeaderOpacity > 0.05 ? 'blur(18px) saturate(150%)' : 'none',
+                          WebkitBackdropFilter: mobileHeaderOpacity > 0.05 ? 'blur(18px) saturate(150%)' : 'none',
                           borderBottom: 'none'
-                        }
-                    : {
-                        backgroundColor:
-                          mobileHeaderOpacity > 0.05 ? `rgba(0, 0, 0, ${mobileHeaderOpacity})` : 'transparent',
-                        borderBottom: 'none'
-                      }),
-                  transform:
-                    isMobileLandscape && mobileLandscapeTopBarHidden
-                      ? 'translate3d(0, -100%, 0)'
-                      : undefined
-                }}
-                className={`fixed top-0 ${isMobileLandscape ? 'left-14 right-0' : 'inset-x-0'} z-50 px-4 pt-[env(safe-area-inset-top)] min-h-[calc(56px+env(safe-area-inset-top))] flex items-center justify-between select-none transition-[background-color,transform] duration-300 ease-out border-0 ${
-                  mobileHeaderOpacity > 0.05 && !isMobileTransparentBlurOn ? 'shadow-md' : 'shadow-none'
-                }`}
-              >
+                        }),
+                    transform:
+                      isMobileLandscape && mobileLandscapeTopBarHidden
+                        ? 'translate3d(0, -100%, 0)'
+                        : undefined
+                  }}
+                  className={`fixed ${isMobileLandscape ? 'left-14 right-0' : 'inset-x-0'} z-50 px-4 ${
+                    isMobileVerticalAppBannerVisible
+                      ? 'pt-0 min-h-[56px]'
+                      : 'pt-[env(safe-area-inset-top)] min-h-[calc(56px+env(safe-area-inset-top))]'
+                  } flex items-center justify-between select-none transition-[top,background-color,transform] duration-300 ease-out border-0 ${
+                    mobileHeaderOpacity > 0.05 && !isMobileTransparentBlurOn ? 'shadow-md' : 'shadow-none'
+                  }`}
+                >
                 {/* Left: Hamburger menu icon + Platform icon/logo */}
                 <div className="flex items-center gap-3">
                   <button
@@ -6185,7 +6486,7 @@ export default function App() {
                       />
                     ) : (
                       <span className="text-white font-black text-lg tracking-wider font-sans">
-                        HBO <span className="font-light text-zinc-300">max</span>
+                        {platformName || 'Dizi Urdu'}
                       </span>
                     )}
                   </div>
@@ -6207,7 +6508,7 @@ export default function App() {
               </div>
             ) : (
               /* Standard Mobile Filter Strip: Natural transparent bar with equal spacing above & below in landscape */
-              <div className={`relative z-30 w-full px-4 ${isMobileLandscape ? 'pt-[52px] pb-3.5' : 'pt-[calc(54px+env(safe-area-inset-top))] pb-[18px]'} flex items-center gap-2 overflow-x-auto no-scrollbar select-none`}>
+              <div className={`relative z-30 w-full px-4 ${isMobileLandscape ? 'pt-[52px] pb-3.5' : isMobileVerticalAppBannerVisible ? 'pt-[calc(100px+env(safe-area-inset-top))] pb-[18px]' : 'pt-[calc(54px+env(safe-area-inset-top))] pb-[18px]'} flex items-center gap-2 overflow-x-auto no-scrollbar select-none transition-[padding-top] duration-300 ease-out`}>
                 {[
                   { id: 'all' as const, label: 'All' },
                   { id: 'series' as const, label: 'Series' },
@@ -6706,6 +7007,7 @@ export default function App() {
             }}
             onRequestContent={() => setIsRequestContentModalOpen(true)}
             onOpenCategories={() => handleSelectPage('categories')}
+            onNavigateInternal={handleNavigateInternalUrl}
             platformName={platformName}
             isMyListPage={activeFilter === 'watchlist' || Boolean(sharedTitleShow && !isMobile)}
           />
@@ -7007,6 +7309,7 @@ export default function App() {
         userHandle={userHandle}
         userEmail={userEmail}
         userWhatsapp={userWhatsapp}
+        googlePhotoUrl={googlePhotoUrl}
         onSaveProfile={(p) => {
           setUserAvatar(p.avatar);
           setUserName(p.name);
@@ -7137,17 +7440,19 @@ export default function App() {
                   }
                 }
 
-                // Update progress history for next episode
-                recordWatchProgress(
-                  playingMedia.show,
-                  next.seasonNumber,
-                  next.episodeNumber,
-                  next.subtitle,
-                  next.videoUrl,
-                  next.videoSourceType,
-                  next.previewThumbnailUrl,
-                  next.episodeId
-                );
+                // Update progress history for next episode (never for trailers)
+                if (!playingMedia.isTrailer) {
+                  recordWatchProgress(
+                    playingMedia.show,
+                    next.seasonNumber,
+                    next.episodeNumber,
+                    next.subtitle,
+                    next.videoUrl,
+                    next.videoSourceType,
+                    next.previewThumbnailUrl,
+                    next.episodeId
+                  );
+                }
 
                 setPlayingMedia({
                   ...playingMedia,
@@ -7243,16 +7548,18 @@ export default function App() {
 
               const epTag = formatCompactEpisodeTag(show, seasonNum, ep.episodeNumber);
               const epSub = `${epTag} "${ep.title}"`;
-              recordWatchProgress(
-                show,
-                seasonNum,
-                ep.episodeNumber,
-                ep.title,
-                ep.videoUrl,
-                ep.videoSourceType || 'direct',
-                ep.thumbnailUrl || show.posterLandscapeUrl || show.backdropUrl,
-                ep.id
-              );
+              if (!playingMedia.isTrailer) {
+                recordWatchProgress(
+                  show,
+                  seasonNum,
+                  ep.episodeNumber,
+                  ep.title,
+                  ep.videoUrl,
+                  ep.videoSourceType || 'direct',
+                  ep.thumbnailUrl || show.posterLandscapeUrl || show.backdropUrl,
+                  ep.id
+                );
+              }
 
               const nextMedia = {
                 ...playingMedia,
@@ -7373,11 +7680,13 @@ export default function App() {
         platformName={adminSettings.platformName}
         userName={userName}
         userAvatar={userAvatar}
+        googlePhotoUrl={googlePhotoUrl}
         watchHistory={watchHistory}
         onOpenPosterActionSheet={(s) => setActionSheetShow(s)}
         watchlistShows={watchlistShows}
         continueWatchingShows={continueWatchingShows}
         likedShows={likedShows}
+        onToggleLike={handleToggleLike}
         onRemoveFromWatchlist={handleToggleWatchlist}
         onRemoveFromContinueWatching={handleRemoveFromWatchHistory}
         onClearWatchlist={handleClearWatchlist}
@@ -7550,7 +7859,7 @@ export default function App() {
           setIsDownloadModalOpen(true);
         }}
         onShare={(s) => {
-          handleOpenDetails(s, 'trailer', 'main', undefined, undefined, { sourceFeedType: 'other' });
+          setMobileTop10ShareShow(s);
         }}
         onRemoveFromContinueWatching={(sId) => {
           handleRemoveFromWatchHistory(sId);
@@ -7583,6 +7892,8 @@ export default function App() {
           showLabels={adminSettings.mobileNavbarShowLabels !== false}
           isHiddenBehindLock={false}
           hideProfileAvatar={isOverlayLockActive}
+          isOffline={isOffline}
+          isLoggedIn={isLoggedIn}
         />
       )}
 
@@ -7745,9 +8056,10 @@ export default function App() {
             }}
             className="mt-auto px-6 py-5 border-t border-white/10 flex items-center gap-3.5 cursor-pointer active:bg-white/5 transition-colors select-none shrink-0"
           >
-            <div className="w-10 h-10 rounded-full overflow-hidden border border-white/20 shrink-0">
-              <img
-                src={userAvatar || 'https://images.unsplash.com/photo-1553284965-83fd3e82fa5a?auto=format&fit=crop&w=120&q=80'}
+            <div className="w-10 h-10 rounded-full overflow-hidden shrink-0 bg-transparent flex items-center justify-center">
+              <FallbackAvatarImg
+                src={userAvatar}
+                isLoggedIn={isLoggedIn}
                 alt="Profile"
                 className="w-full h-full object-cover"
               />
@@ -7806,13 +8118,14 @@ export default function App() {
         </div>
       )}
 
-      {/* Mobile Top 10 List Page Share Sheet */}
+      {/* Mobile Top 10 List & Action Sheet Share Popout */}
       {mobileTop10ShareShow && (
         <ShareModal
           show={shows.find((s) => s.id === mobileTop10ShareShow.id) || mobileTop10ShareShow}
           isOpen={true}
           onClose={() => setMobileTop10ShareShow(null)}
           platformName={platformName}
+          shareStyle={adminSettings.shareStyle || 'classic'}
         />
       )}
 

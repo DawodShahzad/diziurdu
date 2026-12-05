@@ -1576,36 +1576,61 @@ export const ShowCard: React.FC<ShowCardProps> = ({
     // Forward horizontal wheel/trackpad scroll through the fixed portaled popout to the row beneath it
     let popoutWheelAccum = 0;
     let popoutWheelLastTs = 0;
+    let popoutWheelCooldownUntil = 0;
     const handlePopoutWheel = (e: WheelEvent) => {
-      if (!scrollContainer || isStretchable || !isHovered || isClosingPopout) return;
-      const isShiftHoriz = e.shiftKey && Math.abs(e.deltaY) > 0;
-      const isNaturalHoriz = Math.abs(e.deltaX) > Math.abs(e.deltaY) * 1.15;
+      if (!scrollContainer || isStretchable || (!isHovered && !isClosingPopout)) return;
+      const absX = Math.abs(e.deltaX);
+      const absY = Math.abs(e.deltaY);
+      const isNaturalHoriz = absX > 0.4 && absX >= absY * 0.75;
+      const isShiftHoriz = e.shiftKey && absY > 0.4;
       const horizDelta = isNaturalHoriz
         ? e.deltaX
         : isShiftHoriz
         ? e.deltaY
         : 0;
-      if (Math.abs(horizDelta) > 0.5) {
-        e.preventDefault();
-        if (scrollContainer.dataset.fixedScrollMode === 'fixed') {
-          const now = Date.now();
-          if (now - popoutWheelLastTs > 180 || Math.sign(horizDelta) !== Math.sign(popoutWheelAccum)) {
-            popoutWheelAccum = 0;
-          }
-          popoutWheelLastTs = now;
-          popoutWheelAccum += horizDelta;
-          if (Math.abs(popoutWheelAccum) >= 58) {
-            const dir = popoutWheelAccum > 0 ? 'right' : 'left';
-            popoutWheelAccum = 0;
-            scrollContainer.dispatchEvent(
-              new CustomEvent('dizi-fixed-feed-step', {
-                detail: { direction: dir }
-              })
-            );
-          }
+      if (Math.abs(horizDelta) <= 0.4) return;
+
+      e.preventDefault();
+      e.stopPropagation();
+      const isFixedMode = scrollContainer.dataset.fixedScrollMode === 'fixed';
+
+      if (isFixedMode) {
+        const now = Date.now();
+        if (now < popoutWheelCooldownUntil) {
+          popoutWheelAccum = 0;
           return;
         }
-        scrollContainer.scrollLeft += horizDelta;
+        if (
+          now - popoutWheelLastTs > 260 ||
+          (popoutWheelAccum !== 0 && Math.sign(popoutWheelAccum) !== Math.sign(horizDelta))
+        ) {
+          popoutWheelAccum = 0;
+        }
+        popoutWheelLastTs = now;
+        popoutWheelAccum += horizDelta;
+
+        if (Math.abs(popoutWheelAccum) >= 22) {
+          const dir: 'left' | 'right' = popoutWheelAccum > 0 ? 'right' : 'left';
+          popoutWheelAccum = 0;
+          popoutWheelCooldownUntil = now + 900;
+          closePopout();
+          scrollContainer.dispatchEvent(
+            new CustomEvent('dizi-fixed-feed-step', { detail: { direction: dir } })
+          );
+        }
+        return;
+      }
+
+      scrollContainer.dispatchEvent(
+        new CustomEvent('dizi-popout-wheel-scroll', { detail: { delta: horizDelta } })
+      );
+
+      const maxScroll = Math.max(0, scrollContainer.scrollWidth - scrollContainer.clientWidth);
+      if (maxScroll > 0) {
+        scrollContainer.scrollLeft = Math.max(
+          0,
+          Math.min(maxScroll, scrollContainer.scrollLeft + horizDelta)
+        );
         syncPositionAndCheckCollapse(true);
         triggerGlobalScroll();
       }
@@ -1693,10 +1718,8 @@ export const ShowCard: React.FC<ShowCardProps> = ({
       setIsCollapsingStretch(false);
     }
 
-    // Hovering feed card stops scroll
-    onHoverPreviewStart?.();
-
     if (isStretchable) {
+      onHoverPreviewStart?.();
       // If this card is already hovered and stretched, keep it as-is
       if (isHovered && !isCollapsingStretch) {
         return;
@@ -2255,7 +2278,7 @@ export const ShowCard: React.FC<ShowCardProps> = ({
                     onClick={toggleSound}
                     onPointerDown={(e) => e.stopPropagation()}
                     onTouchStart={(e) => e.stopPropagation()}
-                    className="absolute bottom-3.5 right-3.5 z-30 before:content-[''] before:absolute before:-inset-3 w-8 h-8 rounded-full bg-black/20 hover:bg-black/40 text-white border border-white/15 flex items-center justify-center cursor-pointer transition-colors"
+                    className="absolute bottom-3.5 right-3.5 z-30 before:content-[''] before:absolute before:-inset-3 w-8 h-8 rounded-full bg-black/25 hover:bg-black/40 text-white border-0 flex items-center justify-center cursor-pointer transition-colors shadow-md"
                     aria-label="Toggle mute"
                   >
                     {isMuted ? <VolumeX className="w-4 h-4" /> : <Volume2 className="w-4 h-4" />}
@@ -2679,7 +2702,7 @@ export const ShowCard: React.FC<ShowCardProps> = ({
                       onClick={toggleSound}
                       onPointerDown={(e) => e.stopPropagation()}
                       onTouchStart={(e) => e.stopPropagation()}
-                      className={`absolute bottom-2.5 right-2.5 before:content-[''] before:absolute before:-inset-3 w-7.5 h-7.5 rounded-full bg-black/20 hover:bg-black/40 text-white flex items-center justify-center transition-all duration-300 cursor-pointer z-20 border-0 ${
+                      className={`absolute bottom-2.5 right-2.5 before:content-[''] before:absolute before:-inset-3 w-7.5 h-7.5 rounded-full bg-black/25 hover:bg-black/40 text-white border-0 flex items-center justify-center transition-all duration-300 cursor-pointer z-20 shadow-md ${
                         arePreviewOverlaysHidden ? 'opacity-0 pointer-events-none' : 'opacity-100 pointer-events-auto'
                       }`}
                       aria-label="Toggle sound"
@@ -2708,7 +2731,7 @@ export const ShowCard: React.FC<ShowCardProps> = ({
                         onClick={toggleSound}
                         onPointerDown={(e) => e.stopPropagation()}
                         onTouchStart={(e) => e.stopPropagation()}
-                        className="relative before:content-[''] before:absolute before:-inset-3 w-7.5 h-7.5 rounded-full bg-black/20 hover:bg-black/40 text-white flex items-center justify-center cursor-pointer border-0 transition-colors"
+                        className="relative before:content-[''] before:absolute before:-inset-3 w-7.5 h-7.5 rounded-full bg-black/25 hover:bg-black/40 text-white border-0 flex items-center justify-center cursor-pointer transition-colors shadow-md"
                         aria-label="Toggle sound"
                       >
                         {isMuted ? <VolumeX className="w-3.5 h-3.5" /> : <Volume2 className="w-3.5 h-3.5" />}
@@ -2778,7 +2801,7 @@ export const ShowCard: React.FC<ShowCardProps> = ({
                         onClick={toggleSound}
                         onPointerDown={(e) => e.stopPropagation()}
                         onTouchStart={(e) => e.stopPropagation()}
-                        className={`absolute top-3 right-3 z-20 before:content-[''] before:absolute before:-inset-3 w-8 h-8 rounded-full bg-black/20 hover:bg-black/40 text-white flex items-center justify-center cursor-pointer border-0 transition-all duration-300 ${
+                        className={`absolute top-3 right-3 z-20 before:content-[''] before:absolute before:-inset-3 w-8 h-8 rounded-full bg-black/25 hover:bg-black/40 text-white border-0 flex items-center justify-center cursor-pointer transition-all duration-300 shadow-md ${
                           isImmersiveIdle ? 'opacity-0 pointer-events-none' : 'opacity-100 pointer-events-auto'
                         }`}
                         aria-label="Toggle sound"

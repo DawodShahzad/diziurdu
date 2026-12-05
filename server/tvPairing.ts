@@ -34,10 +34,12 @@ const PAIR_TTL_MS = 10 * 60 * 1000; // 10 minutes
 const TV_SESSION_TTL_MS = 30 * 24 * 60 * 60 * 1000; // 30 days
 const TV_SESSION_PREFIX = 'tvsess_';
 const TV_SESSION_STORE_PATH = path.resolve(process.cwd(), '.local-tv-sessions.json');
+const TV_PAIR_STORE_PATH = path.resolve(process.cwd(), '.local-tv-pair-sessions.json');
 
 const activePairSessions = new Map<string, TvPairSession>(); // keyed by 8-digit normalized code
 const activeTvTokens = new Map<string, PersistedTvTokenRecord>(); // keyed by sha256(token)
 let tokensLoadedFromDisk = false;
+let pairSessionsLoadedFromDisk = false;
 
 function normalizePairCode(raw: string): string {
   return String(raw || '').replace(/\D/g, '').slice(0, 8);
@@ -50,6 +52,43 @@ function formatPairCode(code8: string): string {
 
 function hashToken(rawToken: string): string {
   return crypto.createHash('sha256').update(rawToken).digest('hex');
+}
+
+function ensurePairSessionsLoaded(): void {
+  if (pairSessionsLoadedFromDisk) return;
+  pairSessionsLoadedFromDisk = true;
+  try {
+    if (!fs.existsSync(TV_PAIR_STORE_PATH)) return;
+    const raw = fs.readFileSync(TV_PAIR_STORE_PATH, 'utf-8');
+    const parsed = JSON.parse(raw) as { pairs?: TvPairSession[] };
+    const now = Date.now();
+    if (Array.isArray(parsed?.pairs)) {
+      for (const sess of parsed.pairs) {
+        if (sess && sess.code && sess.secret && sess.expiresAt > now) {
+          activePairSessions.set(sess.code, sess);
+        }
+      }
+    }
+  } catch {
+    // Non-fatal local store read failure
+  }
+}
+
+function persistPairSessionsToDisk(): void {
+  try {
+    const now = Date.now();
+    const list: TvPairSession[] = [];
+    for (const [k, sess] of activePairSessions.entries()) {
+      if (sess.expiresAt <= now) {
+        activePairSessions.delete(k);
+      } else {
+        list.push(sess);
+      }
+    }
+    fs.writeFileSync(TV_PAIR_STORE_PATH, JSON.stringify({ pairs: list }, null, 2), 'utf-8');
+  } catch {
+    // Non-fatal write failure
+  }
 }
 
 function ensureTokensLoaded(): void {
@@ -90,10 +129,16 @@ function persistTokensToDisk(): void {
 }
 
 function pruneExpiredPairs(now = Date.now()): void {
+  ensurePairSessionsLoaded();
+  let removed = false;
   for (const [k, sess] of activePairSessions.entries()) {
     if (sess.expiresAt <= now) {
       activePairSessions.delete(k);
+      removed = true;
     }
+  }
+  if (removed) {
+    persistPairSessionsToDisk();
   }
 }
 
@@ -130,6 +175,7 @@ export function createTvPairSession(): {
     createdAt: now,
     expiresAt,
   });
+  persistPairSessionsToDisk();
 
   return { code, formattedCode, secret, expiresAt };
 }
@@ -209,6 +255,7 @@ export function approveTvPairCode(
     name: user.name,
     picture: user.picture,
   };
+  persistPairSessionsToDisk();
 
   return { ok: true, formattedCode: sess.formattedCode };
 }

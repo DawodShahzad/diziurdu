@@ -859,6 +859,7 @@ export const TvExperience: React.FC<TvExperienceProps> = ({
         focusedArea={focusedArea}
         focusedNavSlot={focusedNavSlot}
         isTransparent={isNavbarTransparent}
+        isLoggedIn={isLoggedIn}
         userAvatar={userAvatar}
         userName={userName}
         platformName={adminSettings.platformName || 'DIZI'}

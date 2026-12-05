@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useRef, useMemo } from 'react';
+import React, { useState, useEffect, useLayoutEffect, useRef, useMemo } from 'react';
 import { DiziLogo } from './DiziLogo';
 import { NotificationItem, Show } from '../types';
 import {
@@ -22,6 +22,7 @@ import {
 } from 'lucide-react';
 import { useDeviceLayout } from '../utils/deviceLayout';
 import { AccountProfile, MAX_ACCOUNT_PROFILES } from '../utils/profiles';
+import { FallbackAvatarImg } from './FallbackAvatarImg';
 import { ProfileLockIcon } from './ProfileIcons';
 import { acquireScrollLock, releaseScrollLock } from '../utils/scrollLock';
 
@@ -73,7 +74,12 @@ interface NavbarProps {
   onSelectProfile?: (profileId: string) => void;
   onOpenManageProfiles?: (editMode?: boolean) => void;
   onOpenAddProfile?: () => void;
+  mobileTopBannerOffsetPx?: number;
 }
+
+const EMPTY_STRINGS: string[] = [];
+const EMPTY_SHOWS: Show[] = [];
+const EMPTY_PROFILES: AccountProfile[] = [];
 
 export const Navbar: React.FC<NavbarProps> = ({
   watchlistCount,
@@ -90,7 +96,7 @@ export const Navbar: React.FC<NavbarProps> = ({
   searchQuery,
   onSearchChange,
   onOpenShowById,
-  userAvatar = 'https://images.unsplash.com/photo-1553284965-83fd3e82fa5a?auto=format&fit=crop&w=120&q=80',
+  userAvatar = '',
   userName = '',
   useCustomLogo = false,
   customLogoUrl,
@@ -105,11 +111,11 @@ export const Navbar: React.FC<NavbarProps> = ({
   hideMobileLogoBar = false,
   isSharePage = false,
   onOpenHamburgerDrawer,
-  searchSuggestions = [],
+  searchSuggestions = EMPTY_STRINGS,
   onExactSearchCommit,
   hideProfileAvatar = false,
   desktopNavbarStyle = 'classic',
-  shows = [],
+  shows = EMPTY_SHOWS,
   onOpenCreateAccount,
   onShareBack,
   hideNavbarOnFullSizeMoreInfo = false,
@@ -118,11 +124,12 @@ export const Navbar: React.FC<NavbarProps> = ({
   onOpenMobileNotifications,
   onOpenTop10,
   isTop10Page = false,
-  profiles = [],
+  profiles = EMPTY_PROFILES,
   activeProfileId,
   onSelectProfile,
   onOpenManageProfiles,
-  onOpenAddProfile
+  onOpenAddProfile,
+  mobileTopBannerOffsetPx = 0
 }) => {
   type ActiveMenu = 'none' | 'search' | 'notifications' | 'profile' | 'more';
   const [activeMenu, setActiveMenu] = useState<ActiveMenu>('none');
@@ -138,6 +145,14 @@ export const Navbar: React.FC<NavbarProps> = ({
   const landscapeUpScrollAccumRef = useRef<number>(0);
   const landscapeLastYRef = useRef<number>(0);
   const floatingBarRef = useRef<HTMLDivElement>(null);
+  const centerLogoRef = useRef<HTMLButtonElement>(null);
+  const inlineMenuNavRef = useRef<HTMLElement>(null);
+  const [inlineMenuMaxWidth, setInlineMenuMaxWidth] = useState<number | null>(null);
+  const [inlineMenuScrollFade, setInlineMenuScrollFade] = useState<{ left: boolean; right: boolean }>({
+    left: false,
+    right: false
+  });
+  const [isFloatingDefaultAvatar, setIsFloatingDefaultAvatar] = useState<boolean>(false);
 
   useEffect(() => {
     floatingExpandRef.current = floatingExpand;
@@ -150,6 +165,53 @@ export const Navbar: React.FC<NavbarProps> = ({
   useEffect(() => {
     searchQueryRef.current = searchQuery || '';
   }, [searchQuery]);
+
+  useLayoutEffect(() => {
+    if (isScrolled || isSharePage || floatingExpand !== 'menu') {
+      setInlineMenuMaxWidth(null);
+      setInlineMenuScrollFade({ left: false, right: false });
+      return;
+    }
+
+    const syncInlineMenuLayout = () => {
+      const navEl = inlineMenuNavRef.current;
+      const logoEl = centerLogoRef.current;
+      if (!navEl || !logoEl) return;
+
+      const navRect = navEl.getBoundingClientRect();
+      const logoRect = logoEl.getBoundingClientRect();
+      const available = Math.max(72, Math.floor(logoRect.left - 12 - navRect.left));
+      setInlineMenuMaxWidth((prev) => (prev === available ? prev : available));
+
+      window.requestAnimationFrame(() => {
+        const el = inlineMenuNavRef.current;
+        if (!el) return;
+        const nextLeft = el.scrollLeft > 2;
+        const nextRight = el.scrollLeft + el.clientWidth < el.scrollWidth - 2;
+        setInlineMenuScrollFade((prev) =>
+          prev.left === nextLeft && prev.right === nextRight
+            ? prev
+            : { left: nextLeft, right: nextRight }
+        );
+      });
+    };
+
+    syncInlineMenuLayout();
+    const ro = typeof ResizeObserver !== 'undefined' ? new ResizeObserver(syncInlineMenuLayout) : null;
+    if (inlineMenuNavRef.current) ro?.observe(inlineMenuNavRef.current);
+    if (floatingBarRef.current) ro?.observe(floatingBarRef.current);
+    window.addEventListener('resize', syncInlineMenuLayout, { passive: true });
+    return () => {
+      ro?.disconnect();
+      window.removeEventListener('resize', syncInlineMenuLayout);
+    };
+  }, [isScrolled, isSharePage, floatingExpand, windowWidth]);
+
+  const profilesResetKey = useMemo(
+    () => profiles.map((p) => `${p.id}:${p.avatarUrl || ''}`).join('|'),
+    [profiles]
+  );
+  void profilesResetKey;
 
   // Standard page tabs (Home, Series, Movies, Categories, My list) — Top 10 is accessed via Categories > Trending or /top10
   const ALL_PAGES = [
@@ -483,10 +545,16 @@ export const Navbar: React.FC<NavbarProps> = ({
     !isMobileDevice && isSharePage && hideNavbarOnFullSizeMoreInfo
   );
 
+  const hasMobileTopBanner = isMobileDevice && !isLandscape && mobileTopBannerOffsetPx > 0;
+
   return (
     <header
       style={{
-        top: isOffline && !isMobileDevice ? '52px' : '0px',
+        top: !isMobileDevice && isOffline
+          ? `${Math.max(0, 72 - scrollY)}px`
+          : hasMobileTopBanner
+          ? `calc(${mobileTopBannerOffsetPx}px + env(safe-area-inset-top))`
+          : '0px',
         transform:
           isMobileDevice && isLandscape && mobileLandscapeNavHidden
             ? 'translate3d(0, -100%, 0)'
@@ -496,36 +564,48 @@ export const Navbar: React.FC<NavbarProps> = ({
         isMinimalScrollableShareHeader ? 'absolute' : 'fixed'
       } ${
         isMobileDevice && isLandscape ? 'left-14' : 'left-0'
-      } right-0 z-50 border-none select-none transition-[top,transform] duration-300 ease-out`}
+      } right-0 z-50 border-none select-none ${
+        !isMobileDevice && isOffline ? 'transition-transform duration-300 ease-out' : 'transition-[top,transform] duration-300 ease-out'
+      }`}
     >
       {/* Background for Desktop & Mobile: hidden on floating_glass desktop, hidden when Full Size More Info navbar is turned off */}
       {!isMinimalScrollableShareHeader &&
         (!isSharePage || desktopNavbarStyle === 'classic') &&
         ((isMobileDevice && !hideMobileLogoBar) ||
           (!isMobileDevice && desktopNavbarStyle !== 'floating_glass')) && (
-        <div className="absolute inset-0 pointer-events-none -z-10 overflow-hidden">
-          {isMobileDevice && mobileTransparentBlurNavbar ? (
-            <div
-              style={{
-                backgroundColor: scrollY > 8 ? 'rgba(20, 20, 24, 0.56)' : 'transparent',
-                backdropFilter: scrollY > 8 ? 'blur(22px) saturate(165%)' : 'none',
-                WebkitBackdropFilter: scrollY > 8 ? 'blur(22px) saturate(165%)' : 'none',
-                borderBottom: 'none'
-              }}
-              className="absolute inset-0 pointer-events-none transition-all duration-200 border-0"
-            />
+        <div className="absolute inset-0 pointer-events-none -z-10">
+          {isMobileDevice ? (
+            mobileTransparentBlurNavbar ? (
+              <div
+                style={{
+                  backgroundColor: scrollY > 8 ? 'rgba(18, 19, 24, 0.56)' : 'transparent',
+                  backdropFilter: scrollY > 8 ? 'blur(22px) saturate(165%)' : 'none',
+                  WebkitBackdropFilter: scrollY > 8 ? 'blur(22px) saturate(165%)' : 'none',
+                  borderBottom: 'none'
+                }}
+                className="absolute inset-0 pointer-events-none transition-[background-color] duration-200 border-0"
+              />
+            ) : (
+              <div
+                style={{
+                  backgroundColor: scrollY > 8 ? 'rgba(18, 19, 24, 0.72)' : 'transparent',
+                  backdropFilter: scrollY > 8 ? 'blur(18px) saturate(150%)' : 'none',
+                  WebkitBackdropFilter: scrollY > 8 ? 'blur(18px) saturate(150%)' : 'none',
+                  borderBottom: 'none'
+                }}
+                className="absolute inset-0 pointer-events-none transition-[background-color] duration-200 border-0"
+              />
+            )
           ) : (
             <>
-              {/* Subtle resting top gradient on desktop only (mobile top navbar is fully transparent on top) */}
-              {!isMobileDevice && (
-                <div
-                  style={{
-                    opacity: isSharePage ? 0 : Math.max(0, 1 - scrollY / 50)
-                  }}
-                  className="absolute inset-0 bg-gradient-to-b from-black/15 via-transparent to-transparent pointer-events-none transition-opacity duration-300"
-                />
-              )}
-              {/* Smooth ramp to black background on scroll */}
+              {/* Subtle resting top gradient on desktop only */}
+              <div
+                style={{
+                  opacity: isSharePage ? 0 : Math.max(0, 1 - scrollY / 50)
+                }}
+                className="absolute inset-0 bg-gradient-to-b from-black/15 via-transparent to-transparent pointer-events-none transition-opacity duration-300"
+              />
+              {/* Smooth ramp to black background on scroll (Desktop) */}
               <div
                 style={{
                   opacity: Math.min(1, Math.max(0, scrollY / 90))
@@ -543,7 +623,11 @@ export const Navbar: React.FC<NavbarProps> = ({
       {isMobileDevice && !hideMobileLogoBar && (
         <div
           data-mobile-top-navbar="true"
-          className="relative w-full px-4 pt-[env(safe-area-inset-top)] min-h-[calc(48px+env(safe-area-inset-top))] flex items-center justify-between"
+          className={`relative w-full px-4 flex items-center justify-between ${
+            hasMobileTopBanner
+              ? 'pt-0 min-h-[48px]'
+              : 'pt-[env(safe-area-inset-top)] min-h-[calc(48px+env(safe-area-inset-top))]'
+          }`}
         >
           {/* Top Bar: Brand Logo on left with NO shadow beneath */}
           <button
@@ -787,45 +871,85 @@ export const Navbar: React.FC<NavbarProps> = ({
                   </button>
                 )}
 
-                {/* At top (!isScrolled): clicking Hamburger shows page links inline right next to it (like classic navbar, zero background drawer) */}
-                {!isScrolled && !isSharePage && floatingExpand === 'menu' && (
-                  <nav className="flex items-center gap-1 sm:gap-1.5 text-[15px] animate-in fade-in slide-in-from-left-2 duration-150">
-                    {(
-                      [
-                        { id: 'series' as const, label: 'Series' },
-                        { id: 'movies' as const, label: 'Movies' },
-                        { id: 'categories' as const, label: 'Categories' },
-                        { id: 'watchlist' as const, label: 'My List' }
-                      ]
-                    ).map((item) => {
-                      const isActive =
-                        !isTop10Page && !searchQuery.trim() && activeFilter === item.id;
-                      return (
-                        <button
-                          key={item.id}
-                          type="button"
-                          onClick={() => {
-                            setFloatingExpand('none');
-                            setFloatingSearchDraft('');
-                            onSearchChange('');
-                            handleNavPageSelect(item.id);
-                          }}
-                          className={`px-3.5 py-1.5 rounded-full transition-colors cursor-pointer font-medium shrink-0 ${
-                            isActive
-                              ? 'bg-white/20 text-white font-semibold shadow-sm'
-                              : 'text-zinc-200 hover:bg-white/15 hover:text-white'
-                          }`}
-                        >
-                          {item.label}
-                        </button>
-                      );
-                    })}
-                  </nav>
-                )}
+                {/* At top (!isScrolled): clicking Hamburger shows page links inline right next to it (transparent background, horizontal scroll & right fade near center logo on narrow widths) */}
+                {!isScrolled && !isSharePage && floatingExpand === 'menu' && (() => {
+                  const fadeMask =
+                    inlineMenuScrollFade.left && inlineMenuScrollFade.right
+                      ? 'linear-gradient(to right, transparent 0px, rgba(0,0,0,0.4) 12px, #000 28px, #000 calc(100% - 36px), rgba(0,0,0,0.35) calc(100% - 14px), transparent 100%)'
+                      : inlineMenuScrollFade.right
+                      ? 'linear-gradient(to right, #000 0px, #000 calc(100% - 36px), rgba(0,0,0,0.35) calc(100% - 14px), transparent 100%)'
+                      : inlineMenuScrollFade.left
+                      ? 'linear-gradient(to right, transparent 0px, rgba(0,0,0,0.4) 12px, #000 28px, #000 100%)'
+                      : undefined;
+
+                  return (
+                    <nav
+                      ref={inlineMenuNavRef}
+                      onScroll={(e) => {
+                        const el = e.currentTarget;
+                        const nextLeft = el.scrollLeft > 2;
+                        const nextRight = el.scrollLeft + el.clientWidth < el.scrollWidth - 2;
+                        setInlineMenuScrollFade((prev) =>
+                          prev.left === nextLeft && prev.right === nextRight
+                            ? prev
+                            : { left: nextLeft, right: nextRight }
+                        );
+                      }}
+                      onWheel={(e) => {
+                        const el = e.currentTarget;
+                        if (el.scrollWidth <= el.clientWidth + 1) return;
+                        const delta =
+                          Math.abs(e.deltaX) >= Math.abs(e.deltaY) ? e.deltaX : e.deltaY;
+                        if (Math.abs(delta) > 0.4) {
+                          e.preventDefault();
+                          el.scrollLeft += delta;
+                        }
+                      }}
+                      style={{
+                        maxWidth: inlineMenuMaxWidth ? `${inlineMenuMaxWidth}px` : undefined,
+                        maskImage: fadeMask,
+                        WebkitMaskImage: fadeMask
+                      }}
+                      className="flex items-center gap-1 sm:gap-1.5 text-[15px] bg-transparent overflow-x-auto no-scrollbar pr-1 animate-in fade-in slide-in-from-left-2 duration-150"
+                    >
+                      {(
+                        [
+                          { id: 'series' as const, label: 'Series' },
+                          { id: 'movies' as const, label: 'Movies' },
+                          { id: 'categories' as const, label: 'Categories' },
+                          { id: 'watchlist' as const, label: 'My List' }
+                        ]
+                      ).map((item) => {
+                        const isActive =
+                          !isTop10Page && !searchQuery.trim() && activeFilter === item.id;
+                        return (
+                          <button
+                            key={item.id}
+                            type="button"
+                            onClick={() => {
+                              setFloatingExpand('none');
+                              setFloatingSearchDraft('');
+                              onSearchChange('');
+                              handleNavPageSelect(item.id);
+                            }}
+                            className={`px-3.5 py-1.5 rounded-full transition-colors cursor-pointer font-medium shrink-0 ${
+                              isActive
+                                ? 'bg-white/20 text-white font-semibold shadow-sm'
+                                : 'text-zinc-200 hover:bg-white/15 hover:text-white'
+                            }`}
+                          >
+                            {item.label}
+                          </button>
+                        );
+                      })}
+                    </nav>
+                  );
+                })()}
               </div>
 
-              {/* Center: Platform Logo */}
+              {/* Center: Platform Logo (Always stays visible, even on narrow desktop when top-left menu opens) */}
               <button
+                ref={centerLogoRef}
                 data-brand-logo-target="true"
                 onClick={() => {
                   setFloatingExpand('none');
@@ -834,11 +958,7 @@ export const Navbar: React.FC<NavbarProps> = ({
                   onSelectCategory('all');
                   setActiveMenu('none');
                 }}
-                className={`absolute left-1/2 -translate-x-1/2 flex items-center gap-1 cursor-pointer shrink-0 max-w-[130px] transition-opacity duration-150 ${
-                  !isScrolled && !isSharePage && floatingExpand === 'menu' && windowWidth < 1020
-                    ? 'opacity-0 pointer-events-none'
-                    : 'opacity-100'
-                }`}
+                className="absolute left-1/2 -translate-x-1/2 flex items-center gap-1 cursor-pointer shrink-0 max-w-[130px] opacity-100 transition-opacity duration-150"
                 aria-label="Dizi Home"
               >
                 {useCustomLogo && customLogoUrl ? (
@@ -942,32 +1062,29 @@ export const Navbar: React.FC<NavbarProps> = ({
                       setFloatingExpand((prev) => (prev === 'profile' ? 'none' : 'profile'));
                     }}
                     className={`flex items-center gap-1.5 cursor-pointer group p-0.5 rounded-full active:scale-95 transition-transform ${
-                      floatingExpand === 'profile' && isScrolled ? 'ring-2 ring-white/40' : ''
+                      floatingExpand === 'profile' && isScrolled && !isFloatingDefaultAvatar ? 'ring-2 ring-white/40' : ''
                     }`}
                     aria-label="Profile"
                   >
                     <div
                       data-desktop-nav-avatar="true"
-                      className="w-8 h-8 rounded-full overflow-hidden shrink-0 flex items-center justify-center bg-transparent border-0 shadow-none"
+                      className="w-[30px] h-[30px] rounded-full overflow-hidden shrink-0 flex items-center justify-center bg-transparent border-0 shadow-none"
                     >
-                      {userAvatar ? (
-                        <img
-                          src={userAvatar}
-                          alt="Profile"
-                          referrerPolicy="no-referrer"
-                          className={`w-full h-full object-cover ${
-                            hideProfileAvatar ? 'opacity-0' : 'opacity-100'
-                          }`}
-                        />
-                      ) : (
-                        <div
-                          className={`w-full h-full flex items-center justify-center bg-zinc-800 text-white ${
-                            hideProfileAvatar ? 'opacity-0' : 'opacity-100'
-                          }`}
-                        >
-                          <User className="w-4.5 h-4.5" />
-                        </div>
-                      )}
+                      <FallbackAvatarImg
+                        src={userAvatar}
+                        isLoggedIn={isLoggedIn}
+                        alt="Profile"
+                        onIsBuiltInDefaultChange={setIsFloatingDefaultAvatar}
+                        className="w-full h-full object-cover transition-opacity duration-150"
+                        builtInDefaultClassName={
+                          hideProfileAvatar
+                            ? 'opacity-0'
+                            : floatingExpand === 'profile'
+                            ? 'opacity-100'
+                            : 'opacity-[0.65] group-hover:opacity-100'
+                        }
+                        customAvatarClassName={hideProfileAvatar ? 'opacity-0' : 'opacity-100'}
+                      />
                     </div>
                   </button>
 
@@ -1001,10 +1118,10 @@ export const Navbar: React.FC<NavbarProps> = ({
                                   }`}
                                 >
                                   <div className="flex items-center gap-2.5 min-w-0">
-                                    <img
+                                    <FallbackAvatarImg
                                       src={prof.avatarUrl}
+                                      isLoggedIn={true}
                                       alt={prof.name}
-                                      referrerPolicy="no-referrer"
                                       className={`w-7 h-7 rounded-full object-cover shrink-0 ${
                                         isCurrent ? 'ring-1.5 ring-white' : ''
                                       }`}
@@ -1690,26 +1807,22 @@ export const Navbar: React.FC<NavbarProps> = ({
             >
               <div
                 data-desktop-nav-avatar="true"
-                className="w-8 h-8 rounded-full overflow-hidden shrink-0 flex items-center justify-center bg-transparent border-0 shadow-none"
+                className="w-[30px] h-[30px] rounded-full overflow-hidden shrink-0 flex items-center justify-center bg-transparent border-0 shadow-none"
               >
-                {userAvatar ? (
-                  <img
-                    src={userAvatar}
-                    alt="Profile"
-                    referrerPolicy="no-referrer"
-                    className={`w-full h-full object-cover ${
-                      hideProfileAvatar ? 'opacity-0' : 'opacity-100'
-                    }`}
-                  />
-                ) : (
-                  <div
-                    className={`w-full h-full flex items-center justify-center bg-zinc-800 text-white ${
-                      hideProfileAvatar ? 'opacity-0' : 'opacity-100'
-                    }`}
-                  >
-                    <User className="w-4.5 h-4.5" />
-                  </div>
-                )}
+                <FallbackAvatarImg
+                  src={userAvatar}
+                  isLoggedIn={isLoggedIn}
+                  alt="Profile"
+                  className="w-full h-full object-cover transition-opacity duration-150"
+                  builtInDefaultClassName={
+                    hideProfileAvatar
+                      ? 'opacity-0'
+                      : activeMenu === 'profile'
+                      ? 'opacity-100'
+                      : 'opacity-[0.65] group-hover:opacity-100'
+                  }
+                  customAvatarClassName={hideProfileAvatar ? 'opacity-0' : 'opacity-100'}
+                />
               </div>
             </button>
 
@@ -1741,10 +1854,10 @@ export const Navbar: React.FC<NavbarProps> = ({
                             }`}
                           >
                             <div className="flex items-center gap-2.5 min-w-0">
-                              <img
+                              <FallbackAvatarImg
                                 src={prof.avatarUrl}
+                                isLoggedIn={true}
                                 alt={prof.name}
-                                referrerPolicy="no-referrer"
                                 className={`w-7 h-7 rounded-full object-cover shrink-0 ${
                                   isCurrent ? 'ring-1.5 ring-white' : ''
                                 }`}

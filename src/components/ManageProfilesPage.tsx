@@ -8,6 +8,7 @@ import {
   MAX_ACCOUNT_PROFILES,
   MANAGE_PROFILES_BG_STYLE
 } from '../utils/profiles';
+import { FallbackAvatarImg } from './FallbackAvatarImg';
 import { acquireScrollLock, releaseScrollLock } from '../utils/scrollLock';
 
 interface ManageProfilesPageProps {
@@ -142,10 +143,10 @@ export const ManageProfilesPage: React.FC<ManageProfilesPageProps> = ({
                     }`}
                     aria-label={isEditMode ? `Edit ${profile.name}` : `Select ${profile.name}`}
                   >
-                    <img
+                    <FallbackAvatarImg
                       src={profile.avatarUrl}
+                      isLoggedIn={true}
                       alt={profile.name}
-                      referrerPolicy="no-referrer"
                       className={`w-full h-full object-cover transition-all duration-200 ${
                         isEditMode
                           ? 'brightness-[0.38] group-hover:brightness-[0.48]'

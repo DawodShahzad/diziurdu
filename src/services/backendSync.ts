@@ -597,80 +597,16 @@ export function hasGuestDataToMerge(snapshot: GuestSnapshot): boolean {
 }
 
 /**
- * Authenticates with `/api/user/merge` (if guest data exists) or `/api/user/state`.
- * CRITICAL GUARANTEE: Never clears `PENDING_GUEST_MERGE_KEY` until the backend confirms HTTP 200 `{ synced: true }`.
+ * Strictly hydrates cloud account state from `/api/user/state`.
+ * Accounts never merge local browser/guest watch history, watchlist, likes, or profile data.
  */
 export async function hydrateAndMergeAccountOnSignIn(
-  currentGuestSnapshot: GuestSnapshot | null
+  _currentGuestSnapshot: GuestSnapshot | null
 ): Promise<{ ok: boolean; cloudState?: HydratedCloudState; mergedGuestConfirmed?: boolean }> {
+  clearPendingGuestMerge();
   const idToken = await getFreshIdToken(false);
   if (!idToken) return { ok: false };
 
-  // Preserve any earlier failed guest merge snapshot alongside newly collected guest data
-  const previousPending = loadPendingGuestMerge();
-  let effectiveGuest: GuestSnapshot | null = null;
-
-  if (previousPending && currentGuestSnapshot && hasGuestDataToMerge(currentGuestSnapshot)) {
-    const combined = mergeGuestWithCloudLocally(
-      currentGuestSnapshot,
-      previousPending.watchHistory,
-      previousPending.watchlist,
-      previousPending.likes
-    );
-    effectiveGuest = {
-      capturedAt: previousPending.capturedAt,
-      watchHistory: combined.watchHistory,
-      watchlist: combined.watchlist,
-      likes: combined.likes,
-      profile: { ...previousPending.profile, ...currentGuestSnapshot.profile },
-    };
-  } else if (previousPending && hasGuestDataToMerge(previousPending)) {
-    effectiveGuest = previousPending;
-  } else if (currentGuestSnapshot && hasGuestDataToMerge(currentGuestSnapshot)) {
-    effectiveGuest = currentGuestSnapshot;
-  }
-
-  if (effectiveGuest) {
-    // Persist snapshot BEFORE sending so guest data is 100% safe if network drops or tab closes
-    savePendingGuestMerge(effectiveGuest);
-
-    try {
-      const progressEpisodes = flattenWatchHistoryToEpisodeRows(effectiveGuest.watchHistory);
-      const res = await fetch(apiUrl('/api/user/merge'), {
-        method: 'POST',
-        headers: {
-          Authorization: `Bearer ${idToken}`,
-          'Content-Type': 'application/json',
-        },
-        body: JSON.stringify({
-          progressEpisodes,
-          watchlist: effectiveGuest.watchlist,
-          likes: effectiveGuest.likes,
-          profile: effectiveGuest.profile,
-        }),
-      });
-
-      if (!res.ok) {
-        return { ok: false, mergedGuestConfirmed: false };
-      }
-
-      const data = (await res.json()) as {
-        synced?: boolean;
-        mergedState?: HydratedCloudState;
-      };
-
-      if (data?.synced && data.mergedState) {
-        // ONLY clear local guest pending buffer AFTER cloud explicitly confirms save succeeded!
-        clearPendingGuestMerge();
-        return { ok: true, cloudState: data.mergedState, mergedGuestConfirmed: true };
-      }
-      return { ok: false, mergedGuestConfirmed: false };
-    } catch {
-      return { ok: false, mergedGuestConfirmed: false };
-    }
-  }
-
-  // No guest data to merge: simply hydrate cloud state
   try {
     const res = await fetch(apiUrl('/api/user/state'), {
       method: 'GET',

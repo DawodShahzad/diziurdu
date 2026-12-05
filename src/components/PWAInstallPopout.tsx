@@ -1,6 +1,7 @@
 import React from 'react';
 import { Download, X, Share, PlusSquare, Smartphone, Sparkles } from 'lucide-react';
 import { triggerHaptic } from '../utils/haptics';
+import { useSheetDragDismiss } from '../utils/useSheetDragDismiss';
 
 interface PWAInstallPopoutProps {
   isOpen: boolean;
@@ -27,6 +28,11 @@ export const PWAInstallPopout: React.FC<PWAInstallPopoutProps> = ({
   onInstall,
   onClose
 }) => {
+  const sheetDrag = useSheetDragDismiss({
+    isOpen,
+    onDismiss: onClose
+  });
+
   if (!isOpen) return null;
 
   return (
@@ -36,7 +42,11 @@ export const PWAInstallPopout: React.FC<PWAInstallPopoutProps> = ({
       aria-label={`Install ${platformName} App`}
       className="fixed inset-x-0 bottom-0 sm:inset-auto sm:bottom-6 sm:right-6 z-[260] px-3 sm:px-0 pb-[max(env(safe-area-inset-bottom),12px)] sm:pb-0 pointer-events-none select-none animate-in fade-in slide-in-from-bottom-4 duration-300"
     >
-      <div className="pointer-events-auto relative w-full sm:w-[376px] mx-auto sm:mx-0 rounded-2xl bg-[#14151a]/95 backdrop-blur-xl border border-white/12 shadow-[0_24px_60px_rgba(0,0,0,0.85)] overflow-hidden">
+      <div
+        ref={sheetDrag.sheetRef}
+        style={sheetDrag.sheetDragStyle}
+        className="pointer-events-auto relative w-full sm:w-[376px] mx-auto sm:mx-0 rounded-2xl bg-[#14151a]/95 backdrop-blur-xl border border-white/12 shadow-[0_24px_60px_rgba(0,0,0,0.85)] overflow-hidden"
+      >
         {/* Top subtle crimson sheen */}
         <div
           className="pointer-events-none absolute -top-16 -right-12 w-48 h-48 rounded-full blur-3xl opacity-25"
@@ -46,7 +56,12 @@ export const PWAInstallPopout: React.FC<PWAInstallPopoutProps> = ({
         />
 
         {/* Mobile drag affordance */}
-        <div className="sm:hidden w-10 h-1 rounded-full bg-white/15 mx-auto mt-2.5" />
+        <div
+          {...sheetDrag.handleDragBind}
+          className="sm:hidden w-full pt-2.5 pb-1 flex justify-center cursor-grab active:cursor-grabbing touch-none select-none"
+        >
+          <div className="w-10 h-1 rounded-full bg-white/25" />
+        </div>
 
         <div className="relative p-4 sm:p-5">
           {/* Header Row: Static App Icon + Title + Close */}

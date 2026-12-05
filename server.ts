@@ -809,7 +809,59 @@ export class ErrorOverlay {
           return;
         }
       }
-      res.sendFile(path.join(distDir, 'index.html'));
+
+      const indexPath = path.join(distDir, 'index.html');
+      const normalized = cleanPath.toLowerCase();
+      if (
+        normalized === 'privacy-policy' ||
+        normalized === 'terms-of-service' ||
+        normalized === 'about'
+      ) {
+        try {
+          let html = fs.readFileSync(indexPath, 'utf-8');
+          const proto = String(req.headers['x-forwarded-proto'] || req.protocol || 'https');
+          const host = String(req.headers.host || 'dizi.dawod.pk');
+          const baseOrigin = `${proto}://${host}`;
+          if (normalized === 'privacy-policy') {
+            html = html
+              .replace(/<title>.*?<\/title>/i, '<title>Privacy Policy – Dizi Urdu</title>')
+              .replace(
+                /<link\s+rel=["']canonical["'].*?>/i,
+                `<link rel="canonical" href="${baseOrigin}/Privacy-Policy" />`
+              )
+              .replace(
+                /<noscript>[\s\S]*?<\/noscript>/i,
+                `<noscript><div style="max-width:760px;margin:0 auto;padding:48px 24px;font-family:system-ui,sans-serif;color:#f1f2f6;background:#0a0a0a;"><h1>Privacy Policy – Dizi Urdu</h1><p>Effective October 2026. Dizi Urdu collects only limited account identifiers (name, email address, username, and selected avatar) alongside your watchlist bookmarks, liked titles, and playback history to synchronize your viewing experience across devices. We do not sell, rent, or trade your personal data to third parties. Authentication is powered by Firebase Authentication.</p><p>You may clear your watchlist or watch history or delete your account from account settings at any time. Contact: support@diziurdu.com.</p><p><a href="/" style="color:#60a5fa;">Back to Dizi Urdu Home</a> · <a href="/Terms-of-Service" style="color:#60a5fa;">Terms of Service</a> · <a href="/About" style="color:#60a5fa;">About</a></p></div></noscript>`
+              );
+          } else if (normalized === 'terms-of-service') {
+            html = html
+              .replace(/<title>.*?<\/title>/i, '<title>Terms of Service – Dizi Urdu</title>')
+              .replace(
+                /<link\s+rel=["']canonical["'].*?>/i,
+                `<link rel="canonical" href="${baseOrigin}/Terms-of-Service" />`
+              )
+              .replace(
+                /<noscript>[\s\S]*?<\/noscript>/i,
+                `<noscript><div style="max-width:760px;margin:0 auto;padding:48px 24px;font-family:system-ui,sans-serif;color:#f1f2f6;background:#0a0a0a;"><h1>Terms of Service – Dizi Urdu</h1><p>Dizi Urdu provides personal, non-commercial access to Turkish dramas, films, official trailers, cast profiles, and curated playlists. You agree to respect studio copyrights and third-party media provider policies.</p><p><a href="/" style="color:#60a5fa;">Back to Dizi Urdu Home</a> · <a href="/Privacy-Policy" style="color:#60a5fa;">Privacy Policy</a> · <a href="/About" style="color:#60a5fa;">About</a></p></div></noscript>`
+              );
+          } else {
+            html = html
+              .replace(/<title>.*?<\/title>/i, '<title>About & FAQ – Dizi Urdu</title>')
+              .replace(
+                /<link\s+rel=["']canonical["'].*?>/i,
+                `<link rel="canonical" href="${baseOrigin}/About" />`
+              )
+              .replace(
+                /<noscript>[\s\S]*?<\/noscript>/i,
+                `<noscript><div style="max-width:760px;margin:0 auto;padding:48px 24px;font-family:system-ui,sans-serif;color:#f1f2f6;background:#0a0a0a;"><h1>About Dizi Urdu</h1><p>Dizi Urdu curates Urdu-dubbed Turkish dramas, films, cast biographies, official trailers, and personal watchlists across web, mobile, and TV.</p><p><a href="/" style="color:#60a5fa;">Back to Dizi Urdu Home</a> · <a href="/Privacy-Policy" style="color:#60a5fa;">Privacy Policy</a> · <a href="/Terms-of-Service" style="color:#60a5fa;">Terms of Service</a></p></div></noscript>`
+              );
+          }
+          res.status(200).setHeader('Content-Type', 'text/html; charset=utf-8').send(html);
+          return;
+        } catch {}
+      }
+
+      res.sendFile(indexPath);
     });
   }
 

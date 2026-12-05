@@ -15,6 +15,7 @@ import {
 import { DiziLogo } from './DiziLogo';
 import { authenticateNativeFingerprint, isFingerprintUnlockEnabled } from '../utils/biometricUnlock';
 import { useDeviceLayout } from '../utils/deviceLayout';
+import { FallbackAvatarImg } from './FallbackAvatarImg';
 import {
   auth,
   hasPasswordProvider,
@@ -826,10 +827,10 @@ export const ProfileLockScreen: React.FC<ProfileLockScreenProps> = ({
                   {isPostAuthLoading && !isAvatarReady ? (
                     <div className="w-full h-full rounded-full skeleton-wave border border-white/[0.06]" />
                   ) : (
-                    <img
-                      src={userAvatar || 'https://images.unsplash.com/photo-1534528741775-53994a69daeb?auto=format&fit=crop&w=300&q=80'}
+                    <FallbackAvatarImg
+                      src={userAvatar}
+                      isLoggedIn={true}
                       alt={userName}
-                      referrerPolicy="no-referrer"
                       className="w-full h-full object-cover animate-in fade-in duration-200"
                     />
                   )}
@@ -1082,10 +1083,10 @@ export const ProfileLockScreen: React.FC<ProfileLockScreenProps> = ({
               {/* Authenticated Account Identity Strip */}
               <div className="flex items-center gap-3 rounded-xl bg-white/[0.04] border border-white/[0.07] px-3.5 py-2.5">
                 <div className="w-9 h-9 rounded-full overflow-hidden bg-zinc-800 shrink-0 ring-1 ring-white/15">
-                  <img
-                    src={userAvatar || 'https://images.unsplash.com/photo-1534528741775-53994a69daeb?auto=format&fit=crop&w=300&q=80'}
+                  <FallbackAvatarImg
+                    src={userAvatar}
+                    isLoggedIn={true}
                     alt={userName}
-                    referrerPolicy="no-referrer"
                     className="w-full h-full object-cover"
                   />
                 </div>
@@ -1284,10 +1285,10 @@ export const ProfileLockScreen: React.FC<ProfileLockScreenProps> = ({
                 transition: 'transform 760ms cubic-bezier(0.22, 1, 0.36, 1)'
               }}
             >
-              <img
-                src={userAvatar || 'https://images.unsplash.com/photo-1534528741775-53994a69daeb?auto=format&fit=crop&w=300&q=80'}
+              <FallbackAvatarImg
+                src={userAvatar}
+                isLoggedIn={true}
                 alt={userName}
-                referrerPolicy="no-referrer"
                 className="w-full h-full object-cover"
               />
             </div>

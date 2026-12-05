@@ -8,6 +8,7 @@ import { DEFAULT_GENRES, GenreItem } from './BrowseByGenreRow';
 import { useDeviceLayout } from '../utils/deviceLayout';
 import { isShowAvailableToWatch } from '../utils/episodeLabel';
 import { acquireScrollLock, releaseScrollLock } from '../utils/scrollLock';
+import { useSheetDragDismiss } from '../utils/useSheetDragDismiss';
 
 const SEARCH_HISTORY_STORAGE_KEY = 'cineflix_mobile_search_history_v1';
 const MAX_SEARCH_HISTORY = 12;
@@ -76,6 +77,10 @@ export const MobileSearchModal: React.FC<MobileSearchModalProps> = ({
   const [typeFilter, setTypeFilter] = useState<ContentTypeFilter>('all');
   const [availabilityFilter, setAvailabilityFilter] = useState<AvailabilityFilter>('all');
   const [isFilterSheetOpen, setIsFilterSheetOpen] = useState<boolean>(false);
+  const filterSheetDrag = useSheetDragDismiss({
+    isOpen: isFilterSheetOpen,
+    onDismiss: () => setIsFilterSheetOpen(false)
+  });
   const [keyboardOffset, setKeyboardOffset] = useState<number>(0);
   const [randomSearchAdIdx, setRandomSearchAdIdx] = useState<number>(() => Math.floor(Math.random() * 6));
 
@@ -924,11 +929,16 @@ export const MobileSearchModal: React.FC<MobileSearchModalProps> = ({
           onClick={() => setIsFilterSheetOpen(false)}
         >
           <div
+            ref={filterSheetDrag.sheetRef}
+            style={filterSheetDrag.sheetDragStyle}
             onClick={(e) => e.stopPropagation()}
-            className="w-full bg-[#16171d] border-t border-white/10 rounded-t-3xl px-5 pt-3 pb-[max(env(safe-area-inset-bottom),24px)] shadow-2xl animate-in slide-in-from-bottom duration-200 select-none"
+            className="w-full bg-[#16171d] border-t border-white/10 rounded-t-3xl px-5 pt-1.5 pb-[max(env(safe-area-inset-bottom),24px)] shadow-2xl animate-in slide-in-from-bottom duration-200 select-none"
           >
             {/* Grab Handle */}
-            <div className="flex justify-center pb-3">
+            <div
+              {...filterSheetDrag.handleDragBind}
+              className="flex justify-center pt-1.5 pb-3 cursor-grab active:cursor-grabbing touch-none select-none"
+            >
               <div className="w-10 h-1 rounded-full bg-white/40" />
             </div>
 

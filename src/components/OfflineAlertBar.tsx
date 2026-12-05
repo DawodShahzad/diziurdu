@@ -1,6 +1,7 @@
-import React, { useState, useEffect } from 'react';
-import { WifiOff } from 'lucide-react';
+import React, { useState, useEffect, useCallback } from 'react';
 import { useDeviceLayout } from '../utils/deviceLayout';
+
+const OFFLINE_EVENT_NAME = 'dizi-connectivity-sync';
 
 export function useOfflineStatus(): boolean {
   const [isOffline, setIsOffline] = useState<boolean>(() => {
@@ -13,77 +14,121 @@ export function useOfflineStatus(): boolean {
   useEffect(() => {
     const handleOnline = () => setIsOffline(false);
     const handleOffline = () => setIsOffline(true);
+    const handleCustomSync = (ev: Event) => {
+      const detail = (ev as CustomEvent<{ offline?: boolean }>).detail;
+      if (typeof detail?.offline === 'boolean') {
+        setIsOffline(detail.offline);
+      } else if (typeof navigator !== 'undefined') {
+        setIsOffline(!navigator.onLine);
+      }
+    };
 
     window.addEventListener('online', handleOnline);
     window.addEventListener('offline', handleOffline);
+    window.addEventListener(OFFLINE_EVENT_NAME, handleCustomSync as EventListener);
 
     return () => {
       window.removeEventListener('online', handleOnline);
       window.removeEventListener('offline', handleOffline);
+      window.removeEventListener(OFFLINE_EVENT_NAME, handleCustomSync as EventListener);
     };
   }, []);
 
   return isOffline;
 }
 
-interface OfflineAlertBarProps {
+export function dispatchConnectivityState(offline: boolean): void {
+  if (typeof window === 'undefined') return;
+  window.dispatchEvent(new CustomEvent(OFFLINE_EVENT_NAME, { detail: { offline } }));
+}
+
+interface OfflineBannerProps {
   isOffline?: boolean;
 }
 
-export const OfflineAlertBar: React.FC<OfflineAlertBarProps> = ({ isOffline: propIsOffline }) => {
+/**
+ * Desktop Offline Top Banner (normal document flow so it sits above the navbar and scrolls naturally out of view)
+ */
+export const DesktopOfflineBanner: React.FC<OfflineBannerProps> = ({ isOffline: propIsOffline }) => {
   const detectedOffline = useOfflineStatus();
   const isOffline = propIsOffline !== undefined ? propIsOffline : detectedOffline;
-  const { isMobile, isLandscape } = useDeviceLayout();
 
   if (!isOffline) return null;
 
   return (
-    <>
-      {/* DESKTOP LAYOUT: Sleek dark-themed cinema banner at top of viewport */}
-      <div
-        role="alert"
-        aria-live="assertive"
-        className="hidden md:flex fixed top-0 left-0 right-0 z-[180] h-[52px] bg-[#14151a]/95 backdrop-blur-md border-b border-white/10 text-white px-8 items-center justify-between shadow-lg select-none transition-all animate-in fade-in slide-in-from-top-1 duration-200"
-      >
-        <div className="flex items-center gap-3 min-w-0">
-          <div className="w-8 h-8 rounded-lg bg-[#e50914]/15 border border-[#e50914]/35 flex items-center justify-center shrink-0">
-            <WifiOff className="w-4 h-4 text-[#e50914]" />
-          </div>
-          <div className="min-w-0">
-            <div className="font-semibold text-sm leading-tight text-white flex items-center gap-2">
-              <span className="w-1.5 h-1.5 rounded-full bg-[#e50914] animate-pulse" />
-              <span>You are offline</span>
-            </div>
-            <div className="text-xs text-zinc-400 truncate mt-0.5">
-              Browsing cached catalog. Reconnect to stream episodes and trailers.
-            </div>
-          </div>
+    <div
+      role="alert"
+      aria-live="assertive"
+      className="hidden md:flex w-full h-[72px] bg-[#FF1A24] text-[#111111] px-8 xl:px-12 items-center shrink-0 select-none z-[180]"
+    >
+      <div className="flex flex-col justify-center leading-tight">
+        <div className="font-bold text-[15px] text-[#111111]">Offline</div>
+        <div className="text-[14px] font-normal text-[#111111] mt-1">
+          You are offline. Please check your internet connection and try again.
         </div>
       </div>
+    </div>
+  );
+};
 
-      {/* MOBILE LAYOUT: Sleek dark glass alert pill above bottom nav (or inset from left sidebar in landscape) */}
-      <div
-        role="alert"
-        aria-live="assertive"
-        className={`md:hidden fixed z-[150] bg-[#14151a]/95 backdrop-blur-xl text-white px-3.5 py-2.5 rounded-2xl shadow-[0_14px_36px_rgba(0,0,0,0.8)] flex items-center gap-3 border border-white/12 select-none animate-in slide-in-from-bottom-3 duration-250 ${
-          isMobile && isLandscape
-            ? 'bottom-[max(env(safe-area-inset-bottom),12px)] left-[68px] right-4 max-w-sm'
-            : 'bottom-[calc(max(env(safe-area-inset-bottom),8px)+66px)] left-3 right-3'
-        }`}
+/**
+ * Mobile Offline Bottom Bar (full-width solid bright red bar anchored at bottom edge with Retry action)
+ */
+export const OfflineAlertBar: React.FC<OfflineBannerProps> = ({ isOffline: propIsOffline }) => {
+  const detectedOffline = useOfflineStatus();
+  const isOffline = propIsOffline !== undefined ? propIsOffline : detectedOffline;
+  const { isMobile, isLandscape } = useDeviceLayout();
+  const [isRetrying, setIsRetrying] = useState(false);
+
+  const handleRetry = useCallback(async () => {
+    if (isRetrying) return;
+    setIsRetrying(true);
+    try {
+      if (typeof navigator !== 'undefined' && navigator.onLine) {
+        try {
+          const controller = new AbortController();
+          const timeoutId = window.setTimeout(() => controller.abort(), 3500);
+          const res = await fetch(`/api/health?_t=${Date.now()}`, {
+            method: 'GET',
+            cache: 'no-store',
+            signal: controller.signal
+          });
+          window.clearTimeout(timeoutId);
+          if (res.ok) {
+            dispatchConnectivityState(false);
+            return;
+          }
+        } catch {
+          // Remain offline if network request fails
+        }
+      }
+      dispatchConnectivityState(typeof navigator !== 'undefined' ? !navigator.onLine : true);
+    } finally {
+      window.setTimeout(() => setIsRetrying(false), 350);
+    }
+  }, [isRetrying]);
+
+  if (!isOffline) return null;
+
+  return (
+    <div
+      role="alert"
+      aria-live="assertive"
+      className={`md:hidden fixed bottom-0 ${
+        isMobile && isLandscape ? 'left-14 right-0' : 'left-0 right-0'
+      } z-[170] bg-[#FF0000] text-white min-h-[50px] pb-[env(safe-area-inset-bottom)] px-4 flex items-center justify-between select-none`}
+    >
+      <span className="text-[15px] font-normal text-white tracking-[-0.01em] truncate pr-3">
+        No Internet Connection
+      </span>
+      <button
+        type="button"
+        onClick={() => void handleRetry()}
+        disabled={isRetrying}
+        className="min-h-[44px] px-2 -mr-2 flex items-center justify-center text-[15px] font-medium text-white hover:text-white/85 active:scale-95 transition-all cursor-pointer disabled:opacity-70 shrink-0"
       >
-        <div className="w-8 h-8 rounded-xl bg-[#e50914]/15 border border-[#e50914]/35 flex items-center justify-center shrink-0">
-          <WifiOff className="w-4 h-4 text-[#e50914]" />
-        </div>
-        <div className="flex-1 min-w-0">
-          <div className="font-semibold text-xs leading-tight text-white flex items-center gap-1.5">
-            <span className="w-1.5 h-1.5 rounded-full bg-[#e50914] animate-pulse shrink-0" />
-            <span>You are offline</span>
-          </div>
-          <div className="text-[11px] text-zinc-400 truncate mt-0.5">
-            Cached browsing active. Reconnect to stream.
-          </div>
-        </div>
-      </div>
-    </>
+        {isRetrying ? 'Checking...' : 'Retry'}
+      </button>
+    </div>
   );
 };

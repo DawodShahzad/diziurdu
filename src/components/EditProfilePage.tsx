@@ -11,6 +11,7 @@ import {
   Trash2,
   Loader2
 } from 'lucide-react';
+import { FallbackAvatarImg } from './FallbackAvatarImg';
 import { ProfileLockScreen } from './ProfileLockScreen';
 import {
   isFingerprintUnlockEnabled,
@@ -51,6 +52,7 @@ interface EditProfilePageProps {
   userHandle: string;
   userEmail: string;
   userWhatsapp: string;
+  googlePhotoUrl?: string;
   platformName?: string;
   shows?: Show[];
   onSaveProfile: (updated: {
@@ -73,6 +75,7 @@ export const EditProfilePage: React.FC<EditProfilePageProps> = ({
   userHandle,
   userEmail,
   userWhatsapp,
+  googlePhotoUrl = '',
   platformName = 'Dizi Urdu',
   shows = [],
   onSaveProfile,
@@ -184,14 +187,22 @@ export const EditProfilePage: React.FC<EditProfilePageProps> = ({
   }, [isOpen]);
 
   const [adminGroups] = useState<any[]>(() => {
+    const normalize = (list: any[]) =>
+      list.map((g) => {
+        const raw = (g?.title || g?.showTitle || '').toString().trim();
+        if (raw.toLowerCase() === 'classical') {
+          return { ...g, title: 'Specials', showTitle: 'Specials' };
+        }
+        return g;
+      });
     try {
       const saved = localStorage.getItem('cineflix_profile_picture_groups');
       if (saved) {
         const parsed = JSON.parse(saved);
-        if (Array.isArray(parsed) && parsed.length > 0) return parsed;
+        if (Array.isArray(parsed) && parsed.length > 0) return normalize(parsed);
       }
     } catch {}
-    return INITIAL_PROFILE_PICTURE_GROUPS || [];
+    return normalize(INITIAL_PROFILE_PICTURE_GROUPS || []);
   });
 
   const scrollContainerRef = useRef<HTMLDivElement>(null);
@@ -305,9 +316,38 @@ export const EditProfilePage: React.FC<EditProfilePageProps> = ({
     return null;
   };
 
-  const visibleGroups = adminGroups.filter(
+  const baseVisibleGroups = adminGroups.filter(
     (group) => group && group.enabled !== false && !group.isHidden && Array.isArray(group.images) && group.images.length > 0
   );
+
+  const visibleGroups = (() => {
+    const cleanGooglePhoto = (googlePhotoUrl || '').trim();
+    if (!cleanGooglePhoto) return baseVisibleGroups;
+    let appended = false;
+    const mapped = baseVisibleGroups.map((group) => {
+      const rawTitle = (group.title || group.showTitle || '').toString().trim().toLowerCase();
+      if (rawTitle === 'specials' || rawTitle === 'classical') {
+        appended = true;
+        const nextImages = group.images.includes(cleanGooglePhoto)
+          ? group.images
+          : [...group.images, cleanGooglePhoto];
+        return { ...group, title: 'Specials', showTitle: 'Specials', images: nextImages };
+      }
+      return group;
+    });
+    if (!appended) {
+      mapped.push({
+        id: 'group-specials-google',
+        title: 'Specials',
+        showTitle: 'Specials',
+        sourceType: 'custom',
+        type: 'custom',
+        images: [cleanGooglePhoto],
+        enabled: true,
+      });
+    }
+    return mapped;
+  })();
 
   // =========================================================================
   // VIEW 1: DESKTOP SELECT AVATAR
@@ -345,10 +385,10 @@ export const EditProfilePage: React.FC<EditProfilePageProps> = ({
               return (
                 <div
                   key={group.id}
-                  className="flex flex-col md:flex-row md:items-center gap-6 md:gap-10"
+                  className="flex flex-col md:flex-row md:items-start gap-6 md:gap-10"
                 >
-                  {/* Left Column: Show PNG Logo OR Clean Section Title */}
-                  <div className="w-full md:w-[220px] lg:w-[250px] shrink-0 flex items-center md:min-h-[120px]">
+                  {/* Left Column: Show PNG Logo OR Clean Section Title (aligned strictly with Row 1 of avatars) */}
+                  <div className="w-full md:w-[220px] lg:w-[250px] shrink-0 flex items-center md:h-[144px]">
                     {logoUrl ? (
                       <img
                         src={logoUrl}
@@ -478,11 +518,11 @@ export const EditProfilePage: React.FC<EditProfilePageProps> = ({
                   title="Select Avatar"
                   aria-label="Select Avatar"
                 >
-                  <div className="w-full h-full rounded-full overflow-hidden bg-zinc-900 ring-1 ring-white/15 shadow-[0_12px_32px_rgba(0,0,0,0.65)]">
-                    <img
+                  <div className="w-full h-full rounded-full overflow-hidden bg-transparent ring-1 ring-white/15 shadow-[0_12px_32px_rgba(0,0,0,0.65)] flex items-center justify-center">
+                    <FallbackAvatarImg
                       src={avatar}
+                      isLoggedIn={true}
                       alt="Profile Avatar"
-                      referrerPolicy="no-referrer"
                       className="w-full h-full object-cover group-hover:brightness-90 transition-[filter] duration-150"
                     />
                   </div>

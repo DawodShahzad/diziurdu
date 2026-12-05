@@ -71,6 +71,7 @@ import { AdminLivePreviewEngine } from './AdminLivePreviewEngine';
 import { AdminAdsManagerTab } from './AdminAdsManagerTab';
 import { DEFAULT_GENRES } from './BrowseByGenreRow';
 import { getDefaultHelpCenterItems, getDefaultAboutSocialItems } from './AppSettingsModal';
+import { DEFAULT_TRANSPARENT_AVATAR_URL, resolveDefaultAvatarUrl } from '../utils/profiles';
 import fullBackupData from '../full_backup.json';
 import {
   auth,
@@ -651,17 +652,25 @@ export const AdminDashboardPage: React.FC<AdminDashboardPageProps> = ({
 
   // Profile Picture Groups (Shows & Movies avatar icons library for end users)
   const [profilePictureGroups, setProfilePictureGroups] = useState<ProfilePictureGroup[]>(() => {
+    const normalizeGroups = (list: ProfilePictureGroup[]) =>
+      list.map((g) => {
+        const rawTitle = (g?.title || g?.showTitle || '').trim();
+        if (rawTitle.toLowerCase() === 'classical') {
+          return { ...g, title: 'Specials', showTitle: 'Specials' };
+        }
+        return g;
+      });
     if (adminSettings.profilePictureGroups && adminSettings.profilePictureGroups.length > 0) {
-      return adminSettings.profilePictureGroups;
+      return normalizeGroups(adminSettings.profilePictureGroups);
     }
     try {
       const saved = localStorage.getItem('cineflix_profile_picture_groups');
       if (saved) {
         const parsed = JSON.parse(saved);
-        if (Array.isArray(parsed) && parsed.length > 0) return parsed;
+        if (Array.isArray(parsed) && parsed.length > 0) return normalizeGroups(parsed);
       }
     } catch {}
-    return INITIAL_PROFILE_PICTURE_GROUPS || [];
+    return normalizeGroups(INITIAL_PROFILE_PICTURE_GROUPS || []);
   });
 
   const [isAddingGroup, setIsAddingGroup] = useState<boolean>(false);
@@ -4701,7 +4710,7 @@ export const AdminDashboardPage: React.FC<AdminDashboardPageProps> = ({
                         notify('Profile name is required');
                         return;
                       }
-                      const fallbackAvatar = newProfAvatar.trim() || 'https://images.unsplash.com/photo-1534528741775-53994a69daeb?auto=format&fit=crop&w=150&q=80';
+                      const fallbackAvatar = newProfAvatar.trim() || resolveDefaultAvatarUrl(adminSettings);
                       const newProfile: UserProfile = {
                         id: `prof-${Date.now()}`,
                         name: newProfName.trim(),
@@ -6325,6 +6334,122 @@ export const AdminDashboardPage: React.FC<AdminDashboardPageProps> = ({
                   </div>
                 </div>
 
+                {/* Default & Fallback Profile Avatar (Logout, Missing/Broken Profile Picture & Profile PIN Screen) */}
+                {(() => {
+                  const avatarMode = adminSettings.defaultAvatarMode === 'custom_url' ? 'custom_url' : 'default_png';
+                  const customUrl = adminSettings.defaultAvatarCustomUrl || '';
+                  const activePreviewUrl =
+                    avatarMode === 'custom_url' && customUrl.trim()
+                      ? customUrl.trim()
+                      : DEFAULT_TRANSPARENT_AVATAR_URL;
+                  const updateAvatarSettings = (patch: Partial<AdminSettings>) => {
+                    const updated = { ...adminSettings, ...patch };
+                    onUpdateSettings(updated);
+                    try {
+                      localStorage.setItem('cineflix_settings', JSON.stringify(updated));
+                      window.dispatchEvent(new Event('cineflix_branding_change'));
+                    } catch {}
+                  };
+                  return (
+                    <div className="p-4 rounded-xl bg-zinc-900 border border-zinc-800 space-y-3">
+                      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                        <div className="flex items-start gap-3">
+                          <div className="w-11 h-11 rounded-full overflow-hidden bg-black/70 border border-zinc-700 flex items-center justify-center shrink-0">
+                            <img
+                              src={activePreviewUrl}
+                              alt="Default Avatar Preview"
+                              referrerPolicy="no-referrer"
+                              onError={(e) => {
+                                if (!e.currentTarget.src.endsWith(DEFAULT_TRANSPARENT_AVATAR_URL)) {
+                                  e.currentTarget.src = DEFAULT_TRANSPARENT_AVATAR_URL;
+                                }
+                              }}
+                              className="w-full h-full object-cover"
+                            />
+                          </div>
+                          <div>
+                            <h4 className="text-sm font-bold text-white flex items-center gap-2">
+                              <span>Default &amp; Fallback Profile Avatar</span>
+                              <span className="text-[10px] font-bold px-2 py-0.5 rounded bg-red-600/20 text-red-400 border border-red-500/30">
+                                Global
+                              </span>
+                            </h4>
+                            <p className="text-xs text-zinc-400 mt-0.5">
+                              Shown when logged out, on the Profile PIN screen if the profile picture fails to load, or anywhere a selected profile image cannot load.
+                            </p>
+                          </div>
+                        </div>
+
+                        <div className="flex items-center gap-1.5 bg-zinc-950 p-1 rounded-lg border border-zinc-800 shrink-0 self-start sm:self-center">
+                          <button
+                            type="button"
+                            onClick={() => updateAvatarSettings({ defaultAvatarMode: 'default_png' })}
+                            className={`px-3 py-1.5 rounded-md text-xs font-bold transition-all cursor-pointer ${
+                              avatarMode === 'default_png'
+                                ? 'bg-red-600 text-white shadow'
+                                : 'text-zinc-400 hover:text-white'
+                            }`}
+                          >
+                            Current Default
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => updateAvatarSettings({ defaultAvatarMode: 'custom_url' })}
+                            className={`px-3 py-1.5 rounded-md text-xs font-bold transition-all cursor-pointer ${
+                              avatarMode === 'custom_url'
+                                ? 'bg-red-600 text-white shadow'
+                                : 'text-zinc-400 hover:text-white'
+                            }`}
+                          >
+                            Custom Image Link
+                          </button>
+                        </div>
+                      </div>
+
+                      {avatarMode === 'custom_url' ? (
+                        <div className="pt-2 space-y-2 border-t border-zinc-800">
+                          <label className="block text-xs font-semibold text-zinc-300">
+                            Custom Default Avatar Image URL (PNG / WebP / JPG / SVG)
+                          </label>
+                          <div className="flex items-center gap-2.5">
+                            <input
+                              type="text"
+                              value={customUrl}
+                              onChange={(e) =>
+                                updateAvatarSettings({
+                                  defaultAvatarMode: 'custom_url',
+                                  defaultAvatarCustomUrl: e.target.value
+                                })
+                              }
+                              placeholder="https://example.com/default-avatar.png"
+                              className="flex-1 bg-zinc-800 border border-zinc-700 rounded-lg px-3 py-2 text-xs text-white font-mono outline-none focus:border-red-500"
+                            />
+                            <button
+                              type="button"
+                              onClick={() =>
+                                updateAvatarSettings({
+                                  defaultAvatarMode: 'default_png',
+                                  defaultAvatarCustomUrl: ''
+                                })
+                              }
+                              className="px-3 py-2 rounded-lg bg-zinc-800 hover:bg-zinc-700 text-zinc-300 hover:text-white text-xs font-semibold cursor-pointer shrink-0"
+                            >
+                              Use Current Default
+                            </button>
+                          </div>
+                          <p className="text-[11px] text-zinc-500">
+                            If the custom link is blank or unreachable, the platform automatically falls back to the built-in transparent outline avatar.
+                          </p>
+                        </div>
+                      ) : (
+                        <p className="text-[11px] text-zinc-500 pt-1 border-t border-zinc-800/80">
+                          Active: Built-in transparent PNG outline avatar (<code className="text-zinc-300 font-mono">/default-avatar.png</code>).
+                        </p>
+                      )}
+                    </div>
+                  );
+                })()}
+
                 {/* Show Top 10 Badges toggle */}
                 <div className="p-4 rounded-xl bg-zinc-900 border border-zinc-800 flex items-center justify-between gap-4">
                   <div>
@@ -6461,7 +6586,7 @@ export const AdminDashboardPage: React.FC<AdminDashboardPageProps> = ({
                             } catch {}
                           }}
                           className={`px-3 py-1.5 rounded-lg text-xs font-bold transition-all cursor-pointer ${
-                            !adminSettings.mobileTransparentBlurNavbar &&
+                            adminSettings.mobileTransparentBlurNavbar === false &&
                             (adminSettings.mobileNavbarTheme || 'solid') === 'solid'
                               ? 'bg-red-600 text-white shadow'
                               : 'text-zinc-400 hover:text-white'
@@ -6484,7 +6609,7 @@ export const AdminDashboardPage: React.FC<AdminDashboardPageProps> = ({
                             } catch {}
                           }}
                           className={`px-3 py-1.5 rounded-lg text-xs font-bold transition-all cursor-pointer ${
-                            adminSettings.mobileTransparentBlurNavbar ||
+                            adminSettings.mobileTransparentBlurNavbar !== false ||
                             adminSettings.mobileNavbarTheme === 'glass'
                               ? 'bg-red-600 text-white shadow'
                               : 'text-zinc-400 hover:text-white'
@@ -7269,6 +7394,62 @@ export const AdminDashboardPage: React.FC<AdminDashboardPageProps> = ({
                           }`}
                         >
                           Fixed Scrolling
+                        </button>
+                      </div>
+                    </div>
+
+                    {/* Option 9c: Share Popout Style (Desktop & Mobile) */}
+                    <div className="p-4 rounded-xl bg-zinc-900/90 border border-zinc-800 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+                      <div>
+                        <h4 className="text-sm font-bold text-white">
+                          Share Popout Design Style
+                        </h4>
+                        <p className="text-xs text-zinc-400">
+                          Choose Classic ambient preview card or 2nd Minimal Style (centered monochrome desktop card + hybrid backdrop &amp; list mobile sheet).
+                        </p>
+                      </div>
+
+                      <div className="flex items-center gap-1.5 bg-zinc-800/90 p-1 rounded-xl border border-zinc-700 shrink-0">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            const updated = {
+                              ...adminSettings,
+                              shareStyle: 'classic' as const
+                            };
+                            onUpdateSettings(updated);
+                            try {
+                              localStorage.setItem('cineflix_settings', JSON.stringify(updated));
+                            } catch {}
+                          }}
+                          className={`px-3 py-1.5 rounded-lg text-xs font-bold transition-all cursor-pointer ${
+                            (adminSettings.shareStyle || 'classic') === 'classic'
+                              ? 'bg-red-600 text-white shadow'
+                              : 'text-zinc-400 hover:text-white'
+                          }`}
+                        >
+                          Classic Style
+                        </button>
+
+                        <button
+                          type="button"
+                          onClick={() => {
+                            const updated = {
+                              ...adminSettings,
+                              shareStyle: 'minimal' as const
+                            };
+                            onUpdateSettings(updated);
+                            try {
+                              localStorage.setItem('cineflix_settings', JSON.stringify(updated));
+                            } catch {}
+                          }}
+                          className={`px-3 py-1.5 rounded-lg text-xs font-bold transition-all cursor-pointer ${
+                            adminSettings.shareStyle === 'minimal'
+                              ? 'bg-red-600 text-white shadow'
+                              : 'text-zinc-400 hover:text-white'
+                          }`}
+                        >
+                          Minimal Style (2nd)
                         </button>
                       </div>
                     </div>

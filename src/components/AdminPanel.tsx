@@ -856,6 +856,42 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                     </button>
                   </div>
                 </div>
+
+                {/* 9. Share Popout Design Style */}
+                <div className="flex items-center justify-between gap-3">
+                  <div>
+                    <h5 className="text-xs font-bold text-zinc-200">Share Popout Design Style</h5>
+                    <p className="text-[11px] text-zinc-400">Classic ambient card vs 2nd minimal centered card / mobile hybrid sheet</p>
+                  </div>
+                  <div className="flex items-center gap-1 bg-zinc-800 p-1 rounded-lg border border-zinc-700 shrink-0">
+                    <button
+                      type="button"
+                      onClick={() =>
+                        onUpdateSettings({ ...adminSettings, shareStyle: 'classic' })
+                      }
+                      className={`px-2.5 py-1 rounded text-xs font-semibold cursor-pointer ${
+                        (adminSettings.shareStyle || 'classic') === 'classic'
+                          ? 'bg-red-600 text-white'
+                          : 'text-zinc-400 hover:text-white'
+                      }`}
+                    >
+                      Classic
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        onUpdateSettings({ ...adminSettings, shareStyle: 'minimal' })
+                      }
+                      className={`px-2.5 py-1 rounded text-xs font-semibold cursor-pointer ${
+                        adminSettings.shareStyle === 'minimal'
+                          ? 'bg-red-600 text-white'
+                          : 'text-zinc-400 hover:text-white'
+                      }`}
+                    >
+                      Minimal (2nd)
+                    </button>
+                  </div>
+                </div>
               </div>
             </div>
           )}

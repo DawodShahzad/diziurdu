@@ -3,6 +3,7 @@ import { Search, Bell } from 'lucide-react';
 import { useDeviceLayout } from '../utils/deviceLayout';
 import { DiziLogo } from './DiziLogo';
 import { triggerHaptic } from '../utils/haptics';
+import { FallbackAvatarImg } from './FallbackAvatarImg';
 
 export interface MobileBottomNavProps {
   activeTab: 'home' | 'trends' | 'search' | 'profile';
@@ -22,6 +23,8 @@ export interface MobileBottomNavProps {
   showLabels?: boolean;
   isHiddenBehindLock?: boolean;
   hideProfileAvatar?: boolean;
+  isOffline?: boolean;
+  isLoggedIn?: boolean;
 }
 
 export const MobileBottomNav: React.FC<MobileBottomNavProps> = ({
@@ -31,7 +34,7 @@ export const MobileBottomNav: React.FC<MobileBottomNavProps> = ({
   onOpenNotifications,
   showNotifications = true,
   hasUnreadNotifications = false,
-  userAvatar = 'https://images.unsplash.com/photo-1553284965-83fd3e82fa5a?auto=format&fit=crop&w=120&q=80',
+  userAvatar = '',
   platformName = 'Dizi',
   platformIconUrl,
   customLogoUrl,
@@ -41,7 +44,9 @@ export const MobileBottomNav: React.FC<MobileBottomNavProps> = ({
   transparentBlurNavbar = false,
   showLabels = true,
   isHiddenBehindLock = false,
-  hideProfileAvatar = false
+  hideProfileAvatar = false,
+  isOffline = false,
+  isLoggedIn = true
 }) => {
   const { isMobile, isLandscape } = useDeviceLayout();
   const [keyboardOffset, setKeyboardOffset] = useState<number>(0);
@@ -209,13 +214,26 @@ export const MobileBottomNav: React.FC<MobileBottomNavProps> = ({
             }`}
             aria-label="Profile and My List"
           >
-            <img
+            <FallbackAvatarImg
               data-mobile-nav-avatar="true"
               src={userAvatar}
+              isLoggedIn={isLoggedIn}
               alt="Profile"
-              className={`w-6 h-6 rounded-full object-cover ${
-                hideProfileAvatar ? 'opacity-0' : 'opacity-100'
-              } ${activeTab === 'profile' ? 'ring-2 ring-white shadow-sm' : 'ring-0'}`}
+              className="w-6 h-6 rounded-full object-cover transition-opacity duration-150"
+              builtInDefaultClassName={
+                hideProfileAvatar
+                  ? 'opacity-0 ring-0'
+                  : activeTab === 'profile'
+                  ? 'opacity-100 ring-0'
+                  : 'opacity-[0.63] ring-0'
+              }
+              customAvatarClassName={
+                hideProfileAvatar
+                  ? 'opacity-0 ring-0'
+                  : activeTab === 'profile'
+                  ? 'opacity-100 ring-2 ring-white shadow-sm'
+                  : 'opacity-100 ring-0'
+              }
             />
           </button>
         </nav>
@@ -250,7 +268,12 @@ export const MobileBottomNav: React.FC<MobileBottomNavProps> = ({
       <div
         style={{
           ...(isTransparentBlur ? frostedBottomBarStyle : { border: 'none' }),
-          bottom: keyboardOffset > 0 ? `${keyboardOffset}px` : '0px'
+          bottom:
+            keyboardOffset > 0
+              ? `${keyboardOffset}px`
+              : isOffline
+              ? 'calc(50px + env(safe-area-inset-bottom))'
+              : '0px'
         }}
         className={`fixed left-0 right-0 z-[120] w-full transition-[opacity,bottom] duration-200 border-0 ${
           isHiddenBehindLock ? 'opacity-0 pointer-events-none' : 'opacity-100 pointer-events-auto'
@@ -259,7 +282,7 @@ export const MobileBottomNav: React.FC<MobileBottomNavProps> = ({
             ? ''
             : 'bg-[#0a0a0a] shadow-[0_-2px_12px_rgba(0,0,0,0.85)]'
         } ${
-          keyboardOffset > 0
+          keyboardOffset > 0 || isOffline
             ? 'pb-1 pt-1'
             : showLabels
             ? 'pb-[max(env(safe-area-inset-bottom),8px)] pt-1'
@@ -329,13 +352,26 @@ export const MobileBottomNav: React.FC<MobileBottomNavProps> = ({
             aria-label="Profile and My List"
           >
             <div className={`${iconWrapperClass} flex items-center justify-center relative`}>
-              <img
+              <FallbackAvatarImg
                 data-mobile-nav-avatar="true"
                 src={userAvatar}
+                isLoggedIn={isLoggedIn}
                 alt="Profile"
-                className={`${iconSizeClass} rounded-full object-cover ${
-                  hideProfileAvatar ? 'opacity-0' : 'opacity-100'
-                } ${activeTab === 'profile' ? 'ring-2 ring-white shadow-sm' : 'ring-0'}`}
+                className={`${iconSizeClass} rounded-full object-cover transition-opacity duration-150`}
+                builtInDefaultClassName={
+                  hideProfileAvatar
+                    ? 'opacity-0 ring-0'
+                    : activeTab === 'profile'
+                    ? 'opacity-100 ring-0'
+                    : 'opacity-[0.63] ring-0'
+                }
+                customAvatarClassName={
+                  hideProfileAvatar
+                    ? 'opacity-0 ring-0'
+                    : activeTab === 'profile'
+                    ? 'opacity-100 ring-2 ring-white shadow-sm'
+                    : 'opacity-100 ring-0'
+                }
               />
             </div>
             {showLabels && (
@@ -352,17 +388,23 @@ export const MobileBottomNav: React.FC<MobileBottomNavProps> = ({
       {/* Broad soft edge-to-edge bottom glare behind floating mobile pill navbar */}
       <div
         aria-hidden="true"
-        className={`fixed bottom-0 inset-x-0 h-[116px] pointer-events-none z-[115] transition-opacity duration-200 ${
+        className={`fixed inset-x-0 h-[116px] pointer-events-none z-[115] transition-opacity duration-200 ${
           isHiddenBehindLock || keyboardOffset > 0 ? 'opacity-0' : 'opacity-100'
         }`}
         style={{
+          bottom: isOffline ? 'calc(50px + env(safe-area-inset-bottom))' : '0px',
           background:
             'linear-gradient(to top, rgba(0,0,0,0.50) 0%, rgba(0,0,0,0.28) 38%, rgba(0,0,0,0.10) 70%, transparent 100%)'
         }}
       />
       <div
         style={{
-          bottom: keyboardOffset > 0 ? `${keyboardOffset + 8}px` : 'max(env(safe-area-inset-bottom), 16px)'
+          bottom:
+            keyboardOffset > 0
+              ? `${keyboardOffset + 8}px`
+              : isOffline
+              ? 'calc(64px + env(safe-area-inset-bottom))'
+              : 'max(env(safe-area-inset-bottom), 16px)'
         }}
         className={`fixed left-1/2 -translate-x-1/2 z-[120] transition-[opacity,bottom] duration-200 ${
           isHiddenBehindLock ? 'opacity-0 pointer-events-none' : 'opacity-100 pointer-events-auto'
@@ -440,13 +482,26 @@ export const MobileBottomNav: React.FC<MobileBottomNavProps> = ({
           aria-label="Profile and My List"
         >
           <div className={`${iconWrapperClass} flex items-center justify-center relative`}>
-            <img
+            <FallbackAvatarImg
               data-mobile-nav-avatar="true"
               src={userAvatar}
+              isLoggedIn={isLoggedIn}
               alt="Profile"
-              className={`${iconSizeClass} rounded-full object-cover ${
-                hideProfileAvatar ? 'opacity-0' : 'opacity-100'
-              } ${activeTab === 'profile' ? 'ring-2 ring-white shadow-sm' : 'ring-0'}`}
+              className={`${iconSizeClass} rounded-full object-cover transition-opacity duration-150`}
+              builtInDefaultClassName={
+                hideProfileAvatar
+                  ? 'opacity-0 ring-0'
+                  : activeTab === 'profile'
+                  ? 'opacity-100 ring-0'
+                  : 'opacity-[0.63] ring-0'
+              }
+              customAvatarClassName={
+                hideProfileAvatar
+                  ? 'opacity-0 ring-0'
+                  : activeTab === 'profile'
+                  ? 'opacity-100 ring-2 ring-white shadow-sm'
+                  : 'opacity-100 ring-0'
+              }
             />
           </div>
           {showLabels && (

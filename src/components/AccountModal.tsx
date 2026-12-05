@@ -16,6 +16,7 @@ import {
   Mail,
   Edit2
 } from 'lucide-react';
+import { FallbackAvatarImg } from './FallbackAvatarImg';
 
 export interface ProfileAvatarGroup {
   seriesTitle: string;
@@ -275,11 +276,11 @@ export const AccountModal: React.FC<AccountModalProps> = ({
                       className="relative group cursor-pointer"
                       title="Click to choose a profile icon from series"
                     >
-                      <div className="w-16 h-16 rounded-xl overflow-hidden bg-blue-600 shadow-xl ring-2 ring-white/20 group-hover:ring-red-500 transition-all">
-                        <img
+                      <div className="w-16 h-16 rounded-xl overflow-hidden bg-zinc-900 shadow-xl ring-2 ring-white/20 group-hover:ring-red-500 transition-all">
+                        <FallbackAvatarImg
                           src={currentAvatar}
+                          isLoggedIn={true}
                           alt="Profile Avatar"
-                          referrerPolicy="no-referrer"
                           className="w-full h-full object-cover transition-transform"
                         />
                       </div>
@@ -425,11 +426,11 @@ export const AccountModal: React.FC<AccountModalProps> = ({
               {/* Current Icon Highlight Header */}
               <div className="p-4 rounded-xl bg-[#181920] border border-white/10 flex items-center justify-between">
                 <div className="flex items-center gap-3">
-                  <div className="w-12 h-12 rounded-lg overflow-hidden bg-blue-600 shadow-md ring-2 ring-red-500">
-                    <img
+                  <div className="w-12 h-12 rounded-lg overflow-hidden bg-zinc-900 shadow-md ring-2 ring-red-500">
+                    <FallbackAvatarImg
                       src={currentAvatar}
+                      isLoggedIn={true}
                       alt="Current Avatar"
-                      referrerPolicy="no-referrer"
                       className="w-full h-full object-cover"
                     />
                   </div>

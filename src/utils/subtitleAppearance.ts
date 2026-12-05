@@ -33,7 +33,12 @@ export interface SubtitleAppearanceSettings {
   shadowColor: string;
   background: SubtitleBoxColor;
   window: SubtitleBoxColor;
+  bottomPaddingLines: number;
 }
+
+export const MIN_SUBTITLE_BOTTOM_LINES = 0;
+export const MAX_SUBTITLE_BOTTOM_LINES = 5;
+export const DEFAULT_SUBTITLE_BOTTOM_LINES = 2;
 
 export const SUBTITLE_APPEARANCE_STORAGE_KEY = 'dizi_subtitle_appearance_v1';
 export const SUBTITLE_APPEARANCE_EVENT = 'dizi-subtitle-appearance-change';
@@ -45,7 +50,8 @@ export const DEFAULT_SUBTITLE_APPEARANCE: SubtitleAppearanceSettings = {
   shadow: 'Drop Shadow',
   shadowColor: '#000000',
   background: 'None',
-  window: 'None'
+  window: 'None',
+  bottomPaddingLines: DEFAULT_SUBTITLE_BOTTOM_LINES
 };
 
 export const SUBTITLE_TEXT_SIZES: SubtitleTextSize[] = ['Small', 'Medium', 'Large'];
@@ -121,7 +127,14 @@ export function loadSubtitleAppearance(): SubtitleAppearanceSettings {
         : DEFAULT_SUBTITLE_APPEARANCE.background,
       window: SUBTITLE_BOX_COLORS.some((c) => c.id === parsed?.window)
         ? parsed.window
-        : DEFAULT_SUBTITLE_APPEARANCE.window
+        : DEFAULT_SUBTITLE_APPEARANCE.window,
+      bottomPaddingLines:
+        typeof parsed?.bottomPaddingLines === 'number' && Number.isFinite(parsed.bottomPaddingLines)
+          ? Math.max(
+              MIN_SUBTITLE_BOTTOM_LINES,
+              Math.min(MAX_SUBTITLE_BOTTOM_LINES, Math.round(parsed.bottomPaddingLines * 2) / 2)
+            )
+          : DEFAULT_SUBTITLE_BOTTOM_LINES
     };
   } catch {
     return { ...DEFAULT_SUBTITLE_APPEARANCE };
@@ -251,10 +264,64 @@ export function getSubtitlePreviewStyles(settings: SubtitleAppearanceSettings): 
   };
 }
 
+export function resolvePlayerSubtitleStyles(settings: SubtitleAppearanceSettings): {
+  fontSizeCss: string;
+  windowStyle: React.CSSProperties;
+  textStyle: React.CSSProperties;
+} {
+  const { fontFamily, fontVariant, fontWeight } = resolveFontFamilyCss(settings.font);
+  const fontSizeCss =
+    settings.textSize === 'Small'
+      ? 'clamp(13px, 1.8vw, 18px)'
+      : settings.textSize === 'Large'
+      ? 'clamp(22px, 3.1vw, 34px)'
+      : 'clamp(17px, 2.35vw, 25px)';
+
+  const bgCss = resolveBoxColorCss(settings.background);
+  const winCss = resolveBoxColorCss(settings.window);
+
+  return {
+    fontSizeCss,
+    windowStyle: {
+      backgroundColor: winCss,
+      padding: settings.window !== 'None' ? '6px 14px' : '0px',
+      borderRadius: settings.window !== 'None' ? '8px' : '0px',
+      display: 'inline-block',
+      maxWidth: '100%'
+    },
+    textStyle: {
+      fontFamily,
+      fontVariant,
+      fontWeight,
+      fontSize: fontSizeCss,
+      lineHeight: 1.35,
+      color: settings.fontColor || '#FFFFFF',
+      textShadow: resolveTextShadowCss(settings.shadow, settings.shadowColor),
+      backgroundColor: bgCss,
+      padding: settings.background !== 'None' ? '2px 10px' : '0 3px',
+      borderRadius: settings.background !== 'None' ? '4px' : '0px',
+      boxDecorationBreak: 'clone',
+      WebkitBoxDecorationBreak: 'clone'
+    }
+  };
+}
+
 export function buildVideoCueCss(
   settings: SubtitleAppearanceSettings,
-  videoClassName = 'dizi-custom-player-video'
+  videoClassName = 'dizi-custom-player-video',
+  hideNativeOverlay = false
 ): string {
+  if (hideNativeOverlay) {
+    return `
+      .${videoClassName}::cue {
+        color: transparent !important;
+        background-color: transparent !important;
+        text-shadow: none !important;
+        opacity: 0 !important;
+      }
+    `;
+  }
+
   const { fontFamily, fontVariant, fontWeight } = resolveFontFamilyCss(settings.font);
   const fontSize =
     settings.textSize === 'Small'

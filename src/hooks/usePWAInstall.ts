@@ -10,6 +10,8 @@ interface BeforeInstallPromptEvent extends Event {
 }
 
 const DISMISS_STORAGE_KEY = 'diziurdu_pwa_popout_dismissed_at';
+const TOP_BANNER_DISMISS_STORAGE_KEY = 'diziurdu_pwa_top_banner_dismissed_at';
+const INSTALLED_STORAGE_KEY = 'dizi_pwa_installed';
 const DISMISS_COOLDOWN_MS = 1000 * 60 * 60 * 24 * 5; // 5 days cooldown after dismiss
 
 export function isRunningStandalone(): boolean {
@@ -29,24 +31,74 @@ export function detectIsIOSSafari(): boolean {
   return Boolean(isIOS && isWebKit && isNotCriOS);
 }
 
+function isWithinCooldown(storageKey: string): boolean {
+  try {
+    const raw = localStorage.getItem(storageKey);
+    if (raw) {
+      const ts = Number(raw);
+      if (Number.isFinite(ts) && Date.now() - ts < DISMISS_COOLDOWN_MS) {
+        return true;
+      }
+    }
+  } catch {}
+  return false;
+}
+
 export interface PWAInstallState {
   isInstalled: boolean;
+  isInstalledOnDevice: boolean;
   canPromptInstall: boolean;
   isIOS: boolean;
   isPopoutOpen: boolean;
   isInstalling: boolean;
+  isVerticalBannerDismissed: boolean;
   promptInstall: () => Promise<'accepted' | 'dismissed' | 'ios_guide' | 'unavailable'>;
   openPopout: () => void;
   closePopout: (rememberDismiss?: boolean) => void;
+  dismissVerticalBanner: (rememberDismiss?: boolean) => void;
 }
 
 export function usePWAInstall(options?: { suppressAutoPopout?: boolean }): PWAInstallState {
   const suppressAutoPopout = Boolean(options?.suppressAutoPopout);
   const [deferredPrompt, setDeferredPrompt] = useState<BeforeInstallPromptEvent | null>(null);
   const [isInstalled, setIsInstalled] = useState<boolean>(() => isRunningStandalone());
+  const [isInstalledOnDevice, setIsInstalledOnDevice] = useState<boolean>(() => {
+    if (isRunningStandalone()) return true;
+    try {
+      return localStorage.getItem(INSTALLED_STORAGE_KEY) === 'true';
+    } catch {
+      return false;
+    }
+  });
   const [isIOS] = useState<boolean>(() => detectIsIOSSafari());
   const [isPopoutOpen, setIsPopoutOpen] = useState<boolean>(false);
   const [isInstalling, setIsInstalling] = useState<boolean>(false);
+  const [isVerticalBannerDismissed, setIsVerticalBannerDismissed] = useState<boolean>(() =>
+    isWithinCooldown(TOP_BANNER_DISMISS_STORAGE_KEY)
+  );
+
+  // Detect already-installed related web app on supported browsers (e.g. Chrome Android)
+  useEffect(() => {
+    if (typeof navigator === 'undefined') return;
+    let cancelled = false;
+    const getRelated = (navigator as any).getInstalledRelatedApps;
+    if (typeof getRelated === 'function') {
+      Promise.resolve(getRelated.call(navigator))
+        .then((apps: unknown[]) => {
+          if (cancelled) return;
+          if (Array.isArray(apps) && apps.length > 0) {
+            setIsInstalledOnDevice(true);
+            try {
+              localStorage.setItem(INSTALLED_STORAGE_KEY, 'true');
+            } catch {}
+          }
+        })
+        .catch(() => {});
+    }
+    return () => {
+      cancelled = true;
+    };
+  }, []);
 
   // Listen for beforeinstallprompt, appinstalled, and display-mode changes
   useEffect(() => {
@@ -55,19 +107,32 @@ export function usePWAInstall(options?: { suppressAutoPopout?: boolean }): PWAIn
     const handleBeforeInstallPrompt = (e: Event) => {
       e.preventDefault();
       setDeferredPrompt(e as BeforeInstallPromptEvent);
+      // beforeinstallprompt only fires if the PWA is not currently installed
+      setIsInstalledOnDevice(false);
+      try {
+        localStorage.removeItem(INSTALLED_STORAGE_KEY);
+      } catch {}
     };
 
     const handleAppInstalled = () => {
       setIsInstalled(true);
+      setIsInstalledOnDevice(true);
       setDeferredPrompt(null);
       setIsPopoutOpen(false);
+      try {
+        localStorage.setItem(INSTALLED_STORAGE_KEY, 'true');
+      } catch {}
     };
 
     const mq = window.matchMedia?.('(display-mode: standalone)');
     const handleDisplayModeChange = (e: MediaQueryListEvent) => {
       if (e.matches) {
         setIsInstalled(true);
+        setIsInstalledOnDevice(true);
         setIsPopoutOpen(false);
+        try {
+          localStorage.setItem(INSTALLED_STORAGE_KEY, 'true');
+        } catch {}
       }
     };
 
@@ -82,20 +147,11 @@ export function usePWAInstall(options?: { suppressAutoPopout?: boolean }): PWAIn
     };
   }, []);
 
-  // Non-intrusive dwell timer: show custom popout after brief browsing if installable (or iOS Safari) and not recently dismissed
+  // Non-intrusive dwell timer: disabled when suppressAutoPopout is true
   useEffect(() => {
     if (isInstalled || suppressAutoPopout) return;
     if (!deferredPrompt && !isIOS) return;
-
-    try {
-      const dismissedRaw = localStorage.getItem(DISMISS_STORAGE_KEY);
-      if (dismissedRaw) {
-        const dismissedAt = Number(dismissedRaw);
-        if (Number.isFinite(dismissedAt) && Date.now() - dismissedAt < DISMISS_COOLDOWN_MS) {
-          return;
-        }
-      }
-    } catch {}
+    if (isWithinCooldown(DISMISS_STORAGE_KEY)) return;
 
     const timer = window.setTimeout(() => {
       if (!isRunningStandalone()) {
@@ -115,6 +171,15 @@ export function usePWAInstall(options?: { suppressAutoPopout?: boolean }): PWAIn
     }
   }, []);
 
+  const dismissVerticalBanner = useCallback((rememberDismiss = true) => {
+    setIsVerticalBannerDismissed(true);
+    if (rememberDismiss) {
+      try {
+        localStorage.setItem(TOP_BANNER_DISMISS_STORAGE_KEY, String(Date.now()));
+      } catch {}
+    }
+  }, []);
+
   const openPopout = useCallback(() => {
     if (isInstalled) return;
     setIsPopoutOpen(true);
@@ -130,8 +195,12 @@ export function usePWAInstall(options?: { suppressAutoPopout?: boolean }): PWAIn
         const choice = await deferredPrompt.userChoice;
         if (choice.outcome === 'accepted') {
           setIsInstalled(true);
+          setIsInstalledOnDevice(true);
           setDeferredPrompt(null);
           setIsPopoutOpen(false);
+          try {
+            localStorage.setItem(INSTALLED_STORAGE_KEY, 'true');
+          } catch {}
           return 'accepted';
         }
         closePopout(true);
@@ -155,12 +224,15 @@ export function usePWAInstall(options?: { suppressAutoPopout?: boolean }): PWAIn
 
   return {
     isInstalled,
+    isInstalledOnDevice,
     canPromptInstall: Boolean(deferredPrompt),
     isIOS,
     isPopoutOpen: isPopoutOpen && !isInstalled,
     isInstalling,
+    isVerticalBannerDismissed,
     promptInstall,
     openPopout,
-    closePopout
+    closePopout,
+    dismissVerticalBanner
   };
 }

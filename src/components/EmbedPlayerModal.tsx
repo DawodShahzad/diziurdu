@@ -226,6 +226,8 @@ export const EmbedPlayerModal: React.FC<EmbedPlayerModalProps> = ({
   const hasConfirmedPlaybackRef = useRef<boolean>(false);
   const openedAtMsRef = useRef<number>(Date.now());
   const openedInitialTimeRef = useRef<number>(initialCurrentTime || parseTimeToSeconds(startTime) || 0);
+  const ytAutoplayKickTimerRef = useRef<number | null>(null);
+  const [ytMutedAutoplayNotice, setYtMutedAutoplayNotice] = useState<boolean>(false);
 
   const onProgressUpdateRef = useRef(onProgressUpdate);
   useEffect(() => {
@@ -247,6 +249,11 @@ export const EmbedPlayerModal: React.FC<EmbedPlayerModalProps> = ({
     lastProviderTimeMsgAtRef.current = 0;
     hasConfirmedPlaybackRef.current = false;
     openedAtMsRef.current = Date.now();
+    setYtMutedAutoplayNotice(false);
+    if (ytAutoplayKickTimerRef.current) {
+      window.clearTimeout(ytAutoplayKickTimerRef.current);
+      ytAutoplayKickTimerRef.current = null;
+    }
   }, [isOpen, videoUrl, startTime, initialCurrentTime]);
 
   const sendYouTubeWidgetHandshake = useCallback(() => {
@@ -263,6 +270,10 @@ export const EmbedPlayerModal: React.FC<EmbedPlayerModalProps> = ({
       );
       win.postMessage(
         JSON.stringify({ event: 'command', func: 'addEventListener', args: ['onReady'] }),
+        '*'
+      );
+      win.postMessage(
+        JSON.stringify({ event: 'command', func: 'playVideo', args: [] }),
         '*'
       );
     } catch {}
@@ -496,8 +507,36 @@ export const EmbedPlayerModal: React.FC<EmbedPlayerModalProps> = ({
         try {
           ytPlayerRef.current = new YT.Player(iframeRef.current, {
             events: {
-              onReady: () => {
+              onReady: (ev: any) => {
                 sendYouTubeWidgetHandshake();
+                try {
+                  ev?.target?.playVideo?.();
+                } catch {}
+                if (detectIsMobileDevice() && !ytAutoplayKickTimerRef.current) {
+                  ytAutoplayKickTimerRef.current = window.setTimeout(() => {
+                    ytAutoplayKickTimerRef.current = null;
+                    if (!isMounted || isClosingRef.current) return;
+                    const st =
+                      typeof ev?.target?.getPlayerState === 'function'
+                        ? ev.target.getPlayerState()
+                        : playerStateRef.current;
+                    if (st === -1 || st === 5) {
+                      try {
+                        ev?.target?.mute?.();
+                        ev?.target?.playVideo?.();
+                        iframeRef.current?.contentWindow?.postMessage(
+                          JSON.stringify({ event: 'command', func: 'mute', args: [] }),
+                          '*'
+                        );
+                        iframeRef.current?.contentWindow?.postMessage(
+                          JSON.stringify({ event: 'command', func: 'playVideo', args: [] }),
+                          '*'
+                        );
+                        setYtMutedAutoplayNotice(true);
+                      } catch {}
+                    }
+                  }, 600);
+                }
               },
               onStateChange: (event: any) => {
                 if (!isMounted) return;
@@ -652,6 +691,10 @@ export const EmbedPlayerModal: React.FC<EmbedPlayerModalProps> = ({
       isMounted = false;
       window.clearTimeout(handshakeTimer1);
       window.clearTimeout(handshakeTimer2);
+      if (ytAutoplayKickTimerRef.current) {
+        window.clearTimeout(ytAutoplayKickTimerRef.current);
+        ytAutoplayKickTimerRef.current = null;
+      }
       window.clearInterval(saveEveryFiveSecondsInterval);
       window.clearInterval(playbackTimer);
       window.removeEventListener('message', handleWindowMessage);
@@ -922,9 +965,6 @@ export const EmbedPlayerModal: React.FC<EmbedPlayerModalProps> = ({
     isClosingRef.current = true;
     setIsClosing(true);
 
-    // Exit native immersive fullscreen cleanly (restoring status bar) and release device orientation lock
-    exitMobileImmersiveLandscape();
-
     // Capture final real position from YT.Player if available
     const startSecOnClose = parseTimeToSeconds(startTime) || 0;
     const p = ytPlayerRef.current;
@@ -998,6 +1038,7 @@ export const EmbedPlayerModal: React.FC<EmbedPlayerModalProps> = ({
     }
 
     closeTimerRef.current = window.setTimeout(() => {
+      exitMobileImmersiveLandscape();
       onClose(skipHistoryBack);
     }, 265);
   }, [emitCalculatedProgress, onClose, startTime]);
@@ -1241,6 +1282,26 @@ export const EmbedPlayerModal: React.FC<EmbedPlayerModalProps> = ({
               allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; web-share; fullscreen"
               allowFullScreen
             />
+            {ytMutedAutoplayNotice && provider === 'youtube' && (
+              <button
+                type="button"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  try {
+                    ytPlayerRef.current?.unMute?.();
+                    ytPlayerRef.current?.playVideo?.();
+                    iframeRef.current?.contentWindow?.postMessage(
+                      JSON.stringify({ event: 'command', func: 'unMute', args: [] }),
+                      '*'
+                    );
+                  } catch {}
+                  setYtMutedAutoplayNotice(false);
+                }}
+                className="absolute top-3 right-3 z-50 px-3 py-1.5 rounded-full bg-black/65 hover:bg-black/80 text-white text-xs font-semibold border border-white/25 cursor-pointer"
+              >
+                Tap to Unmute
+              </button>
+            )}
           </div>
         </div>
       </div>

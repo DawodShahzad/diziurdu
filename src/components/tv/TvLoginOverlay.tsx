@@ -150,12 +150,25 @@ export const TvLoginOverlay: React.FC<TvLoginOverlayProps> = ({
     void startFreshPairSession();
   }, [startFreshPairSession]);
 
-  // Poll backend every 2s while on Use Phone tab
+  // Poll backend every 2s while on Use Phone tab and auto-refresh cleanly at 10-minute expiration
   useEffect(() => {
     if (!pairSession || pairSuccess) return;
     let cancelled = false;
+    const expiresAtMs = pairSession.expiresAt || Date.now() + 10 * 60 * 1000;
+    const msUntilExpiry = Math.max(1000, expiresAtMs - Date.now());
+
+    const expiryTimer = window.setTimeout(() => {
+      if (!cancelled) {
+        void startFreshPairSession();
+      }
+    }, msUntilExpiry);
+
     const timer = window.setInterval(async () => {
       if (cancelled) return;
+      if (Date.now() >= expiresAtMs) {
+        void startFreshPairSession();
+        return;
+      }
       const status = await pollTvPairStatus(pairSession.code, pairSession.secret);
       if (cancelled || !status) return;
       if (status.status === 'expired') {
@@ -174,6 +187,7 @@ export const TvLoginOverlay: React.FC<TvLoginOverlayProps> = ({
 
     return () => {
       cancelled = true;
+      window.clearTimeout(expiryTimer);
       window.clearInterval(timer);
     };
   }, [pairSession, pairSuccess, onTvSessionPaired, startFreshPairSession]);

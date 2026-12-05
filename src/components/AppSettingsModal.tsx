@@ -18,12 +18,17 @@ import {
   MessageCircle,
   Globe,
   ExternalLink,
-  ChevronDown
+  ChevronDown,
+  Minus,
+  Plus
 } from 'lucide-react';
 import { AdminSettings, SettingsSheetLinkItem } from '../types';
 import {
   SubtitleAppearanceSettings,
   DEFAULT_SUBTITLE_APPEARANCE,
+  MIN_SUBTITLE_BOTTOM_LINES,
+  MAX_SUBTITLE_BOTTOM_LINES,
+  DEFAULT_SUBTITLE_BOTTOM_LINES,
   SUBTITLE_TEXT_SIZES,
   SUBTITLE_FONTS,
   SUBTITLE_SHADOWS,
@@ -200,8 +205,9 @@ const SubtitleAppearanceEditor: React.FC<{ compact?: boolean }> = ({ compact = f
       <div className="space-y-1.5">
         <span className="text-xs font-semibold text-zinc-300 block">Preview</span>
         <div
-          className="relative w-full aspect-[16/9] sm:aspect-[21/10] rounded-lg overflow-hidden border border-white/15 flex items-end justify-center px-3 pb-3 text-center select-none"
+          className="relative w-full aspect-[16/9] sm:aspect-[21/10] rounded-lg overflow-hidden border border-white/15 flex items-end justify-center px-3 text-center select-none transition-[padding] duration-150"
           style={{
+            paddingBottom: `${Math.max(4, Math.round(draft.bottomPaddingLines * 14))}px`,
             background:
               'linear-gradient(90deg, #a832ff 0%, #c026d3 8%, #581c87 16%, #e11d98 25%, #6b114d 34%, #881337 42%, #09090b 48%, #020203 55%, #1d28c2 61%, #091345 68%, #6d187e 77%, #c03399 84%, #5c3a85 91%, #b82994 100%)'
           }}
@@ -302,6 +308,65 @@ const SubtitleAppearanceEditor: React.FC<{ compact?: boolean }> = ({ compact = f
             onChange={(val) => setDraft({ ...draft, window: val })}
             ariaLabel="Subtitle Window Color"
           />
+        </div>
+      </div>
+
+      {/* Bottom Spacing (default 2 lines beneath subtitles, increase/decrease in 0.5-line steps) */}
+      <div className="space-y-1.5">
+        <div className="flex items-center justify-between">
+          <label className="text-xs font-semibold text-zinc-300 block">Bottom Spacing</label>
+          <span className="text-[11px] text-zinc-400">
+            {draft.bottomPaddingLines === DEFAULT_SUBTITLE_BOTTOM_LINES
+              ? '2 Lines (Default)'
+              : `${draft.bottomPaddingLines} ${draft.bottomPaddingLines === 1 ? 'Line' : 'Lines'}`}
+          </span>
+        </div>
+        <div className="flex items-center gap-2">
+          <button
+            type="button"
+            disabled={draft.bottomPaddingLines <= MIN_SUBTITLE_BOTTOM_LINES}
+            onClick={() =>
+              setDraft({
+                ...draft,
+                bottomPaddingLines: Math.max(
+                  MIN_SUBTITLE_BOTTOM_LINES,
+                  Math.round((draft.bottomPaddingLines - 0.5) * 2) / 2
+                )
+              })
+            }
+            aria-label="Decrease subtitle bottom spacing"
+            className={`h-10 w-11 rounded-lg border border-white/15 bg-[#121318] flex items-center justify-center transition-colors ${
+              draft.bottomPaddingLines <= MIN_SUBTITLE_BOTTOM_LINES
+                ? 'text-zinc-600 cursor-not-allowed opacity-50'
+                : 'text-white hover:border-white/30 hover:bg-white/5 cursor-pointer'
+            }`}
+          >
+            <Minus className="w-4 h-4" />
+          </button>
+          <div className="flex-1 h-10 rounded-lg bg-[#121318] border border-white/15 px-3 flex items-center justify-center text-xs font-medium text-white tabular-nums select-none">
+            {draft.bottomPaddingLines} {draft.bottomPaddingLines === 1 ? 'Line' : 'Lines'} below subtitles
+          </div>
+          <button
+            type="button"
+            disabled={draft.bottomPaddingLines >= MAX_SUBTITLE_BOTTOM_LINES}
+            onClick={() =>
+              setDraft({
+                ...draft,
+                bottomPaddingLines: Math.min(
+                  MAX_SUBTITLE_BOTTOM_LINES,
+                  Math.round((draft.bottomPaddingLines + 0.5) * 2) / 2
+                )
+              })
+            }
+            aria-label="Increase subtitle bottom spacing"
+            className={`h-10 w-11 rounded-lg border border-white/15 bg-[#121318] flex items-center justify-center transition-colors ${
+              draft.bottomPaddingLines >= MAX_SUBTITLE_BOTTOM_LINES
+                ? 'text-zinc-600 cursor-not-allowed opacity-50'
+                : 'text-white hover:border-white/30 hover:bg-white/5 cursor-pointer'
+            }`}
+          >
+            <Plus className="w-4 h-4" />
+          </button>
         </div>
       </div>
 

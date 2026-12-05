@@ -9,6 +9,7 @@ import { MediaImage } from './MediaImage';
 import { ModernRankNumber } from './ModernRankNumber';
 import { useDeviceLayout } from '../utils/deviceLayout';
 import { useTopmostAutoPreview } from '../utils/autoPreviewCoordinator';
+import { notifyPreviewStarted } from '../utils/previewResumeTracker';
 
 interface FeedStripProps {
   feed: FeedConfig;
@@ -284,10 +285,12 @@ export const FeedStrip: React.FC<FeedStripProps> = ({
   }, [feed.id, isRowInViewport, isMobile, isTablet]);
 
   const [isAnyCardExpanded, setIsAnyCardExpanded] = useState<boolean>(false);
+  const isAnyCardExpandedRef = useRef<boolean>(false);
   const [isPopoutHideNav, setIsPopoutHideNav] = useState<boolean>(false);
   const popoutNavHideTimerRef = useRef<number | null>(null);
 
   const handlePopoutOpen = useCallback(() => {
+    isAnyCardExpandedRef.current = true;
     setIsAnyCardExpanded(true);
     if (popoutNavHideTimerRef.current) {
       window.clearTimeout(popoutNavHideTimerRef.current);
@@ -299,6 +302,7 @@ export const FeedStrip: React.FC<FeedStripProps> = ({
   }, []);
 
   const handlePopoutClose = useCallback(() => {
+    isAnyCardExpandedRef.current = false;
     setIsAnyCardExpanded(false);
     if (popoutNavHideTimerRef.current) {
       window.clearTimeout(popoutNavHideTimerRef.current);
@@ -318,10 +322,9 @@ export const FeedStrip: React.FC<FeedStripProps> = ({
 
   const handleCardHoverStart = () => {
     setIsAnyCardHovered(true);
-    if (scrollContainerRef.current) {
-      // Freeze active scroll immediately on exact place when a card is hovered
-      const curLeft = scrollContainerRef.current.scrollLeft;
-      scrollContainerRef.current.scrollTo({ left: curLeft, behavior: 'instant' as ScrollBehavior });
+    if (freeNavAnimRef.current) {
+      cancelAnimationFrame(freeNavAnimRef.current);
+      freeNavAnimRef.current = null;
     }
     onHoverCardStart?.();
   };
@@ -881,7 +884,9 @@ export const FeedStrip: React.FC<FeedStripProps> = ({
       const y = e.clientY;
 
       // The feed row does NOT scroll horizontally when the cursor pointer is outside the vertical bounds of the cards
-      if (y < cardRect.top || y > cardRect.bottom) {
+      // (allow vertical overhang when a popout view is open or closing so trackpad swipes remain uninterrupted)
+      const popoutOverhang = isAnyCardExpandedRef.current ? 160 : 0;
+      if (y < cardRect.top - popoutOverhang || y > cardRect.bottom + popoutOverhang) {
         e.preventDefault();
         return;
       }
@@ -981,6 +986,7 @@ export const FeedStrip: React.FC<FeedStripProps> = ({
     let settlingDir = 0;
     let settlingMinWheelAbs = Infinity;
     let lastWheelTs = 0;
+    let lastPopoutWheelTs = 0;
 
     const resetKinematics = () => {
       emaVel = 0;
@@ -1190,14 +1196,22 @@ export const FeedStrip: React.FC<FeedStripProps> = ({
       lastScrollLeft = pos;
       lastScrollTs = now;
 
-      // Short confirmation fallback (75ms) when input ceases abruptly without trailing inertia frames
+      // Short confirmation fallback (75ms, or 180ms right after popout wheel) when input ceases abruptly
       if (settleTimeoutRef.current) {
         window.clearTimeout(settleTimeoutRef.current);
       }
+      const isPopoutScrollRecent = performance.now() - lastPopoutWheelTs < 240;
       settleTimeoutRef.current = window.setTimeout(() => {
         settleTimeoutRef.current = null;
+        if (performance.now() - lastPopoutWheelTs < 170) {
+          settleTimeoutRef.current = window.setTimeout(() => {
+            settleTimeoutRef.current = null;
+            computeTargetAndDock(false);
+          }, 160);
+          return;
+        }
         computeTargetAndDock(false);
-      }, 75);
+      }, isPopoutScrollRecent ? 180 : 75);
     };
 
     const handleScrollEnd = () => {
@@ -1263,15 +1277,40 @@ export const FeedStrip: React.FC<FeedStripProps> = ({
       }
     };
 
+    const handlePopoutWheelCoop = (e: Event) => {
+      const detail = (e as CustomEvent<{ delta?: number }>).detail;
+      const horizDelta = detail?.delta || 0;
+      if (horizDelta === 0) return;
+
+      const now = performance.now();
+      lastWheelTs = now;
+      lastPopoutWheelTs = now;
+
+      if (isSettlingRef.current) {
+        cancelGlide();
+        resetKinematics();
+      }
+      if (freeNavAnimRef.current) {
+        cancelAnimationFrame(freeNavAnimRef.current);
+        freeNavAnimRef.current = null;
+      }
+      if (settleTimeoutRef.current) {
+        window.clearTimeout(settleTimeoutRef.current);
+        settleTimeoutRef.current = null;
+      }
+    };
+
     container.addEventListener('scroll', handleContainerScroll, { passive: true });
     container.addEventListener('scrollend', handleScrollEnd, { passive: true });
     container.addEventListener('wheel', handleWheelCoop, { passive: false });
+    container.addEventListener('dizi-popout-wheel-scroll', handlePopoutWheelCoop);
     container.addEventListener('touchstart', cancelGlide, { passive: true });
 
     return () => {
       container.removeEventListener('scroll', handleContainerScroll);
       container.removeEventListener('scrollend', handleScrollEnd);
       container.removeEventListener('wheel', handleWheelCoop);
+      container.removeEventListener('dizi-popout-wheel-scroll', handlePopoutWheelCoop);
       container.removeEventListener('touchstart', cancelGlide);
       if (settleTimeoutRef.current) {
         window.clearTimeout(settleTimeoutRef.current);
@@ -1283,7 +1322,7 @@ export const FeedStrip: React.FC<FeedStripProps> = ({
   }, [filteredShows.length, updateScrollButtons, isRowInViewport, isMobile, isTablet, feed.isStretchableFeed, isFixedInfiniteActive]);
 
   const handleScroll = (direction: 'left' | 'right') => {
-    if (!scrollContainerRef.current) return;
+    if (!scrollContainerRef.current || isAnyCardExpandedRef.current) return;
     if (isFixedInfiniteActiveRef.current) {
       handleFixedStep(direction);
       return;
@@ -2256,6 +2295,7 @@ export const FeedStrip: React.FC<FeedStripProps> = ({
                             playsInline
                             onWaiting={() => setIsMobileVideoLoading(true)}
                             onPlaying={() => {
+                              notifyPreviewStarted(`feed-strip-special::${show.id}`);
                               setIsMobileVideoLoading(false);
                               setIsMobileVideoPlaying(true);
                             }}

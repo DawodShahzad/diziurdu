@@ -236,7 +236,8 @@ export const StartFromFirstEpisodeRow: React.FC<StartFromFirstEpisodeRowProps> =
       if (!firstCard) return;
       const cardRect = firstCard.getBoundingClientRect();
       const y = e.clientY;
-      if (y < cardRect.top || y > cardRect.bottom) {
+      const overhang = document.querySelector('.preview-popup') ? 160 : 0;
+      if (y < cardRect.top - overhang || y > cardRect.bottom + overhang) {
         e.preventDefault();
       }
     };

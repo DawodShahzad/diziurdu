@@ -243,11 +243,14 @@ export const ShareTitleDesktopPage: React.FC<ShareTitleDesktopPageProps> = ({
   const [isShareModalOpen, setIsShareModalOpen] = useState<boolean>(false);
   const [isSeasonDropdownOpen, setIsSeasonDropdownOpen] = useState<boolean>(false);
   const [isAboutModalOpen, setIsAboutModalOpen] = useState<boolean>(false);
+  const heroContentColRef = useRef<HTMLDivElement>(null);
   const heroLogoSlotRef = useRef<HTMLDivElement>(null);
+  const actionStripRef = useRef<HTMLDivElement>(null);
   const heroLowerSectionRef = useRef<HTMLDivElement>(null);
   const seasonSelectorAnchorRef = useRef<HTMLDivElement>(null);
   const episodesRowAnchorRef = useRef<HTMLDivElement>(null);
   const [logoScrollSettlePx, setLogoScrollSettlePx] = useState<number>(148);
+  const [inactivitySettlePx, setInactivitySettlePx] = useState<number>(0);
 
   const getOverlayScroller = (): HTMLElement | null => {
     try {
@@ -365,7 +368,7 @@ export const ShareTitleDesktopPage: React.FC<ShareTitleDesktopPageProps> = ({
   const episodes = currentSeason?.episodes || [];
 
   // Measure exact available vertical space below the untransformed hero logo slot
-  // so when scrolled down the logo settles all the way down above the Season selector (or further down if no Season selector)
+  // so scroll-settle AND inactivity-settle land consistently whether a Season selector exists or not
   useLayoutEffect(() => {
     const measureSettleDistance = () => {
       const slotEl = heroLogoSlotRef.current;
@@ -388,6 +391,24 @@ export const ShareTitleDesktopPage: React.FC<ShareTitleDesktopPageProps> = ({
       if (available > 0) {
         setLogoScrollSettlePx(available);
       }
+
+      // Compute unified settle offset for Logo + Action Strip during preview inactivity (shouldHideInfo):
+      // Match the exact bottom padding from the Episode card edge that the Announcement line has when there is NO Season selector.
+      const colEl = heroContentColRef.current;
+      const epAnchorEl = heroAdEl || episodesRowAnchorRef.current || lowerEl;
+      if (colEl && epAnchorEl) {
+        const colRect = colEl.getBoundingClientRect();
+        const colPb = parseFloat(window.getComputedStyle(colEl).paddingBottom) || 58;
+        const colInnerBottom = colRect.bottom - colPb;
+        const epTop = epAnchorEl.getBoundingClientRect().top;
+        const refAnnouncementGap = window.innerWidth < 640 ? 28 : 32;
+        if (isSeries && episodes.length > 0) {
+          const nextInactivitySettle = Math.max(0, Math.round(epTop - refAnnouncementGap - colInnerBottom));
+          setInactivitySettlePx(nextInactivitySettle);
+        } else {
+          setInactivitySettlePx(28);
+        }
+      }
     };
 
     measureSettleDistance();
@@ -397,7 +418,7 @@ export const ShareTitleDesktopPage: React.FC<ShareTitleDesktopPageProps> = ({
       window.cancelAnimationFrame(rafId);
       window.removeEventListener('resize', measureSettleDistance);
     };
-  }, [show.id, isScrolledDown, seasons.length, episodes.length, adminSettings]);
+  }, [show.id, isScrolledDown, isSeries, seasons.length, episodes.length, adminSettings]);
 
   // Backdrop source: prioritize desktop more info backdrop
   const backdropSrc =
@@ -641,15 +662,15 @@ export const ShareTitleDesktopPage: React.FC<ShareTitleDesktopPageProps> = ({
         shouldPausePreviewNow = currentTop >= fallbackDistance;
       }
 
-      if (scrolledDownNow) {
+      if (shouldPausePreviewNow) {
         setIsInactive(false);
         if (inactivityTimerRef.current) {
           window.clearTimeout(inactivityTimerRef.current);
         }
       }
 
-      setLogoScrollProgress(scrolledDownNow ? 1 : 0);
-      setIsScrolledDown(scrolledDownNow);
+      setLogoScrollProgress(shouldPausePreviewNow ? 1 : 0);
+      setIsScrolledDown(shouldPausePreviewNow);
 
       if (shouldPausePreviewNow) {
         setIsInactive(false);
@@ -1276,7 +1297,7 @@ export const ShareTitleDesktopPage: React.FC<ShareTitleDesktopPageProps> = ({
                 }}
                 onPointerDown={(e) => e.stopPropagation()}
                 onTouchStart={(e) => e.stopPropagation()}
-                className="absolute bottom-[82px] right-8 md:right-12 z-30 before:content-[''] before:absolute before:-inset-3 w-8 h-8 rounded-full border border-white/45 hover:border-white bg-black/45 hover:bg-black/65 text-white flex items-center justify-center transition-all cursor-pointer shadow-lg backdrop-blur-xs active:scale-95 animate-in fade-in duration-300"
+                className="absolute bottom-[82px] right-8 md:right-12 z-30 before:content-[''] before:absolute before:-inset-3 w-8 h-8 rounded-full border-0 bg-black/25 hover:bg-black/40 text-white flex items-center justify-center transition-colors cursor-pointer shadow-md active:scale-95 animate-in fade-in duration-300"
                 aria-label={isMuted ? 'Unmute video' : 'Mute video'}
                 title={isMuted ? 'Unmute' : 'Mute'}
               >
@@ -1290,6 +1311,7 @@ export const ShareTitleDesktopPage: React.FC<ShareTitleDesktopPageProps> = ({
 
         {/* Hero Left Content Column: moves upper elements slightly lower when only 1 season (no season pill) while preserving exact hero height & episode row placement */}
         <div
+          ref={heroContentColRef}
           className={`relative z-20 w-full h-full max-w-[1780px] mx-auto px-6 sm:px-8 lg:px-12 flex flex-col justify-end pointer-events-none ${
             isSeries && episodes.length > 0 && !hasMultipleSeasons
               ? 'pb-[54px] sm:pb-[58px]'
@@ -1309,10 +1331,10 @@ export const ShareTitleDesktopPage: React.FC<ShareTitleDesktopPageProps> = ({
                       isScrolledDown || logoScrollProgress >= 1
                         ? `translate3d(0, ${logoScrollSettlePx}px, 0)`
                         : shouldHideInfo
-                        ? 'translate3d(0, 28px, 0)'
+                        ? `translate3d(0, ${inactivitySettlePx}px, 0)`
                         : 'translate3d(0, 0, 0)'
                   }}
-                  className="relative w-full h-full overflow-hidden flex items-end bg-transparent transition-transform duration-300 ease-out"
+                  className="relative w-full h-full overflow-hidden flex items-end bg-transparent transition-transform duration-400 ease-out"
                 >
                   <ShowTitleLogo
                     show={show}
@@ -1326,12 +1348,16 @@ export const ShareTitleDesktopPage: React.FC<ShareTitleDesktopPageProps> = ({
 
               {/* 2. Action Buttons Line: Dissolves cleanly when scrolling down from top; visible when at top */}
               <div
+                ref={actionStripRef}
+                style={
+                  !shouldDissolveForScroll && shouldHideInfo
+                    ? { transform: `translate3d(0, ${inactivitySettlePx}px, 0)` }
+                    : undefined
+                }
                 className={`flex items-center gap-3 pt-0.5 flex-wrap transition-all duration-400 ease-out ${
                   shouldDissolveForScroll
                     ? 'opacity-0 pointer-events-none translate-y-2'
-                    : shouldHideInfo
-                    ? 'translate-y-6 sm:translate-y-7 opacity-100 pointer-events-auto'
-                    : 'opacity-100 pointer-events-auto translate-y-0'
+                    : 'opacity-100 pointer-events-auto'
                 }`}
               >
                 {/* Main Play / Resume / Next Episode Button */}
@@ -1389,10 +1415,14 @@ export const ShareTitleDesktopPage: React.FC<ShareTitleDesktopPageProps> = ({
                   <ThumbsUp className={`w-4 h-4 text-white ${isLiked ? 'fill-white' : ''}`} />
                 </button>
 
-                {/* Circular Share Button (pauses preview video immediately) */}
+                {/* Circular Share Button (pauses preview video only in classic style; keeps playing in minimal 2nd style) */}
                 <button
                   onClick={() => {
-                    if (videoRef.current && !videoRef.current.paused) {
+                    if (
+                      (adminSettings?.shareStyle || 'classic') !== 'minimal' &&
+                      videoRef.current &&
+                      !videoRef.current.paused
+                    ) {
                       videoRef.current.pause();
                       setIsVideoPlaying(false);
                       setIsUserPausedPreview(true);
@@ -1414,7 +1444,7 @@ export const ShareTitleDesktopPage: React.FC<ShareTitleDesktopPageProps> = ({
                 shouldDissolveForScroll
                   ? 'opacity-0 pointer-events-none translate-y-2'
                   : shouldHideInfo
-                  ? 'opacity-0 pointer-events-none max-h-0 overflow-hidden m-0 p-0'
+                  ? 'opacity-0 pointer-events-none max-h-0 overflow-hidden !m-0 !p-0'
                   : 'opacity-100 pointer-events-auto max-h-40 translate-y-0'
               }`}
             >
@@ -1733,7 +1763,7 @@ export const ShareTitleDesktopPage: React.FC<ShareTitleDesktopPageProps> = ({
                     onClick={() =>
                       onPlayTrailer ? onPlayTrailer(show, trailer) : onPlayShow(show)
                     }
-                    className="w-[calc((100%-42px)/4.32)] shrink-0 min-w-[240px] max-w-[360px] cursor-pointer flex flex-col gap-2 rounded-[6px]"
+                    className="group/trailer w-[calc((100%-42px)/4.32)] shrink-0 min-w-[240px] max-w-[360px] cursor-pointer flex flex-col gap-2 rounded-[6px]"
                   >
                     <div
                       data-trailer-thumb="true"
@@ -1745,7 +1775,7 @@ export const ShareTitleDesktopPage: React.FC<ShareTitleDesktopPageProps> = ({
                         fallbackClassName="w-full h-full bg-[#181818] flex items-center justify-center p-3 text-center select-none"
                         className="w-full h-full object-cover"
                       />
-                      <div className="absolute inset-0 bg-black/20 flex items-center justify-center">
+                      <div className="absolute inset-0 bg-black/20 flex items-center justify-center opacity-0 group-hover/trailer:opacity-100 transition-opacity duration-200 pointer-events-none">
                         <div className="w-11 h-11 rounded-full border-2 border-white bg-black/55 flex items-center justify-center shadow-lg">
                           <svg className="w-4.5 h-4.5 fill-white text-white ml-0.5" viewBox="0 0 24 24">
                             <polygon points="6,4 20,12 6,20" />
@@ -2157,7 +2187,7 @@ export const ShareTitleDesktopPage: React.FC<ShareTitleDesktopPageProps> = ({
       </div>
 
       {/* Minimal Desktop Footer matching #181818 page background */}
-      <Footer shows={allShows} platformName={platformName} />
+      <Footer shows={allShows} platformName={platformName} onNavigateInternal={onNavigateInternal} />
 
       {/* Expanded About Synopsis Modal: Portaled to document.body so it stays centered in the current viewport window */}
       {isAboutModalOpen &&
@@ -2200,6 +2230,7 @@ export const ShareTitleDesktopPage: React.FC<ShareTitleDesktopPageProps> = ({
         isOpen={isShareModalOpen}
         onClose={() => setIsShareModalOpen(false)}
         platformName={platformName}
+        shareStyle={adminSettings?.shareStyle || 'classic'}
       />
     </div>
   );
