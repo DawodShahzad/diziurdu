@@ -1,13 +1,17 @@
-name = "diziurdu-api-worker"
-main = "worker.ts"
+name = "diziurdu"
+main = "cloudflare-worker/worker.ts"
 compatibility_date = "2025-01-01"
 
 [vars]
 FIREBASE_PROJECT_ID = "connect-now-vw7h1"
 ADMIN_EMAILS = "dawoodshahzad75@gmail.com"
 
-# After running `wrangler d1 create diziurdu-db`, paste your database_id below:
 [[d1_databases]]
 binding = "DB"
 database_name = "diziurdu"
 database_id = "ebe77dec-a45f-4595-be4a-fefa38c71dfa"
+
+[assets]
+directory = "./dist"
+not_found_handling = "single-page-application"
+run_worker_first = ["/api/*"]
