@@ -83,6 +83,7 @@ export const MobileSearchModal: React.FC<MobileSearchModalProps> = ({
   });
   const [keyboardOffset, setKeyboardOffset] = useState<number>(0);
   const [randomSearchAdIdx, setRandomSearchAdIdx] = useState<number>(() => Math.floor(Math.random() * 6));
+  const [recSeed, setRecSeed] = useState<number>(() => Math.floor(Math.random() * 1000000));
 
   const inputRef = useRef<HTMLInputElement>(null);
   const scrollYRef = useRef<number>(0);
@@ -124,6 +125,7 @@ export const MobileSearchModal: React.FC<MobileSearchModalProps> = ({
   useEffect(() => {
     if (isOpen) {
       setRandomSearchAdIdx(Math.floor(Math.random() * 6));
+      setRecSeed(Math.floor(Math.random() * 1000000));
       setSearchHistory(loadSearchHistory());
       setIsFilterSheetOpen(false);
       setTypeFilter('all');
@@ -167,6 +169,31 @@ export const MobileSearchModal: React.FC<MobileSearchModalProps> = ({
       setIsFilterSheetOpen(false);
     }
   }, [isOpen]);
+
+  // Periodically rotate mobile search recommendations while browsing idle state so they evolve over time
+  useEffect(() => {
+    if (!isOpen || query.trim() || isSubmitted || activeGenreKeywords) return;
+    const timer = window.setInterval(() => {
+      setRecSeed(Math.floor(Math.random() * 1000000));
+    }, 30000);
+    return () => window.clearInterval(timer);
+  }, [isOpen, query, isSubmitted, activeGenreKeywords]);
+
+  const randomRecommendedShows = useMemo(() => {
+    const pool = [...shows];
+    let state = (recSeed ^ 0x9e3779b9) >>> 0;
+    const nextRand = () => {
+      state = (state * 1664525 + 1013904223) >>> 0;
+      return state / 4294967296;
+    };
+    for (let i = pool.length - 1; i > 0; i--) {
+      const j = Math.floor(nextRand() * (i + 1));
+      const tmp = pool[i];
+      pool[i] = pool[j];
+      pool[j] = tmp;
+    }
+    return pool.slice(0, 8);
+  }, [shows, recSeed]);
 
   const addHistoryTerm = (rawTerm: string) => {
     const clean = rawTerm.trim();
@@ -577,34 +604,41 @@ export const MobileSearchModal: React.FC<MobileSearchModalProps> = ({
                 <h2 className="text-[18px] font-bold text-white tracking-tight">Genres</h2>
               </div>
               <div className="flex items-center gap-2.5 overflow-x-auto no-scrollbar px-4 py-0.5 scroll-smooth">
-                {displayGenres.map((genre) => (
-                  <button
-                    key={genre.id}
-                    type="button"
-                    onClick={() => {
-                      if (onSelectGenre) {
-                        onSelectGenre(genre);
-                      } else {
-                        commitSearch(genre.name, genre.keywords);
-                      }
-                    }}
-                    className="relative aspect-square w-[calc((100vw-2rem)/3.22)] sm:w-[138px] max-w-[160px] shrink-0 rounded-lg overflow-hidden bg-[#181818] cursor-pointer shadow-lg active:scale-95 transition-transform"
-                  >
-                    <MediaImage
-                      src={genre.imageUrl}
-                      fallbackTitle={genre.displayName}
-                      hideFallback={true}
-                      className="w-full h-full object-cover"
-                    />
-                    <div className="absolute inset-0 bg-black/50" />
-                    <div className="absolute inset-0 bg-gradient-to-t from-black/85 via-black/30 to-black/40" />
-                    <div className="absolute inset-0 flex items-center justify-center p-2.5 text-center">
-                      <span className="text-white font-bold text-xs xs:text-sm tracking-wider uppercase drop-shadow-[0_2px_8px_rgba(0,0,0,0.95)] line-clamp-2 leading-tight">
-                        {genre.displayName}
-                      </span>
-                    </div>
-                  </button>
-                ))}
+                {displayGenres.map((genre) => {
+                  const showLabelAndGlare = adminSettings?.genreCardsShowLabelAndGlareMobile !== false;
+                  return (
+                    <button
+                      key={genre.id}
+                      type="button"
+                      onClick={() => {
+                        if (onSelectGenre) {
+                          onSelectGenre(genre);
+                        } else {
+                          commitSearch(genre.name, genre.keywords);
+                        }
+                      }}
+                      className="relative aspect-square w-[calc((100vw-2rem)/3.22)] sm:w-[138px] max-w-[160px] shrink-0 rounded-lg overflow-hidden bg-[#181818] border-0 cursor-pointer shadow-lg active:scale-95 transition-transform"
+                    >
+                      <MediaImage
+                        src={genre.imageUrl}
+                        fallbackTitle={genre.displayName}
+                        hideFallback={true}
+                        className="w-full h-full object-cover"
+                      />
+                      {showLabelAndGlare && (
+                        <>
+                          <div className="absolute inset-0 bg-black/50" />
+                          <div className="absolute inset-0 bg-gradient-to-t from-black/85 via-black/30 to-black/40" />
+                          <div className="absolute inset-0 flex items-center justify-center p-2.5 text-center">
+                            <span className="text-white font-bold text-xs xs:text-sm tracking-wider uppercase drop-shadow-[0_2px_8px_rgba(0,0,0,0.95)] line-clamp-2 leading-tight">
+                              {genre.displayName}
+                            </span>
+                          </div>
+                        </>
+                      )}
+                    </button>
+                  );
+                })}
               </div>
             </section>
 
@@ -615,9 +649,7 @@ export const MobileSearchModal: React.FC<MobileSearchModalProps> = ({
               </h2>
               <div className="space-y-2.5">
                 {(() => {
-                  const recShows = [...shows]
-                    .sort((a, b) => (b.points || 0) - (a.points || 0))
-                    .slice(0, 8);
+                  const recShows = randomRecommendedShows;
                   const canShowSearchAd = Boolean(
                     adminSettings?.searchAdEnabled &&
                       (adminSettings.searchAdLayouts || ['desktop', 'laptop', 'tablet', 'mobile']).includes('mobile') &&

@@ -26,6 +26,24 @@ export interface FeedRow {
 }
 
 /**
+ * Reload-only session seed generated once per page load / refresh.
+ * Never changes automatically on timers or screen/tab/modal navigation.
+ */
+export const PAGE_LOAD_SEED: number =
+  typeof window !== 'undefined'
+    ? (((Date.now() ^ Math.floor(Math.random() * 0x7fffffff)) >>> 0) % 2147483640) + 1
+    : 1337;
+
+function hashString(str: string): number {
+  let hash = 0;
+  for (let i = 0; i < str.length; i++) {
+    hash = ((hash << 5) - hash) + str.charCodeAt(i);
+    hash |= 0;
+  }
+  return Math.abs(hash);
+}
+
+/**
  * Deterministic PRNG seeded by integer
  */
 function createSeededRandom(seed: number) {
@@ -38,23 +56,17 @@ function createSeededRandom(seed: number) {
 }
 
 /**
- * Computes a 30-minute seed integer from current date, hour, and 30-min block (0 or 1)
- * Enables 30-minute rotation across the entire feed row ordering and item content shuffling
+ * Computes a deterministic integer from current date/slot (maintained for backwards compatibility)
  */
 export function getThirtyMinuteSeed(date?: Date): number {
   const d = date || new Date();
   const halfHour = Math.floor(d.getMinutes() / 30);
   const slotStr = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}-${String(d.getHours()).padStart(2, '0')}-${halfHour}`;
-  let hash = 0;
-  for (let i = 0; i < slotStr.length; i++) {
-    hash = ((hash << 5) - hash) + slotStr.charCodeAt(i);
-    hash |= 0;
-  }
-  return Math.abs(hash);
+  return hashString(slotStr);
 }
 
 /**
- * Hourly seed maintained for backwards compatibility, redirects to 30-minute seed
+ * Hourly seed maintained for backwards compatibility
  */
 export function getHourlySeed(date?: Date): number {
   return getThirtyMinuteSeed(date);
@@ -126,10 +138,11 @@ function matchesKeywords(show: Show, keywords: string[]): boolean {
  */
 function resolveAdminFeedShows(feed: FeedConfig, catalog: Show[]): Show[] {
   const getPoolShows = (
-    sourceType?: 'genre' | 'categories' | 'custom',
+    sourceType?: 'genre' | 'categories' | 'custom' | 'this_series_is',
     genres?: string[],
     categories?: string[],
-    showIds?: string[]
+    showIds?: string[],
+    thisSeriesIs?: string[]
   ): Show[] => {
     if (!sourceType) return [];
     if (sourceType === 'genre' && genres && genres.length > 0) {
@@ -139,6 +152,10 @@ function resolveAdminFeedShows(feed: FeedConfig, catalog: Show[]): Show[] {
     if (sourceType === 'categories' && categories && categories.length > 0) {
       const cLower = categories.map((c) => c.toLowerCase());
       return catalog.filter((s) => (s.categories || []).some((c) => cLower.includes(c.toLowerCase())));
+    }
+    if (sourceType === 'this_series_is' && thisSeriesIs && thisSeriesIs.length > 0) {
+      const tLower = thisSeriesIs.map((t) => t.toLowerCase().trim());
+      return catalog.filter((s) => (s.thisSeriesIs || []).some((t) => tLower.includes(t.toLowerCase().trim())));
     }
     if (sourceType === 'custom' && showIds && showIds.length > 0) {
       return showIds.map((id) => catalog.find((s) => s.id === id)).filter((s): s is Show => Boolean(s));
@@ -151,7 +168,8 @@ function resolveAdminFeedShows(feed: FeedConfig, catalog: Show[]): Show[] {
       feed.sourceType1,
       feed.selectedGenres1,
       feed.selectedCategories1,
-      feed.selectedShowIds1
+      feed.selectedShowIds1,
+      feed.selectedThisSeriesIs1
     );
 
     if (feed.hasSecondSource && feed.sourceType2) {
@@ -159,7 +177,8 @@ function resolveAdminFeedShows(feed: FeedConfig, catalog: Show[]): Show[] {
         feed.sourceType2,
         feed.selectedGenres2,
         feed.selectedCategories2,
-        feed.selectedShowIds2
+        feed.selectedShowIds2,
+        feed.selectedThisSeriesIs2
       );
 
       // Mixture of both selected options (without any replication)
@@ -248,8 +267,10 @@ export function generateDailyFeeds(
   if (catalog.length === 0) return [];
 
   const targetDate = currentDate || new Date();
+  void targetDate;
   const cycleSeed = (arrangementCycle !== undefined ? arrangementCycle : 0) * 10007;
-  const timeSeed = getThirtyMinuteSeed(targetDate) + cycleSeed;
+  // Strictly frozen per page load/refresh: changes ONLY when user reloads/refreshes browser
+  const timeSeed = PAGE_LOAD_SEED + cycleSeed;
   const timeRng = createSeededRandom(timeSeed);
 
   const historyItems = normalizeWatchHistory(userHistory);
@@ -318,7 +339,7 @@ export function generateDailyFeeds(
 
   // ==========================================
   // 3. BECAUSE YOU WATCHED [TITLE]
-  // Rule: Customly picked half content from same genre and half from same category (no replication ever)
+  // Rule: Balanced mix from same genres, same categories, and same "This Show Is" attributes (zero replication)
   // ==========================================
   const watchedCandidates: Show[] = [];
   const seenWatchedIds = new Set<string>();
@@ -332,65 +353,68 @@ export function generateDailyFeeds(
   }
 
   for (const watchedShow of watchedCandidates) {
-    const watchedGenres = (watchedShow.genres || []).map((g) => g.toLowerCase());
-    const watchedCategories = (watchedShow.categories || []).map((c) => c.toLowerCase());
+    const watchedGenres = (watchedShow.genres || []).map((g) => g.toLowerCase().trim()).filter(Boolean);
+    const watchedCategories = (watchedShow.categories || []).map((c) => c.toLowerCase().trim()).filter(Boolean);
+    const watchedTraits = (watchedShow.thisSeriesIs || []).map((t) => t.toLowerCase().trim()).filter(Boolean);
 
-    // Pool A: From same genres
-    const genreMatches = catalog.filter((s) => {
-      if (s.id === watchedShow.id) return false;
-      return (s.genres || []).some((g) => watchedGenres.includes(g.toLowerCase()));
-    });
-
-    // Pool B: From same categories
-    const categoryMatches = catalog.filter((s) => {
-      if (s.id === watchedShow.id) return false;
-      return (s.categories || []).some((c) => watchedCategories.includes(c.toLowerCase()));
-    });
+    const genreMatches = catalog.filter(
+      (s) =>
+        s.id !== watchedShow.id &&
+        (s.genres || []).some((g) => watchedGenres.includes(g.toLowerCase().trim()))
+    );
+    const categoryMatches = catalog.filter(
+      (s) =>
+        s.id !== watchedShow.id &&
+        (s.categories || []).some((c) => watchedCategories.includes(c.toLowerCase().trim()))
+    );
+    const traitMatches = catalog.filter(
+      (s) =>
+        s.id !== watchedShow.id &&
+        (s.thisSeriesIs || []).some((t) => watchedTraits.includes(t.toLowerCase().trim()))
+    );
 
     const chosenShows: Show[] = [];
     const chosenIds = new Set<string>();
-    const targetHalf = 6;
+    const chosenTitles = new Set<string>();
+    const pushUnique = (s: Show): boolean => {
+      const titleKey = s.title.toLowerCase().trim();
+      if (chosenIds.has(s.id) || chosenTitles.has(titleKey)) return false;
+      chosenIds.add(s.id);
+      chosenTitles.add(titleKey);
+      chosenShows.push(s);
+      return true;
+    };
 
-    // Seeded shuffle candidates for this specific watched show
-    const genreRng = createSeededRandom(timeSeed + watchedShow.title.length * 13);
-    const catRng = createSeededRandom(timeSeed + watchedShow.title.length * 29);
+    const genreRng = createSeededRandom(timeSeed + hashString(watchedShow.id) + 13);
+    const catRng = createSeededRandom(timeSeed + hashString(watchedShow.id) + 29);
+    const traitRng = createSeededRandom(timeSeed + hashString(watchedShow.id) + 47);
+
     const shuffledGenres = seededShuffle(genreMatches, genreRng);
     const shuffledCategories = seededShuffle(categoryMatches, catRng);
+    const shuffledTraits = seededShuffle(traitMatches, traitRng);
 
-    // Pick half from same genre
-    for (const s of shuffledGenres) {
-      if (chosenShows.length >= targetHalf) break;
-      if (!chosenIds.has(s.id)) {
-        chosenIds.add(s.id);
-        chosenShows.push(s);
-      }
-    }
-
-    // Pick half from same category (strictly no replication)
-    for (const s of shuffledCategories) {
-      if (chosenShows.length >= targetHalf * 2) break;
-      if (!chosenIds.has(s.id)) {
-        chosenIds.add(s.id);
-        chosenShows.push(s);
-      }
-    }
-
-    // Backfill from remaining if one pool was short, maintaining zero duplicates
-    if (chosenShows.length < 6) {
-      for (const s of [...shuffledGenres, ...shuffledCategories]) {
-        if (chosenShows.length >= 10) break;
-        if (!chosenIds.has(s.id)) {
-          chosenIds.add(s.id);
-          chosenShows.push(s);
+    // Round-robin interleave across Genres, Categories, and This Show Is attributes
+    const queues = [shuffledGenres, shuffledCategories, shuffledTraits];
+    const cursors = [0, 0, 0];
+    while (chosenShows.length < 12) {
+      let progressed = false;
+      for (let q = 0; q < queues.length && chosenShows.length < 12; q++) {
+        while (cursors[q] < queues[q].length) {
+          const cand = queues[q][cursors[q]++];
+          if (pushUnique(cand)) {
+            progressed = true;
+            break;
+          }
         }
       }
+      if (!progressed) break;
     }
 
     if (chosenShows.length >= 3) {
       becauseWatchedFeeds.push({
         id: `feed-because-watched-${watchedShow.id}`,
         title: `Because you watched ${watchedShow.title}`,
-        subtitle: `Curated mix of matching genres and categories`,
+        subtitle: `Curated mix of matching genres, categories, and mood`,
         categoryKey: `rec_${watchedShow.id}`,
         shows: chosenShows
       });
@@ -508,46 +532,73 @@ export function generateDailyFeeds(
     });
   }
 
-  // (c) "Your Next Watch": Random + related to user history
+  // (c) "Your Next Watch": Balanced mix of history-matched genres, categories & thisSeriesIs attributes + fresh discovery (strictly no replication)
   const historyGenres = new Set<string>();
   const historyCategories = new Set<string>();
+  const historyTraits = new Set<string>();
+  const watchedIdSet = new Set<string>();
   for (const h of historyItems) {
+    watchedIdSet.add(h.showId);
     const s = catalog.find((item) => item.id === h.showId);
     if (s) {
-      (s.genres || []).forEach((g) => historyGenres.add(g.toLowerCase()));
-      (s.categories || []).forEach((c) => historyCategories.add(c.toLowerCase()));
+      (s.genres || []).forEach((g) => historyGenres.add(g.toLowerCase().trim()));
+      (s.categories || []).forEach((c) => historyCategories.add(c.toLowerCase().trim()));
+      (s.thisSeriesIs || []).forEach((t) => historyTraits.add(t.toLowerCase().trim()));
     }
   }
 
-  const historyRelatedShows = catalog.filter((s) => {
-    const gMatches = (s.genres || []).some((g) => historyGenres.has(g.toLowerCase()));
-    const cMatches = (s.categories || []).some((c) => historyCategories.has(c.toLowerCase()));
-    return gMatches || cMatches;
-  });
+  const nextGenrePool = seededShuffle(
+    catalog.filter((s) => (s.genres || []).some((g) => historyGenres.has(g.toLowerCase().trim()))),
+    createSeededRandom(timeSeed + 701)
+  );
+  const nextCategoryPool = seededShuffle(
+    catalog.filter((s) => (s.categories || []).some((c) => historyCategories.has(c.toLowerCase().trim()))),
+    createSeededRandom(timeSeed + 709)
+  );
+  const nextTraitPool = seededShuffle(
+    catalog.filter((s) => (s.thisSeriesIs || []).some((t) => historyTraits.has(t.toLowerCase().trim()))),
+    createSeededRandom(timeSeed + 719)
+  );
+  const nextDiscoveryPool = seededShuffle(catalog, createSeededRandom(timeSeed + 727));
 
   const nextWatchPool: Show[] = [];
   const nextWatchIds = new Set<string>();
-  // Half from history-related, half random from catalog
-  for (const s of seededShuffle(historyRelatedShows, timeRng)) {
-    if (nextWatchPool.length >= 7) break;
-    if (!nextWatchIds.has(s.id)) {
-      nextWatchIds.add(s.id);
-      nextWatchPool.push(s);
+  const nextWatchTitles = new Set<string>();
+  const pushNextUnique = (s: Show): boolean => {
+    const titleKey = s.title.toLowerCase().trim();
+    if (nextWatchIds.has(s.id) || nextWatchTitles.has(titleKey)) return false;
+    nextWatchIds.add(s.id);
+    nextWatchTitles.add(titleKey);
+    nextWatchPool.push(s);
+    return true;
+  };
+
+  // Interleave genres, categories, and thisSeriesIs traits first (up to 9 items), then blend discovery picks (up to 14)
+  const attrQueues = [nextGenrePool, nextCategoryPool, nextTraitPool];
+  const attrCursors = [0, 0, 0];
+  while (nextWatchPool.length < 9) {
+    let progressed = false;
+    for (let q = 0; q < attrQueues.length && nextWatchPool.length < 9; q++) {
+      while (attrCursors[q] < attrQueues[q].length) {
+        const cand = attrQueues[q][attrCursors[q]++];
+        if (!watchedIdSet.has(cand.id) && pushNextUnique(cand)) {
+          progressed = true;
+          break;
+        }
+      }
     }
+    if (!progressed) break;
   }
-  for (const s of seededShuffle(catalog, timeRng)) {
+  for (const s of nextDiscoveryPool) {
     if (nextWatchPool.length >= 14) break;
-    if (!nextWatchIds.has(s.id)) {
-      nextWatchIds.add(s.id);
-      nextWatchPool.push(s);
-    }
+    pushNextUnique(s);
   }
 
   if (nextWatchPool.length >= 3) {
     generalFeeds.push({
       id: 'feed-your-next-watch',
       title: 'Your Next Watch',
-      subtitle: 'Personalized recommendations blended with fresh discoveries',
+      subtitle: 'Personalized mix across genres, categories, and attributes',
       categoryKey: 'next_watch',
       shows: nextWatchPool
     });
@@ -1000,6 +1051,17 @@ export function generateDailyFeeds(
       }
     }
 
+    // Strictly deduplicate inside the row by ID and normalized title
+    const seenIds = new Set<string>();
+    const seenTitles = new Set<string>();
+    finalizedShows = finalizedShows.filter((s) => {
+      const tk = (s.title || '').trim().toLowerCase();
+      if (seenIds.has(s.id) || (tk && seenTitles.has(tk))) return false;
+      seenIds.add(s.id);
+      if (tk) seenTitles.add(tk);
+      return true;
+    });
+
     // Save top 5 show IDs to the sliding window
     recentRowWindow.push(finalizedShows.slice(0, 5).map((s) => s.id));
     if (recentRowWindow.length > 3) recentRowWindow.shift();
@@ -1015,3 +1077,152 @@ export function generateDailyFeeds(
     (row) => row.shows.length >= 2 || row.id.includes('continue-watching') || row.id.includes('my-list')
   );
 }
+
+/**
+ * Computes "More Like This" titles for any show by blending:
+ * - Same Genres
+ * - Same Categories
+ * - Same "This Show Is" attributes (plus shared cast affinity)
+ * Strictly never duplicates any card, never auto-rotates, and updates cleanly only on page reload/refresh.
+ */
+export function getRelatedMoreLikeThisShows(
+  targetShow: Show,
+  allShows: Show[],
+  maxCount: number = 12
+): Show[] {
+  const catalog = (allShows || []).filter(
+    (s) => s && s.id !== targetShow.id && s.isAvailable !== false
+  );
+  if (catalog.length === 0) return [];
+
+  const targetTitleNorm = (targetShow.title || '').trim().toLowerCase();
+  const targetGenres = (targetShow.genres || []).map((g) => g.toLowerCase().trim()).filter(Boolean);
+  const targetCats = (targetShow.categories || []).map((c) => c.toLowerCase().trim()).filter(Boolean);
+  const targetTraits = (targetShow.thisSeriesIs || []).map((t) => t.toLowerCase().trim()).filter(Boolean);
+
+  const normalizeActorKey = (name?: string, id?: string, tmdbId?: number): string => {
+    if (tmdbId) return `tmdb_${tmdbId}`;
+    if (id) return `id_${id}`;
+    return `name_${(name || '').trim().toLowerCase().replace(/\s+/g, ' ')}`;
+  };
+  const targetActorWeights = new Map<string, number>();
+  (targetShow.cast || []).forEach((c, idx) => {
+    const key = normalizeActorKey(c.name, c.id, c.tmdbId);
+    const ord = c.order !== undefined ? c.order : idx;
+    targetActorWeights.set(key, ord <= 1 ? 12 : ord <= 4 ? 6 : 2);
+  });
+
+  const showRng = createSeededRandom(PAGE_LOAD_SEED + hashString(targetShow.id || targetTitleNorm) * 31);
+
+  interface ScoredCandidate {
+    show: Show;
+    genreHits: number;
+    catHits: number;
+    traitHits: number;
+    totalScore: number;
+    jitter: number;
+  }
+
+  const scored: ScoredCandidate[] = catalog
+    .filter((s) => (s.title || '').trim().toLowerCase() !== targetTitleNorm)
+    .map((s) => {
+      const sGenres = (s.genres || []).map((g) => g.toLowerCase().trim());
+      const sCats = (s.categories || []).map((c) => c.toLowerCase().trim());
+      const sTraits = (s.thisSeriesIs || []).map((t) => t.toLowerCase().trim());
+
+      const genreHits = sGenres.filter((sg) =>
+        targetGenres.some((tg) => tg === sg || tg.includes(sg) || sg.includes(tg))
+      ).length;
+      const catHits = sCats.filter((sc) =>
+        targetCats.some((tc) => tc === sc || tc.includes(sc) || sc.includes(tc))
+      ).length;
+      const traitHits = sTraits.filter((st) =>
+        targetTraits.some((tt) => tt === st || tt.includes(st) || st.includes(tt))
+      ).length;
+
+      let castScore = 0;
+      (s.cast || []).forEach((otherC, i) => {
+        const otherKey = normalizeActorKey(otherC.name, otherC.id, otherC.tmdbId);
+        if (targetActorWeights.has(otherKey)) {
+          const baseWeight = targetActorWeights.get(otherKey)!;
+          const otherOrd = otherC.order !== undefined ? otherC.order : i;
+          const otherWeight = otherOrd <= 1 ? 12 : otherOrd <= 4 ? 6 : 2;
+          castScore += baseWeight * 0.7 + otherWeight * 0.3;
+        }
+      });
+
+      const typeBonus = s.type === targetShow.type ? 1.5 : 0;
+      const jitter = showRng() * 4.5; // Reload-only rotation within similar relevance bands
+      const totalScore =
+        genreHits * 4 +
+        catHits * 4 +
+        traitHits * 4 +
+        castScore * 0.6 +
+        typeBonus +
+        jitter;
+
+      return {
+        show: s,
+        genreHits,
+        catHits,
+        traitHits,
+        totalScore,
+        jitter
+      };
+    });
+
+  // Sort buckets separately for genre, category, and thisSeriesIs attribute diversity + overall top matches
+  const genreQueue = [...scored]
+    .filter((x) => x.genreHits > 0)
+    .sort((a, b) => b.totalScore - a.totalScore)
+    .map((x) => x.show);
+  const catQueue = [...scored]
+    .filter((x) => x.catHits > 0)
+    .sort((a, b) => b.totalScore - a.totalScore)
+    .map((x) => x.show);
+  const traitQueue = [...scored]
+    .filter((x) => x.traitHits > 0)
+    .sort((a, b) => b.totalScore - a.totalScore)
+    .map((x) => x.show);
+  const fallbackQueue = [...scored]
+    .sort((a, b) => b.totalScore - a.totalScore)
+    .map((x) => x.show);
+
+  const result: Show[] = [];
+  const seenIds = new Set<string>();
+  const seenTitles = new Set<string>();
+  const tryPush = (s: Show): boolean => {
+    const tk = (s.title || '').trim().toLowerCase();
+    if (seenIds.has(s.id) || (tk && seenTitles.has(tk))) return false;
+    seenIds.add(s.id);
+    if (tk) seenTitles.add(tk);
+    result.push(s);
+    return true;
+  };
+
+  // Round-robin blend: Genre match -> Category match -> Attribute ("This Show Is") match
+  const queues = [genreQueue, catQueue, traitQueue];
+  const cursors = [0, 0, 0];
+  while (result.length < maxCount) {
+    let progressed = false;
+    for (let q = 0; q < queues.length && result.length < maxCount; q++) {
+      while (cursors[q] < queues[q].length) {
+        const cand = queues[q][cursors[q]++];
+        if (tryPush(cand)) {
+          progressed = true;
+          break;
+        }
+      }
+    }
+    if (!progressed) break;
+  }
+
+  // Backfill up to maxCount from best remaining scored candidates (zero replication)
+  for (const cand of fallbackQueue) {
+    if (result.length >= maxCount) break;
+    tryPush(cand);
+  }
+
+  return result;
+}
+

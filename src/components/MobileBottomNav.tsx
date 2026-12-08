@@ -219,7 +219,7 @@ export const MobileBottomNav: React.FC<MobileBottomNavProps> = ({
               src={userAvatar}
               isLoggedIn={isLoggedIn}
               alt="Profile"
-              className="w-6 h-6 rounded-full object-cover transition-opacity duration-150"
+              className="w-6 h-6 rounded-full object-cover"
               builtInDefaultClassName={
                 hideProfileAvatar
                   ? 'opacity-0 ring-0'
@@ -357,7 +357,7 @@ export const MobileBottomNav: React.FC<MobileBottomNavProps> = ({
                 src={userAvatar}
                 isLoggedIn={isLoggedIn}
                 alt="Profile"
-                className={`${iconSizeClass} rounded-full object-cover transition-opacity duration-150`}
+                className={`${iconSizeClass} rounded-full object-cover`}
                 builtInDefaultClassName={
                   hideProfileAvatar
                     ? 'opacity-0 ring-0'
@@ -487,7 +487,7 @@ export const MobileBottomNav: React.FC<MobileBottomNavProps> = ({
               src={userAvatar}
               isLoggedIn={isLoggedIn}
               alt="Profile"
-              className={`${iconSizeClass} rounded-full object-cover transition-opacity duration-150`}
+              className={`${iconSizeClass} rounded-full object-cover`}
               builtInDefaultClassName={
                 hideProfileAvatar
                   ? 'opacity-0 ring-0'

@@ -25,6 +25,12 @@ import { AccountProfile, MAX_ACCOUNT_PROFILES } from '../utils/profiles';
 import { FallbackAvatarImg } from './FallbackAvatarImg';
 import { ProfileLockIcon } from './ProfileIcons';
 import { acquireScrollLock, releaseScrollLock } from '../utils/scrollLock';
+import {
+  applySeenNotificationState,
+  markNotificationsSeen,
+  hasUnseenNotifications
+} from '../utils/notificationState';
+import { MediaImage } from './MediaImage';
 
 interface NavbarProps {
   watchlistCount: number;
@@ -140,6 +146,7 @@ export const Navbar: React.FC<NavbarProps> = ({
   const floatingSearchDraftRef = useRef<string>(searchQuery || '');
   const searchQueryRef = useRef<string>(searchQuery || '');
   const [isScrolled, setIsScrolled] = useState<boolean>(false);
+  const isScrolledRef = useRef<boolean>(false);
   const { isMobile: isMobileDevice, isLandscape, width: windowWidth } = useDeviceLayout();
   const [mobileLandscapeNavHidden, setMobileLandscapeNavHidden] = useState<boolean>(false);
   const landscapeUpScrollAccumRef = useRef<number>(0);
@@ -153,6 +160,10 @@ export const Navbar: React.FC<NavbarProps> = ({
     right: false
   });
   const [isFloatingDefaultAvatar, setIsFloatingDefaultAvatar] = useState<boolean>(false);
+
+  useEffect(() => {
+    isScrolledRef.current = isScrolled;
+  }, [isScrolled]);
 
   useEffect(() => {
     floatingExpandRef.current = floatingExpand;
@@ -281,46 +292,62 @@ export const Navbar: React.FC<NavbarProps> = ({
   const profileContainerRef = useRef<HTMLDivElement>(null);
   const moreContainerRef = useRef<HTMLDivElement>(null);
 
-  // Toggle single active menu - opening any closes all others
+  // Toggle single active menu - opening any closes all others; opening notifications marks all seen in localStorage
   const openMenu = (menu: ActiveMenu) => {
-    setActiveMenu((prev) => (prev === menu ? 'none' : menu));
+    setActiveMenu((prev) => {
+      const next = prev === menu ? 'none' : menu;
+      if (next === 'notifications') {
+        const seenList = markNotificationsSeen(notificationList);
+        if (onUpdateNotifications) {
+          onUpdateNotifications(seenList);
+        } else {
+          setLocalNotificationList(seenList);
+        }
+      }
+      return next;
+    });
   };
 
-  const [localNotificationList, setLocalNotificationList] = useState<NotificationItem[]>(() => [
-    {
-      id: 'notif-1',
-      showId: 'dirilis-ertugrul',
-      title: 'New Episode Released',
-      description: 'Diriliş: Ertuğrul — Season 2 is now available to stream in 4K',
-      thumbnailUrl: 'https://images.unsplash.com/photo-1579783902614-a3fb3927b675?auto=format&fit=crop&w=240&q=80',
-      timeAgo: '2h ago',
-      unread: true
-    },
-    {
-      id: 'notif-2',
-      showId: 'aile',
-      title: 'Trending #1 in Thrillers',
-      description: 'Aile is the most-watched romantic crime series today',
-      thumbnailUrl: 'https://images.unsplash.com/photo-1519501025264-65ba15a82390?auto=format&fit=crop&w=240&q=80',
-      timeAgo: '1d ago',
-      unread: true
-    },
-    {
-      id: 'notif-3',
-      showId: 'barbaroslar',
-      title: 'Recommended For You',
-      description: 'Explore Barbaroslar: Akdeniz\'in Kılıcı starring Engin Altan',
-      thumbnailUrl: 'https://images.unsplash.com/photo-1518837695005-2083093ee35b?auto=format&fit=crop&w=240&q=80',
-      timeAgo: '2d ago',
-      unread: false
-    }
-  ]);
+  const [localNotificationList, setLocalNotificationList] = useState<NotificationItem[]>(() =>
+    applySeenNotificationState([
+      {
+        id: 'notif-1',
+        showId: 'dirilis-ertugrul',
+        title: 'New Episode Released',
+        description: 'Diriliş: Ertuğrul — Season 2 is now available to stream in 4K',
+        thumbnailUrl: 'https://images.unsplash.com/photo-1579783902614-a3fb3927b675?auto=format&fit=crop&w=240&q=80',
+        timeAgo: '2h ago',
+        unread: true
+      },
+      {
+        id: 'notif-2',
+        showId: 'aile',
+        title: 'Trending #1 in Thrillers',
+        description: 'Aile is the most-watched romantic crime series today',
+        thumbnailUrl: 'https://images.unsplash.com/photo-1519501025264-65ba15a82390?auto=format&fit=crop&w=240&q=80',
+        timeAgo: '1d ago',
+        unread: true
+      },
+      {
+        id: 'notif-3',
+        showId: 'barbaroslar',
+        title: 'Recommended For You',
+        description: 'Explore Barbaroslar: Akdeniz\'in Kılıcı starring Engin Altan',
+        thumbnailUrl: 'https://images.unsplash.com/photo-1518837695005-2083093ee35b?auto=format&fit=crop&w=240&q=80',
+        timeAgo: '2d ago',
+        unread: false
+      }
+    ])
+  );
 
   const notificationList = propNotifications || localNotificationList;
+  const hasUnreadNotifications = useMemo(
+    () => hasUnseenNotifications(notificationList),
+    [notificationList]
+  );
 
   const handleNotificationClick = (notif: NotificationItem) => {
-    // Mark this notification as read immediately
-    const updated = notificationList.map((n) =>
+    const updated = markNotificationsSeen(notificationList).map((n) =>
       n.id === notif.id ? { ...n, unread: false } : n
     );
     if (onUpdateNotifications) {
@@ -332,15 +359,6 @@ export const Navbar: React.FC<NavbarProps> = ({
       onOpenShowById(notif.showId);
     }
     setActiveMenu('none');
-  };
-
-  const handleMarkAllRead = () => {
-    const updated = notificationList.map((n) => ({ ...n, unread: false }));
-    if (onUpdateNotifications) {
-      onUpdateNotifications(updated);
-    } else {
-      setLocalNotificationList(updated);
-    }
   };
 
   const [scrollY, setScrollY] = useState<number>(0);
@@ -357,8 +375,9 @@ export const Navbar: React.FC<NavbarProps> = ({
         (floatingExpandRef.current === 'menu' ||
           floatingExpandRef.current === 'profile' ||
           (floatingExpandRef.current === 'search' &&
-            !floatingSearchDraftRef.current.trim() &&
-            !searchQueryRef.current.trim()))
+            (!isScrolledRef.current ||
+              currentY > 12 ||
+              (!floatingSearchDraftRef.current.trim() && !searchQueryRef.current.trim()))))
       ) {
         setFloatingExpand('none');
       }
@@ -434,7 +453,7 @@ export const Navbar: React.FC<NavbarProps> = ({
       document.removeEventListener('click', handleClickOutside);
       document.removeEventListener('keydown', handleKeyDown);
     };
-  }, [activeMenu, isSharePage, isMobileDevice, isLandscape]);
+  }, [activeMenu, desktopNavbarStyle, isSharePage, isMobileDevice, isLandscape]);
 
   // Sync draft search input when external searchQuery clears
   useEffect(() => {
@@ -448,12 +467,13 @@ export const Navbar: React.FC<NavbarProps> = ({
     }
   }, [isSharePage]);
 
-  // Disable background scrolling when floating navbar search has text entered
+  // Disable background scrolling ONLY when scrolled floating spotlight search overlay is open with text
   useEffect(() => {
     const hasSearchText = Boolean(floatingSearchDraft.trim() || searchQuery.trim());
     const shouldLockScroll =
       !isMobileDevice &&
       desktopNavbarStyle === 'floating_glass' &&
+      isScrolled &&
       floatingExpand === 'search' &&
       hasSearchText;
     if (!shouldLockScroll) return;
@@ -468,7 +488,16 @@ export const Navbar: React.FC<NavbarProps> = ({
       releaseScrollLock();
       if (shareScroller) shareScroller.style.overflowY = prevShareOverflow;
     };
-  }, [isMobileDevice, desktopNavbarStyle, floatingExpand, floatingSearchDraft, searchQuery]);
+  }, [isMobileDevice, desktopNavbarStyle, isScrolled, floatingExpand, floatingSearchDraft, searchQuery]);
+
+  // Lock background page scroll while desktop notification panel is open
+  useLayoutEffect(() => {
+    if (isMobileDevice || activeMenu !== 'notifications') return;
+    acquireScrollLock();
+    return () => {
+      releaseScrollLock();
+    };
+  }, [isMobileDevice, activeMenu]);
 
   // Floating navbar inline live suggestions (3-4) and matching cards (4)
   const { floatingMatchedSuggestions, floatingMatchedShows } = useMemo(() => {
@@ -578,9 +607,9 @@ export const Navbar: React.FC<NavbarProps> = ({
             mobileTransparentBlurNavbar ? (
               <div
                 style={{
-                  backgroundColor: scrollY > 8 ? 'rgba(18, 19, 24, 0.56)' : 'transparent',
-                  backdropFilter: scrollY > 8 ? 'blur(22px) saturate(165%)' : 'none',
-                  WebkitBackdropFilter: scrollY > 8 ? 'blur(22px) saturate(165%)' : 'none',
+                  backgroundColor: scrollY > 8 ? 'rgba(18, 19, 24, 0.48)' : 'transparent',
+                  backdropFilter: scrollY > 8 ? 'blur(24px) saturate(175%)' : 'none',
+                  WebkitBackdropFilter: scrollY > 8 ? 'blur(24px) saturate(175%)' : 'none',
                   borderBottom: 'none'
                 }}
                 className="absolute inset-0 pointer-events-none transition-[background-color] duration-200 border-0"
@@ -588,9 +617,9 @@ export const Navbar: React.FC<NavbarProps> = ({
             ) : (
               <div
                 style={{
-                  backgroundColor: scrollY > 8 ? 'rgba(18, 19, 24, 0.72)' : 'transparent',
-                  backdropFilter: scrollY > 8 ? 'blur(18px) saturate(150%)' : 'none',
-                  WebkitBackdropFilter: scrollY > 8 ? 'blur(18px) saturate(150%)' : 'none',
+                  backgroundColor: scrollY > 8 ? 'rgba(18, 19, 24, 0.56)' : 'transparent',
+                  backdropFilter: scrollY > 8 ? 'blur(22px) saturate(165%)' : 'none',
+                  WebkitBackdropFilter: scrollY > 8 ? 'blur(22px) saturate(165%)' : 'none',
                   borderBottom: 'none'
                 }}
                 className="absolute inset-0 pointer-events-none transition-[background-color] duration-200 border-0"
@@ -661,7 +690,7 @@ export const Navbar: React.FC<NavbarProps> = ({
               aria-label="Notifications"
             >
               <Bell className="w-5.5 h-5.5 text-white stroke-[2]" />
-              {notificationList.some((n) => n.unread) && (
+              {hasUnreadNotifications && (
                 <span className="absolute top-1.5 right-1.5 w-2 h-2 rounded-full bg-red-600" />
               )}
             </button>
@@ -714,6 +743,13 @@ export const Navbar: React.FC<NavbarProps> = ({
             Math.max(320, safeViewportW - 32)
           );
           const topPadX = safeViewportW >= 1280 ? 48 : safeViewportW >= 768 ? 32 : 16;
+          const floatingLogoHalfW = centerLogoRef.current
+            ? Math.ceil(centerLogoRef.current.getBoundingClientRect().width / 2)
+            : 64;
+          const searchPillMaxW = Math.max(
+            148,
+            Math.min(392, Math.floor(safeViewportW / 2 - floatingLogoHalfW - 16 - topPadX - 44))
+          );
           const pillRadius = isScrolled
             ? floatingExpand !== 'none'
               ? '24px'
@@ -789,7 +825,7 @@ export const Navbar: React.FC<NavbarProps> = ({
                   >
                     <ChevronLeft className="w-6 h-6 stroke-[2.6]" />
                   </button>
-                ) : isSpecialFeedPage && floatingExpand === 'none' ? (
+                ) : isSpecialFeedPage && !searchQuery.trim() && floatingExpand === 'none' ? (
                   <button
                     onClick={() => {
                       setFloatingExpand('none');
@@ -811,7 +847,7 @@ export const Navbar: React.FC<NavbarProps> = ({
                   <button
                     onClick={() => setFloatingExpand('none')}
                     className="p-1.5 -ml-1.5 rounded-full hover:bg-white/10 text-white active:scale-90 transition-all cursor-pointer"
-                    aria-label="Close search options"
+                    aria-label="Collapse search field"
                   >
                     <ChevronLeft className="w-6 h-6 stroke-[2.6]" />
                   </button>
@@ -821,11 +857,13 @@ export const Navbar: React.FC<NavbarProps> = ({
                       setFloatingExpand('none');
                       setFloatingSearchDraft('');
                       onSearchChange('');
-                      onSelectCategory('all');
+                      if (floatingPageLabel !== 'Search') {
+                        onSelectCategory('all');
+                      }
                       setActiveMenu('none');
                     }}
                     className="flex items-center gap-1.5 -ml-1.5 px-2 py-1.5 rounded-full hover:bg-white/10 text-white active:scale-95 transition-all cursor-pointer"
-                    aria-label="Back to homepage"
+                    aria-label="Back"
                   >
                     <ChevronLeft className="w-6 h-6 stroke-[2.6]" />
                     <span className="text-[15.5px] sm:text-base font-bold tracking-tight">{floatingPageLabel}</span>
@@ -979,10 +1017,11 @@ export const Navbar: React.FC<NavbarProps> = ({
                   <div className="relative flex items-center w-8 h-8 justify-center shrink-0">
                     <div
                       onClick={(e) => e.stopPropagation()}
-                      className="absolute right-0 top-1/2 -translate-y-1/2 flex items-center bg-black/50 backdrop-blur-none border border-white/25 rounded-full h-[38px] pl-3.5 pr-1 text-sm text-white shadow-2xl z-50 transition-all"
+                      style={{ width: `${searchPillMaxW}px` }}
+                      className="absolute right-0 top-1/2 -translate-y-1/2 flex items-center bg-black/50 backdrop-blur-none border border-white/25 rounded-full h-[38px] pl-3.5 pr-1 text-sm text-white shadow-2xl z-50 animate-search-expand-left"
                     >
                       <Search className="w-4 h-4 text-zinc-400 mr-2 shrink-0" />
-                      <div className="relative flex items-center w-56 sm:w-68 md:w-80 h-full overflow-hidden">
+                      <div className="relative flex items-center flex-1 min-w-0 h-full overflow-hidden">
                         {ghostSuffix && (
                           <div
                             aria-hidden="true"
@@ -1075,7 +1114,7 @@ export const Navbar: React.FC<NavbarProps> = ({
                         isLoggedIn={isLoggedIn}
                         alt="Profile"
                         onIsBuiltInDefaultChange={setIsFloatingDefaultAvatar}
-                        className="w-full h-full object-cover transition-opacity duration-150"
+                        className="w-full h-full object-cover"
                         builtInDefaultClassName={
                           hideProfileAvatar
                             ? 'opacity-0'
@@ -1332,11 +1371,12 @@ export const Navbar: React.FC<NavbarProps> = ({
                         }}
                         className="relative aspect-video w-full rounded-md overflow-hidden bg-zinc-900 cursor-pointer text-left"
                       >
-                        <img
+                        <MediaImage
                           src={s.posterLandscapeUrl || s.backdropUrl || s.posterVerticalUrl}
-                          alt={s.title}
+                          fallbackSrcs={[s.backdropUrl, s.backdropUrl2, s.posterVerticalUrl, s.posterUrl]}
+                          fallbackTitle={s.title}
+                          fallbackClassName="w-full h-full bg-[#18181c] flex items-center justify-center p-2.5 text-center select-none"
                           data-no-tooltip="true"
-                          referrerPolicy="no-referrer"
                           className="w-full h-full object-cover"
                         />
                       </button>
@@ -1641,7 +1681,7 @@ export const Navbar: React.FC<NavbarProps> = ({
           {/* Search: maintains exact Navbar height (container stays w-8 h-8), expanded pill h-[38px] bg-black/50 no blur */}
           <div ref={searchContainerRef} className="relative flex items-center w-8 h-8 justify-center shrink-0">
             {activeMenu === 'search' ? (
-              <div className="absolute right-0 top-1/2 -translate-y-1/2 flex items-center bg-black/50 backdrop-blur-none border border-white/25 rounded-full h-[38px] pl-3.5 pr-1 text-sm text-white shadow-2xl z-50 transition-all">
+              <div className="absolute right-0 top-1/2 -translate-y-1/2 flex items-center bg-black/50 backdrop-blur-none border border-white/25 rounded-full h-[38px] pl-3.5 pr-1 text-sm text-white shadow-2xl z-50 animate-search-expand-left">
                 <Search className="w-4 h-4 text-zinc-400 mr-2 shrink-0" />
                 <div className="relative flex items-center w-56 sm:w-68 md:w-80 h-full overflow-hidden">
                   {/* Inline dull predictive ghost overlay aligned right behind typed input */}
@@ -1704,7 +1744,7 @@ export const Navbar: React.FC<NavbarProps> = ({
             )}
           </div>
 
-          {/* Bell Notification with red count badge and hover badge matching page links */}
+          {/* Bell Notification */}
           <div ref={notifContainerRef} className="relative flex items-center">
             <button
               onClick={(e) => {
@@ -1715,82 +1755,90 @@ export const Navbar: React.FC<NavbarProps> = ({
               aria-label="Notifications"
             >
               <Bell className="w-4.5 h-4.5 stroke-[2.2]" />
-              {notificationList.filter(n => n.unread).length > 0 && (
-                <span className="absolute -top-0.5 -right-0.5 w-4 h-4 rounded-full bg-[#e50914] text-white text-[10px] font-bold flex items-center justify-center leading-none shadow-md">
-                  {notificationList.filter(n => n.unread).length}
-                </span>
+              {hasUnreadNotifications && (
+                <span className="absolute top-1 right-1 w-2 h-2 rounded-full bg-[#e50914] shadow-md" />
               )}
             </button>
 
-            {/* Notifications Popup (Netflix style dark dropdown with top caret) */}
+            {/* Full-viewport click-away backdrop so clicking anywhere dismisses desktop notification panel */}
             {activeMenu === 'notifications' && (
-              <div className="absolute right-0 top-11 w-88 sm:w-96 bg-[#141414]/98 backdrop-blur-xl border border-[#333333] rounded-xl shadow-2xl py-1 z-50 overflow-hidden animate-in fade-in zoom-in-95 duration-150">
-                {/* Triangular Caret Indicator pointing up to bell */}
-                <div className="absolute -top-1.5 right-3 w-3 h-3 bg-[#141414] border-t border-l border-[#333333] rotate-45 z-10" />
+              <div
+                onClick={(e) => {
+                  e.stopPropagation();
+                  setActiveMenu('none');
+                }}
+                className="fixed inset-0 z-40 bg-transparent cursor-default"
+                aria-hidden="true"
+              />
+            )}
 
-                <div className="flex items-center justify-between px-4 py-3 border-b border-zinc-800">
-                  <span className="text-[15px] font-bold text-white tracking-wide">
-                    Notifications
-                  </span>
-                  {notificationList.filter(n => n.unread).length > 0 ? (
-                    <button
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        handleMarkAllRead();
-                      }}
-                      className="text-xs text-zinc-400 hover:text-white transition-colors cursor-pointer font-medium"
-                    >
-                      Mark all as read
-                    </button>
-                  ) : (
-                    <span className="text-xs text-zinc-500">All caught up</span>
-                  )}
-                </div>
+            {/* Desktop Notification Panel (scroll-locked background, hidden scrollbar, exact reference card UI) */}
+            {activeMenu === 'notifications' && (
+              <div
+                onClick={(e) => e.stopPropagation()}
+                className="absolute right-0 top-11 w-[400px] sm:w-[420px] bg-[#1b1b1e] border border-white/[0.08] rounded-[12px] shadow-[0_20px_50px_rgba(0,0,0,0.88)] z-50 overflow-hidden animate-in fade-in zoom-in-95 duration-150"
+              >
+                {notificationList.length === 0 ? (
+                  <div className="px-6 py-10 text-center">
+                    <Bell className="w-8 h-8 text-zinc-500 mx-auto mb-2.5 opacity-60" />
+                    <p className="text-sm font-semibold text-white">No notifications yet</p>
+                    <p className="text-xs text-zinc-400 mt-1">
+                      New arrivals and updates will appear here.
+                    </p>
+                  </div>
+                ) : (
+                  <div className="max-h-[415px] overflow-y-auto no-scrollbar p-1.5 space-y-0.5">
+                    {notificationList.map((notif) => {
+                      const isCollectionCard = Boolean(
+                        notif.isCollection ||
+                        !notif.showId ||
+                        /suggestions|top picks|recommended|curated|collection/i.test(notif.title)
+                      );
+                      return (
+                        <div
+                          key={notif.id}
+                          onClick={() => handleNotificationClick(notif)}
+                          className="flex items-center gap-3.5 px-3 py-2.5 rounded-[8px] hover:bg-white/[0.15] transition-colors cursor-pointer group"
+                        >
+                          <div className={`relative shrink-0 ${isCollectionCard ? 'pr-[6px] pb-[6px]' : ''}`}>
+                            {isCollectionCard && (
+                              <>
+                                <div className="absolute right-0 bottom-0 left-[6px] top-[6px] rounded-[6px] bg-white/[0.22]" />
+                                <div className="absolute right-[3px] bottom-[3px] left-[3px] top-[3px] rounded-[6px] bg-white/[0.38]" />
+                              </>
+                            )}
+                            <div className="relative z-10 w-[116px] aspect-video rounded-[6px] overflow-hidden bg-zinc-900">
+                              {notif.thumbnailUrl ? (
+                                <img
+                                  src={notif.thumbnailUrl}
+                                  alt={notif.title}
+                                  referrerPolicy="no-referrer"
+                                  className="w-full h-full object-cover"
+                                />
+                              ) : (
+                                <div className="w-full h-full flex items-center justify-center bg-zinc-800 text-zinc-400">
+                                  <Bell className="w-5 h-5" />
+                                </div>
+                              )}
+                            </div>
+                          </div>
 
-                <div className="max-h-[380px] overflow-y-auto divide-y divide-zinc-800/80">
-                  {notificationList.map((notif) => (
-                    <div
-                      key={notif.id}
-                      onClick={() => handleNotificationClick(notif)}
-                      className={`flex items-start gap-3.5 px-4 py-3 hover:bg-zinc-800/60 transition-colors cursor-pointer group ${
-                        notif.unread ? 'bg-zinc-900/40' : 'bg-transparent'
-                      }`}
-                    >
-                      {/* Left: Thumbnail image with subtle rounded corners */}
-                      <div className="w-[110px] h-[62px] rounded-lg overflow-hidden shrink-0 bg-zinc-900 border border-white/10 relative">
-                        <img
-                          src={notif.thumbnailUrl}
-                          alt={notif.title}
-                          referrerPolicy="no-referrer"
-                          className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-300"
-                        />
-                      </div>
-
-                      {/* Middle: Content with increased typography */}
-                      <div className="flex-1 min-w-0 pr-1">
-                        <p className={`text-[14.5px] sm:text-[15px] ${notif.unread ? 'font-bold text-white' : 'font-semibold text-zinc-300'} group-hover:text-red-400 transition-colors leading-snug`}>
-                          {notif.title}
-                        </p>
-                        <p className="text-[12.5px] sm:text-[13px] text-zinc-400 line-clamp-2 mt-1 leading-snug">
-                          {notif.description}
-                        </p>
-                        <span className="text-[11.5px] text-zinc-500 mt-1.5 block">
-                          {notif.timeAgo}
-                        </span>
-                      </div>
-
-                      {/* Right: Unread indicator */}
-                      {notif.unread && (
-                        <div className="pt-2 shrink-0">
-                          <span
-                            className="w-2 h-2 rounded-full bg-[#e50914] block shadow-[0_0_8px_rgba(229,9,20,0.8)]"
-                            title="Unread"
-                          />
+                          <div className="flex-1 min-w-0">
+                            <p className="text-[15px] font-bold text-white leading-[1.2] line-clamp-2">
+                              {notif.title}
+                            </p>
+                            <p className="text-[13.5px] font-normal text-white/85 line-clamp-2 mt-0.5 leading-[1.3]">
+                              {notif.description}
+                            </p>
+                            <span className="text-[12px] text-zinc-400 mt-1 block">
+                              {notif.timeAgo}
+                            </span>
+                          </div>
                         </div>
-                      )}
-                    </div>
-                  ))}
-                </div>
+                      );
+                    })}
+                  </div>
+                )}
               </div>
             )}
           </div>
@@ -1813,7 +1861,7 @@ export const Navbar: React.FC<NavbarProps> = ({
                   src={userAvatar}
                   isLoggedIn={isLoggedIn}
                   alt="Profile"
-                  className="w-full h-full object-cover transition-opacity duration-150"
+                  className="w-full h-full object-cover"
                   builtInDefaultClassName={
                     hideProfileAvatar
                       ? 'opacity-0'

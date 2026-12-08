@@ -932,12 +932,7 @@ export const Footer: React.FC<FooterProps> = ({
   ) : null;
 
   if (isMobile) {
-    return (
-      <>
-        {compactMobileFooter}
-        {modalPortal && (typeof document !== 'undefined' ? createPortal(modalPortal, document.body) : modalPortal)}
-      </>
-    );
+    return modalPortal ? (typeof document !== 'undefined' ? createPortal(modalPortal, document.body) : modalPortal) : null;
   }
 
   // Unified Minimal Desktop Footer: zero divider line, subtle ultra-smooth eased fade into page base color (or transparent when requested)

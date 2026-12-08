@@ -114,7 +114,14 @@ export const SpecialSingleFeed: React.FC<SpecialSingleFeedProps> = ({
   currentIndexRef.current = currentIndex;
   const activeShowForPreview = feedShows[currentIndex];
   const hasActiveTrailer = Boolean(
-    activeShowForPreview?.trailerUrl || (activeShowForPreview as any)?.streamUrl
+    isMobileScreen
+      ? activeShowForPreview?.mobileSpecialSingleFeedPreviewUrl?.trim() ||
+        activeShowForPreview?.specialSingleFeedPreviewUrl?.trim() ||
+        activeShowForPreview?.trailerUrl ||
+        (activeShowForPreview as any)?.streamUrl
+      : activeShowForPreview?.specialSingleFeedPreviewUrl?.trim() ||
+        activeShowForPreview?.trailerUrl ||
+        (activeShowForPreview as any)?.streamUrl
   );
   const isAutoPreviewEligible = Boolean(
     !isSearchSpotlight &&
@@ -658,7 +665,7 @@ export const SpecialSingleFeed: React.FC<SpecialSingleFeedProps> = ({
       desktopResumeAppliedRef.current = false;
       setIsVideoLoading(true);
       setShouldPlayVideo(true);
-    }, 1500);
+    }, 5000);
   }, [isSearchSpotlight]);
 
   // Hard-reset preview state ONLY when active show, feed list, layout mode, or search spotlight mode changes
@@ -956,7 +963,7 @@ export const SpecialSingleFeed: React.FC<SpecialSingleFeedProps> = ({
     }
   }, [isPaused, isAnyOtherCardHovered, isSearchSpotlight, isTopmostAutoPreview, isMobileScreen, saveActivePreviewProgress]);
 
-  // Mark video as playing once frames start rolling
+  // Mark video as playing once frames start rolling (crossfade poster out only after real video frames arrive)
   const handleVideoPlaying = () => {
     const activeShowId = feedShows[currentIndex]?.id;
     if (activeShowId) {
@@ -964,9 +971,12 @@ export const SpecialSingleFeed: React.FC<SpecialSingleFeedProps> = ({
     }
     setIsVideoLoading(false);
     setIsVideoPlaying(true);
+    if (!isMobileScreen) {
+      setIsDesktopPosterFadedForPreview(true);
+    }
   };
 
-  // Called on desktop <video onCanPlay>: only now that preview is buffered & ready do we fade poster out to black and start playback!
+  // Called on desktop <video onCanPlay>: start playback silently behind the poster; poster crossfades out only when onPlaying fires
   const handleDesktopVideoReady = (vidEl: HTMLVideoElement, showId: string) => {
     setIsVideoLoading(false);
     const latest = readinessRef.current;
@@ -983,47 +993,21 @@ export const SpecialSingleFeed: React.FC<SpecialSingleFeedProps> = ({
     }
     if (vidEl.videoWidth > 0 && vidEl.videoHeight > 0) {
       desktopVideoAspectRef.current[showId] = vidEl.videoWidth / vidEl.videoHeight;
+      setDesktopVideoAspect(desktopVideoAspectRef.current[showId]);
     }
     applySpecialResumeSeek(vidEl, showId, desktopResumeAppliedRef);
     desktopPlayInitiatedRef.current = true;
-    setIsDesktopPosterFadedForPreview(true);
-
-    if (desktopPosterFadeTimerRef.current) {
-      window.clearTimeout(desktopPosterFadeTimerRef.current);
-    }
-    desktopPosterFadeTimerRef.current = window.setTimeout(() => {
-      desktopPosterFadeTimerRef.current = null;
-      const curReadiness = readinessRef.current;
-      if (
-        curReadiness.isPaused ||
-        curReadiness.isSearchSpotlight ||
-        !isDesktop50VisibleRef.current ||
-        !curReadiness.isTopmostAutoPreview ||
-        document.hidden
-      ) {
+    vidEl.muted = effectiveMuted;
+    vidEl.play().catch(() => {
+      vidEl.muted = true;
+      vidEl.play().catch(() => {
+        // Playback rejected; keep poster solid with zero flicker
         desktopPlayInitiatedRef.current = false;
         setShouldPlayVideo(false);
         setIsVideoPlaying(false);
         setIsDesktopPosterFadedForPreview(false);
-        return;
-      }
-      const vidRatio = desktopVideoAspectRef.current[showId];
-      if (vidRatio) {
-        setDesktopVideoAspect(vidRatio);
-      }
-      applySpecialResumeSeek(vidEl, showId, desktopResumeAppliedRef);
-      vidEl.muted = effectiveMuted;
-      vidEl.play().catch(() => {
-        vidEl.muted = true;
-        vidEl.play().catch(() => {
-          // Playback rejected; restore poster safely so screen never stays black
-          desktopPlayInitiatedRef.current = false;
-          setShouldPlayVideo(false);
-          setIsVideoPlaying(false);
-          setIsDesktopPosterFadedForPreview(false);
-        });
       });
-    }, 400);
+    });
   };
 
   // IntersectionObserver & scroll listeners for desktop visibility and strict full mobile card exposure
@@ -1443,11 +1427,15 @@ export const SpecialSingleFeed: React.FC<SpecialSingleFeedProps> = ({
     desktopShow.ambientColor ||
     '#0d9488';
   const desktopAnnouncement =
+    desktopShow.specialSingleFeedAnnouncement?.trim() ||
     desktopShow.announcementPill ||
     desktopShow.shortDescription ||
     desktopShow.synopsis;
   const desktopIsInWatchlist = watchlist.includes(desktopShow.id);
-  const desktopTrailer = desktopShow.trailerUrl || (desktopShow as any).streamUrl;
+  const desktopTrailer =
+    desktopShow.specialSingleFeedPreviewUrl?.trim() ||
+    desktopShow.trailerUrl ||
+    (desktopShow as any).streamUrl;
 
   const runtimeLabel =
     desktopShow.type === 'series'
@@ -1623,7 +1611,7 @@ export const SpecialSingleFeed: React.FC<SpecialSingleFeedProps> = ({
                     className={`absolute inset-0 w-full h-full bg-black transition-opacity ${
                       isDesktopSlowFadeActive || isDesktopScrollBlackFade
                         ? 'duration-[900ms] ease-in-out'
-                        : 'duration-[540ms] ease-out'
+                        : 'duration-[820ms] ease-in-out'
                     } ${
                       isVideoPlaying || isDesktopPosterFadedForPreview || isDesktopScrollBlackFade
                         ? 'opacity-0'
@@ -1661,7 +1649,7 @@ export const SpecialSingleFeed: React.FC<SpecialSingleFeedProps> = ({
               {/* Layer B: Independent Video Preview Container — uses its own video aspect width without ever widening the poster layer */}
               {!isSearchSpotlight && desktopTrailer && shouldPlayVideo && isInViewport && !isPaused && (
                 <div
-                  className="absolute top-0 bottom-0 right-0 h-full max-w-[80%] overflow-hidden bg-black pointer-events-none rounded-r-2xl z-[3]"
+                  className="absolute top-0 bottom-0 right-0 h-full max-w-[80%] overflow-hidden bg-transparent pointer-events-none rounded-r-2xl z-[3]"
                   style={{
                     aspectRatio: String(desktopVideoAspect),
                     width: 'auto'
@@ -1670,7 +1658,7 @@ export const SpecialSingleFeed: React.FC<SpecialSingleFeedProps> = ({
                   <div
                     key={`desktop-video-stage-${desktopShow.id}`}
                     style={stageTransformStyle}
-                    className="absolute inset-0 w-full h-full bg-black will-change-transform"
+                    className="absolute inset-0 w-full h-full bg-transparent will-change-transform"
                   >
                     <video
                       ref={(el) => {
@@ -1718,7 +1706,7 @@ export const SpecialSingleFeed: React.FC<SpecialSingleFeedProps> = ({
                       className={`absolute inset-0 w-full h-full object-cover z-[3] transition-opacity ${
                         isDesktopSlowFadeActive || isDesktopScrollBlackFade
                           ? 'duration-[850ms] ease-in-out'
-                          : 'duration-[540ms] ease-out'
+                          : 'duration-[820ms] ease-in-out'
                       } ${
                         isVideoPlaying && !isDesktopScrollBlackFade ? 'opacity-100' : 'opacity-0'
                       }`}
@@ -1876,7 +1864,11 @@ export const SpecialSingleFeed: React.FC<SpecialSingleFeedProps> = ({
             const isActive = idx === currentIndex;
             const isLastMobileCard = idx === mobileFeedShows.length - 1;
             const itemBackdrop = showItem.mobileSpecialSingleFeedUrl || showItem.backdropUrl2 || showItem.backdropUrl || showItem.posterLandscapeUrl;
-            const itemTrailer = showItem.trailerUrl || (showItem as any).streamUrl;
+            const itemTrailer =
+              showItem.mobileSpecialSingleFeedPreviewUrl?.trim() ||
+              showItem.specialSingleFeedPreviewUrl?.trim() ||
+              showItem.trailerUrl ||
+              (showItem as any).streamUrl;
 
             return (
               <div

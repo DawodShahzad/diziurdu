@@ -92,3 +92,44 @@ CREATE TABLE IF NOT EXISTS catalog_meta (
 );
 
 INSERT OR IGNORE INTO catalog_meta (id, version, updated_at) VALUES (1, 1, 0);
+
+-- TV Cross-Device Pairing Sessions (10-minute short-lived codes)
+CREATE TABLE IF NOT EXISTS tv_pair_sessions (
+  code TEXT PRIMARY KEY,
+  secret TEXT NOT NULL,
+  status TEXT NOT NULL DEFAULT 'pending',
+  created_at INTEGER NOT NULL,
+  expires_at INTEGER NOT NULL,
+  approved_at INTEGER,
+  tv_session_token TEXT,
+  uid TEXT,
+  email TEXT,
+  name TEXT,
+  picture TEXT
+);
+
+CREATE INDEX IF NOT EXISTS idx_tv_pair_sessions_expires_at
+  ON tv_pair_sessions (expires_at);
+
+-- Long-lived TV Sessions (stores ONLY SHA-256 hash of session token, never raw token)
+CREATE TABLE IF NOT EXISTS tv_sessions (
+  token_hash TEXT PRIMARY KEY,
+  uid TEXT NOT NULL,
+  email TEXT NOT NULL,
+  name TEXT,
+  picture TEXT,
+  created_at INTEGER NOT NULL,
+  expires_at INTEGER NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_tv_sessions_uid
+  ON tv_sessions (uid);
+
+-- Persistent rate-limit & PIN lockout counters
+CREATE TABLE IF NOT EXISTS rate_limits (
+  key TEXT PRIMARY KEY,
+  count INTEGER NOT NULL DEFAULT 0,
+  window_start INTEGER NOT NULL,
+  locked_until INTEGER NOT NULL DEFAULT 0
+);
+

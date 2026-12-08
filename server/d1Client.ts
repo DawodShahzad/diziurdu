@@ -122,6 +122,14 @@ interface LocalStoreShape {
       verified: boolean;
     }
   >;
+  rateLimits: Record<
+    string,
+    {
+      count: number;
+      windowStart: number;
+      lockedUntil: number;
+    }
+  >;
   catalogVersion: number;
   catalogUpdatedAt: number;
   catalogSlices: Partial<Record<CatalogSliceName, { payload: unknown; version: number; updatedAt: number }>>;
@@ -172,7 +180,7 @@ function enqueueD1Slot<T>(task: () => Promise<T>): Promise<T> {
   return result;
 }
 
-async function d1Query<T = Record<string, unknown>>(
+export async function d1Query<T = Record<string, unknown>>(
   sql: string,
   params: (string | number | null)[] = []
 ): Promise<T[]> {
@@ -242,7 +250,7 @@ async function d1Query<T = Record<string, unknown>>(
 let d1SchemaBootstrapped = false;
 let d1SchemaPromise: Promise<void> | null = null;
 
-async function ensureD1Schema(): Promise<void> {
+export async function ensureD1Schema(): Promise<void> {
   if (d1SchemaBootstrapped || !isLiveCloudflareD1Configured()) return;
   if (d1SchemaPromise) return d1SchemaPromise;
 
@@ -311,6 +319,7 @@ function readLocalStore(): LocalStoreShape {
         watchlist: parsed.watchlist || {},
         likes: parsed.likes || {},
         otpVerifications: parsed.otpVerifications || {},
+        rateLimits: parsed.rateLimits || {},
         catalogVersion: typeof parsed.catalogVersion === 'number' ? parsed.catalogVersion : 1,
         catalogUpdatedAt: typeof parsed.catalogUpdatedAt === 'number' ? parsed.catalogUpdatedAt : 0,
         catalogSlices: parsed.catalogSlices || {},
@@ -326,6 +335,7 @@ function readLocalStore(): LocalStoreShape {
     watchlist: {},
     likes: {},
     otpVerifications: {},
+    rateLimits: {},
     catalogVersion: 1,
     catalogUpdatedAt: 0,
     catalogSlices: {},
@@ -507,7 +517,7 @@ export async function getUserState(
 
     const progressDbRows = await d1Query<Record<string, any>>(
       `SELECT show_id, episode_key, show_title, season_number, episode_number, episode_id, episode_title,
-              video_url, video_source_type, thumbnail_url, current_time, raw_video_time, duration,
+              video_url, video_source_type, thumbnail_url, "current_time", raw_video_time, duration,
               progress_percent, completed, is_next_episode_prompt, updated_at
        FROM user_progress
        WHERE uid = ?
@@ -1275,29 +1285,145 @@ export async function saveCatalogSlice(
 }
 
 // =========================================================================
-// Salted Scrypt Hashing Helpers (Profile 4-Digit PIN + 4-Digit Email OTP)
+// Salted PBKDF2-SHA256 Hashing Helpers (Cross-compatible with Cloudflare Worker)
 // =========================================================================
 
-function hashFourDigitCode(code: string): string {
-  const salt = crypto.randomBytes(16).toString('hex');
-  const derived = crypto.scryptSync(code, salt, 32).toString('hex');
-  return `scrypt:${salt}:${derived}`;
+const PBKDF2_ITERATIONS = 100_000;
+
+function sha256Hex(value: string): string {
+  return crypto.createHash('sha256').update(value).digest('hex');
 }
 
-function verifyFourDigitCodeHash(code: string, storedHash: string): boolean {
-  if (!storedHash || !storedHash.startsWith('scrypt:')) return false;
-  const parts = storedHash.split(':');
-  if (parts.length !== 3) return false;
-  const [, salt, expectedHex] = parts;
-  if (!salt || !expectedHex) return false;
+function timingSafeHexEqual(aHex: string, bHex: string): boolean {
+  if (!aHex || !bHex || aHex.length !== bHex.length) return false;
   try {
-    const derived = crypto.scryptSync(code, salt, 32);
-    const expected = Buffer.from(expectedHex, 'hex');
-    if (derived.length !== expected.length) return false;
-    return crypto.timingSafeEqual(derived, expected);
+    return crypto.timingSafeEqual(Buffer.from(aHex, 'hex'), Buffer.from(bHex, 'hex'));
   } catch {
     return false;
   }
+}
+
+function hashFourDigitCode(code: string): string {
+  const salt = crypto.randomBytes(16).toString('hex');
+  const derived = crypto.pbkdf2Sync(code, salt, PBKDF2_ITERATIONS, 32, 'sha256').toString('hex');
+  return `pbkdf2:sha256:${PBKDF2_ITERATIONS}:${salt}:${derived}`;
+}
+
+function verifyFourDigitCodeHash(code: string, storedHash: string): boolean {
+  if (!storedHash) return false;
+  if (storedHash.startsWith('pbkdf2:sha256:')) {
+    const parts = storedHash.split(':');
+    if (parts.length !== 5) return false;
+    const iterations = Number(parts[2]);
+    const salt = parts[3];
+    const expectedHex = parts[4];
+    if (!Number.isFinite(iterations) || iterations < 1000 || !salt || !expectedHex) return false;
+    try {
+      const derived = crypto.pbkdf2Sync(code, salt, iterations, 32, 'sha256');
+      const expected = Buffer.from(expectedHex, 'hex');
+      if (derived.length !== expected.length) return false;
+      return crypto.timingSafeEqual(derived, expected);
+    } catch {
+      return false;
+    }
+  }
+  if (storedHash.startsWith('scrypt:')) {
+    const parts = storedHash.split(':');
+    if (parts.length !== 3) return false;
+    const [, salt, expectedHex] = parts;
+    if (!salt || !expectedHex) return false;
+    try {
+      const derived = crypto.scryptSync(code, salt, 32);
+      const expected = Buffer.from(expectedHex, 'hex');
+      if (derived.length !== expected.length) return false;
+      return crypto.timingSafeEqual(derived, expected);
+    } catch {
+      return false;
+    }
+  }
+  return false;
+}
+
+// =========================================================================
+// Rate Limiting & Brute-Force Protection (Cloudflare D1 + Local Fallback)
+// =========================================================================
+
+const PIN_MAX_FAILURES = 5;
+const PIN_LOCKOUT_MS = 15 * 60 * 1000; // 15 minutes
+
+async function clearRateLimitKey(key: string): Promise<void> {
+  if (isLiveCloudflareD1Configured()) {
+    await ensureD1Schema();
+    await d1Query(`DELETE FROM rate_limits WHERE key = ?`, [key]);
+    return;
+  }
+  const store = readLocalStore();
+  if (store.rateLimits[key]) {
+    delete store.rateLimits[key];
+    persistLocalStore();
+  }
+}
+
+export async function consumeIpRateLimit(
+  bucket: string,
+  rawIp: string,
+  maxRequests: number,
+  windowMs: number
+): Promise<{ allowed: boolean; retryAfterSeconds?: number }> {
+  const cleanIp = (rawIp || 'unknown').trim() || 'unknown';
+  const key = `${bucket}:${sha256Hex(cleanIp).slice(0, 32)}`;
+  const now = Date.now();
+
+  if (isLiveCloudflareD1Configured()) {
+    await ensureD1Schema();
+    const rows = await d1Query<{ count: number; window_start: number; locked_until: number }>(
+      `SELECT count, window_start, locked_until FROM rate_limits WHERE key = ? LIMIT 1`,
+      [key]
+    );
+    const existing = rows[0];
+    if (existing && Number(existing.window_start) + windowMs > now) {
+      const count = Number(existing.count) || 0;
+      if (count >= maxRequests) {
+        const retryAfterSeconds = Math.max(
+          1,
+          Math.ceil((Number(existing.window_start) + windowMs - now) / 1000)
+        );
+        return { allowed: false, retryAfterSeconds };
+      }
+      await d1Query(`UPDATE rate_limits SET count = count + 1 WHERE key = ?`, [key]);
+      return { allowed: true };
+    }
+
+    await d1Query(
+      `INSERT INTO rate_limits (key, count, window_start, locked_until)
+       VALUES (?, 1, ?, 0)
+       ON CONFLICT(key) DO UPDATE SET
+         count = 1,
+         window_start = excluded.window_start,
+         locked_until = 0`,
+      [key, now]
+    );
+    return { allowed: true };
+  }
+
+  const store = readLocalStore();
+  const existing = store.rateLimits[key];
+  if (existing && existing.windowStart + windowMs > now) {
+    if (existing.count >= maxRequests) {
+      const retryAfterSeconds = Math.max(
+        1,
+        Math.ceil((existing.windowStart + windowMs - now) / 1000)
+      );
+      return { allowed: false, retryAfterSeconds };
+    }
+    existing.count += 1;
+    persistLocalStore();
+    return { allowed: true };
+  }
+
+  store.rateLimits[key] = { count: 1, windowStart: now, lockedUntil: 0 };
+  persistLocalStore();
+  return { allowed: true };
 }
 
 // =========================================================================
@@ -1319,14 +1445,15 @@ export async function setUserProfilePin(
   if (isLiveCloudflareD1Configured()) {
     await ensureD1Schema();
     await d1Query(
-      `INSERT INTO users (uid, email, display_name, handle, avatar_url, whatsapp, profile_lock_enabled, profile_lock_hash, created_at, updated_at)
-       VALUES (?, ?, ?, '', '', '', 1, ?, ?, ?)
+      `INSERT INTO users (uid, email, display_name, handle, gender, avatar_url, whatsapp, profile_lock_enabled, profile_lock_hash, created_at, updated_at)
+       VALUES (?, ?, ?, '', '', '', '', 1, ?, ?, ?)
        ON CONFLICT(uid) DO UPDATE SET
          profile_lock_enabled = 1,
          profile_lock_hash = excluded.profile_lock_hash,
          updated_at = excluded.updated_at`,
       [uid, tokenEmail, tokenName, pinHash, now, now]
     );
+    await clearRateLimitKey(`pin:${uid}`);
     return { enabled: true };
   }
 
@@ -1336,6 +1463,7 @@ export async function setUserProfilePin(
     email: tokenEmail,
     displayName: tokenName,
     handle: '',
+    gender: '',
     avatarUrl: '',
     whatsapp: '',
     profileLockEnabled: false,
@@ -1349,36 +1477,144 @@ export async function setUserProfilePin(
     profileLockHash: pinHash,
     updatedAt: now,
   };
+  delete store.rateLimits[`pin:${uid}`];
   persistLocalStore();
   return { enabled: true };
 }
 
-export async function verifyUserProfilePin(uid: string, pin: string): Promise<boolean> {
-  if (!/^\d{4}$/.test(pin)) return false;
+export async function verifyUserProfilePinWithStatus(
+  uid: string,
+  pin: string
+): Promise<{ valid: boolean; locked?: boolean; retryAfterSeconds?: number; error?: string }> {
+  const rateKey = `pin:${uid}`;
+  const now = Date.now();
 
   if (isLiveCloudflareD1Configured()) {
     await ensureD1Schema();
+    const limitRows = await d1Query<{ count: number; window_start: number; locked_until: number }>(
+      `SELECT count, window_start, locked_until FROM rate_limits WHERE key = ? LIMIT 1`,
+      [rateKey]
+    );
+    const limitRow = limitRows[0];
+    if (limitRow && Number(limitRow.locked_until) > now) {
+      const retryAfterSeconds = Math.max(
+        1,
+        Math.ceil((Number(limitRow.locked_until) - now) / 1000)
+      );
+      return {
+        valid: false,
+        locked: true,
+        retryAfterSeconds,
+        error: 'Too many incorrect PIN attempts. Please try again later.',
+      };
+    }
+
     const rows = await d1Query<{ profile_lock_hash: string | null; profile_lock_enabled: number }>(
       `SELECT profile_lock_hash, profile_lock_enabled FROM users WHERE uid = ? LIMIT 1`,
       [uid]
     );
     const row = rows[0];
-    if (!row || !row.profile_lock_enabled || !row.profile_lock_hash) return false;
-    return verifyFourDigitCodeHash(pin, row.profile_lock_hash);
+    if (!row || !row.profile_lock_enabled || !row.profile_lock_hash) {
+      return { valid: false };
+    }
+
+    const valid = /^\d{4}$/.test(pin) && verifyFourDigitCodeHash(pin, row.profile_lock_hash);
+    if (valid) {
+      if (limitRow) {
+        await d1Query(`DELETE FROM rate_limits WHERE key = ?`, [rateKey]);
+      }
+      return { valid: true };
+    }
+
+    const windowFresh = Boolean(limitRow && Number(limitRow.window_start) + PIN_LOCKOUT_MS > now);
+    const nextCount = windowFresh ? (Number(limitRow!.count) || 0) + 1 : 1;
+    const windowStart = windowFresh ? Number(limitRow!.window_start) : now;
+    const lockedUntil = nextCount >= PIN_MAX_FAILURES ? now + PIN_LOCKOUT_MS : 0;
+
+    await d1Query(
+      `INSERT INTO rate_limits (key, count, window_start, locked_until)
+       VALUES (?, ?, ?, ?)
+       ON CONFLICT(key) DO UPDATE SET
+         count = excluded.count,
+         window_start = excluded.window_start,
+         locked_until = excluded.locked_until`,
+      [rateKey, nextCount, windowStart, lockedUntil]
+    );
+
+    if (lockedUntil > 0) {
+      return {
+        valid: false,
+        locked: true,
+        retryAfterSeconds: Math.ceil(PIN_LOCKOUT_MS / 1000),
+        error: 'Too many incorrect PIN attempts. Please try again later.',
+      };
+    }
+    return { valid: false };
   }
 
   const store = readLocalStore();
+  const limitRow = store.rateLimits[rateKey];
+  if (limitRow && limitRow.lockedUntil > now) {
+    const retryAfterSeconds = Math.max(1, Math.ceil((limitRow.lockedUntil - now) / 1000));
+    return {
+      valid: false,
+      locked: true,
+      retryAfterSeconds,
+      error: 'Too many incorrect PIN attempts. Please try again later.',
+    };
+  }
+
   const u = store.users[uid];
-  if (!u || !u.profileLockEnabled || !u.profileLockHash) return false;
-  return verifyFourDigitCodeHash(pin, u.profileLockHash);
+  if (!u || !u.profileLockEnabled || !u.profileLockHash) {
+    return { valid: false };
+  }
+
+  const valid = /^\d{4}$/.test(pin) && verifyFourDigitCodeHash(pin, u.profileLockHash);
+  if (valid) {
+    if (limitRow) {
+      delete store.rateLimits[rateKey];
+      persistLocalStore();
+    }
+    return { valid: true };
+  }
+
+  const windowFresh = Boolean(limitRow && limitRow.windowStart + PIN_LOCKOUT_MS > now);
+  const nextCount = windowFresh ? limitRow!.count + 1 : 1;
+  const windowStart = windowFresh ? limitRow!.windowStart : now;
+  const lockedUntil = nextCount >= PIN_MAX_FAILURES ? now + PIN_LOCKOUT_MS : 0;
+  store.rateLimits[rateKey] = { count: nextCount, windowStart, lockedUntil };
+  persistLocalStore();
+
+  if (lockedUntil > 0) {
+    return {
+      valid: false,
+      locked: true,
+      retryAfterSeconds: Math.ceil(PIN_LOCKOUT_MS / 1000),
+      error: 'Too many incorrect PIN attempts. Please try again later.',
+    };
+  }
+  return { valid: false };
+}
+
+export async function verifyUserProfilePin(uid: string, pin: string): Promise<boolean> {
+  const res = await verifyUserProfilePinWithStatus(uid, pin);
+  return res.valid;
 }
 
 export async function disableUserProfilePin(
   uid: string,
   currentPin: string
-): Promise<{ disabled: boolean; error?: string }> {
-  const valid = await verifyUserProfilePin(uid, currentPin);
-  if (!valid) {
+): Promise<{ disabled: boolean; locked?: boolean; retryAfterSeconds?: number; error?: string }> {
+  const check = await verifyUserProfilePinWithStatus(uid, currentPin);
+  if (check.locked) {
+    return {
+      disabled: false,
+      locked: true,
+      retryAfterSeconds: check.retryAfterSeconds,
+      error: check.error || 'Too many incorrect PIN attempts. Please try again later.',
+    };
+  }
+  if (!check.valid) {
     return { disabled: false, error: 'Incorrect PIN. Please try again.' };
   }
   const now = Date.now();
@@ -1388,6 +1624,7 @@ export async function disableUserProfilePin(
       `UPDATE users SET profile_lock_enabled = 0, profile_lock_hash = NULL, updated_at = ? WHERE uid = ?`,
       [now, uid]
     );
+    await clearRateLimitKey(`pin:${uid}`);
     return { disabled: true };
   }
 
@@ -1396,8 +1633,9 @@ export async function disableUserProfilePin(
     store.users[uid].profileLockEnabled = false;
     store.users[uid].profileLockHash = '';
     store.users[uid].updatedAt = now;
-    persistLocalStore();
   }
+  delete store.rateLimits[`pin:${uid}`];
+  persistLocalStore();
   return { disabled: true };
 }
 
@@ -1422,6 +1660,7 @@ export async function resetUserProfilePin(
       `UPDATE users SET profile_lock_enabled = 0, profile_lock_hash = NULL, updated_at = ? WHERE uid = ?`,
       [now, uid]
     );
+    await clearRateLimitKey(`pin:${uid}`);
     return { enabled: false };
   }
 
@@ -1430,39 +1669,22 @@ export async function resetUserProfilePin(
     store.users[uid].profileLockEnabled = false;
     store.users[uid].profileLockHash = '';
     store.users[uid].updatedAt = now;
-    persistLocalStore();
   }
+  delete store.rateLimits[`pin:${uid}`];
+  persistLocalStore();
   return { enabled: false };
 }
 
 // =========================================================================
-// 4-Digit Email OTP Verification (Sign-Up & Profile PIN Reset)
+// 4-Digit Email OTP Verification (Persisted in Cloudflare D1 / Local Fallback)
 // =========================================================================
 
 export type OtpPurpose = 'signup' | 'pin_reset';
 
 const OTP_TTL_MS = 10 * 60 * 1000; // 10 minutes
+const OTP_VERIFIED_GRACE_MS = 30 * 60 * 1000; // 30 minutes
 const OTP_RESEND_COOLDOWN_MS = 20 * 1000; // 20 seconds
 const OTP_MAX_ATTEMPTS = 5;
-
-interface EphemeralOtpRecord {
-  email: string;
-  purpose: OtpPurpose;
-  codeHash: string;
-  expiresAt: number;
-  attempts: number;
-  lastSentAt: number;
-}
-
-// Ephemeral 10-minute OTP codes live in fast server memory (0 D1 REST calls, 0 free-tier writes, immune to D1 429 bursts)
-const ephemeralOtpStore = new Map<string, EphemeralOtpRecord>();
-
-function pruneExpiredOtps(now: number): void {
-  if (ephemeralOtpStore.size < 64) return;
-  for (const [k, rec] of ephemeralOtpStore.entries()) {
-    if (rec.expiresAt < now) ephemeralOtpStore.delete(k);
-  }
-}
 
 async function deliverOtpEmail(
   email: string,
@@ -1499,28 +1721,35 @@ async function deliverOtpEmail(
   `;
 
   if (resendKey) {
-    const res = await fetch('https://api.resend.com/emails', {
-      method: 'POST',
-      headers: {
-        Authorization: `Bearer ${resendKey}`,
-        'Content-Type': 'application/json',
-      },
-      body: JSON.stringify({
-        from: fromEmail,
-        to: [email],
-        subject,
-        html,
-      }),
-    });
+    let res: globalThis.Response;
+    try {
+      res = await fetch('https://api.resend.com/emails', {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${resendKey}`,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({
+          from: fromEmail,
+          to: [email],
+          subject,
+          html,
+        }),
+      });
+    } catch (err) {
+      console.warn('[OTP] Resend network error:', err);
+      throw new Error('Failed to send verification email. Please try again.');
+    }
 
     if (res.ok) {
       return { delivery: 'email' };
     }
     const errText = await res.text().catch(() => '');
     console.warn(`[OTP] Resend delivery failed (${res.status}):`, errText.slice(0, 200));
+    throw new Error('Failed to send verification email. Please try again.');
   }
 
-  // When RESEND_API_KEY is not configured yet, return dev_preview so user can verify immediately in preview
+  // Only when RESEND_API_KEY is NOT configured, return dev_preview for local preview
   return { delivery: 'dev_preview', devCode: code };
 }
 
@@ -1533,6 +1762,7 @@ export async function createAndSendEmailOtp(
   delivery?: 'email' | 'dev_preview';
   devCode?: string;
   retryAfterSeconds?: number;
+  deliveryFailed?: boolean;
   error?: string;
 }> {
   const email = rawEmail.trim().toLowerCase();
@@ -1540,10 +1770,60 @@ export async function createAndSendEmailOtp(
     return { sent: false, error: 'Please enter a valid email address.' };
   }
   const now = Date.now();
-  pruneExpiredOtps(now);
 
+  if (isLiveCloudflareD1Configured()) {
+    await ensureD1Schema();
+    const prevRows = await d1Query<{ last_sent_at: number }>(
+      `SELECT last_sent_at FROM otp_verifications WHERE email = ? AND purpose = ? LIMIT 1`,
+      [email, purpose]
+    );
+    const prev = prevRows[0];
+    if (prev && now - Number(prev.last_sent_at) < OTP_RESEND_COOLDOWN_MS) {
+      const waitSec = Math.ceil((OTP_RESEND_COOLDOWN_MS - (now - Number(prev.last_sent_at))) / 1000);
+      return {
+        sent: false,
+        retryAfterSeconds: waitSec,
+        error: `Please wait ${waitSec}s before requesting a new code.`,
+      };
+    }
+
+    const code = String(crypto.randomInt(1000, 10000));
+    const codeHash = hashFourDigitCode(code);
+    const expiresAt = now + OTP_TTL_MS;
+
+    let sentInfo: { delivery: 'email' | 'dev_preview'; devCode?: string };
+    try {
+      sentInfo = await deliverOtpEmail(email, code, purpose, platformName);
+    } catch (err: any) {
+      return {
+        sent: false,
+        deliveryFailed: true,
+        error: err?.message || 'Failed to send verification email. Please try again.',
+      };
+    }
+
+    await d1Query(
+      `INSERT INTO otp_verifications (email, purpose, code_hash, expires_at, attempts, last_sent_at, verified)
+       VALUES (?, ?, ?, ?, 0, ?, 0)
+       ON CONFLICT(email, purpose) DO UPDATE SET
+         code_hash = excluded.code_hash,
+         expires_at = excluded.expires_at,
+         attempts = 0,
+         last_sent_at = excluded.last_sent_at,
+         verified = 0`,
+      [email, purpose, codeHash, expiresAt, now]
+    );
+
+    return {
+      sent: true,
+      delivery: sentInfo.delivery,
+      ...(sentInfo.devCode ? { devCode: sentInfo.devCode } : {}),
+    };
+  }
+
+  const store = readLocalStore();
   const key = `${email}::${purpose}`;
-  const prev = ephemeralOtpStore.get(key);
+  const prev = store.otpVerifications[key];
   if (prev && now - prev.lastSentAt < OTP_RESEND_COOLDOWN_MS) {
     const waitSec = Math.ceil((OTP_RESEND_COOLDOWN_MS - (now - prev.lastSentAt)) / 1000);
     return {
@@ -1557,20 +1837,32 @@ export async function createAndSendEmailOtp(
   const codeHash = hashFourDigitCode(code);
   const expiresAt = now + OTP_TTL_MS;
 
-  ephemeralOtpStore.set(key, {
+  let sentInfo: { delivery: 'email' | 'dev_preview'; devCode?: string };
+  try {
+    sentInfo = await deliverOtpEmail(email, code, purpose, platformName);
+  } catch (err: any) {
+    return {
+      sent: false,
+      deliveryFailed: true,
+      error: err?.message || 'Failed to send verification email. Please try again.',
+    };
+  }
+
+  store.otpVerifications[key] = {
     email,
     purpose,
     codeHash,
     expiresAt,
     attempts: 0,
     lastSentAt: now,
-  });
+    verified: false,
+  };
+  persistLocalStore();
 
-  const sentInfo = await deliverOtpEmail(email, code, purpose, platformName);
   return {
     sent: true,
     delivery: sentInfo.delivery,
-    devCode: sentInfo.devCode,
+    ...(sentInfo.devCode ? { devCode: sentInfo.devCode } : {}),
   };
 }
 
@@ -1578,21 +1870,63 @@ export async function verifyEmailOtp(
   rawEmail: string,
   purpose: OtpPurpose,
   code: string
-): Promise<{ verified: boolean; error?: string }> {
+): Promise<{ verified: boolean; verificationToken?: string; error?: string }> {
   const email = rawEmail.trim().toLowerCase();
   const cleanCode = code.trim();
-  if (!/^\d{4}$/.test(cleanCode)) {
+  if (!email || !/^\d{4}$/.test(cleanCode)) {
     return { verified: false, error: 'Please enter the 4-digit verification code.' };
   }
   const now = Date.now();
-  const key = `${email}::${purpose}`;
-  const row = ephemeralOtpStore.get(key);
 
-  if (!row) {
+  if (isLiveCloudflareD1Configured()) {
+    await ensureD1Schema();
+    const rows = await d1Query<{
+      code_hash: string;
+      expires_at: number;
+      attempts: number;
+      verified: number;
+    }>(
+      `SELECT code_hash, expires_at, attempts, verified FROM otp_verifications WHERE email = ? AND purpose = ? LIMIT 1`,
+      [email, purpose]
+    );
+    const row = rows[0];
+    if (!row || Number(row.verified) === 1) {
+      return { verified: false, error: 'No verification code found. Please request a new code.' };
+    }
+    if (Number(row.expires_at) < now) {
+      await d1Query(`DELETE FROM otp_verifications WHERE email = ? AND purpose = ?`, [email, purpose]);
+      return { verified: false, error: 'Verification code expired. Please request a new code.' };
+    }
+    if (Number(row.attempts) >= OTP_MAX_ATTEMPTS) {
+      return { verified: false, error: 'Too many incorrect attempts. Please request a new code.' };
+    }
+    if (!verifyFourDigitCodeHash(cleanCode, String(row.code_hash || ''))) {
+      await d1Query(
+        `UPDATE otp_verifications SET attempts = attempts + 1 WHERE email = ? AND purpose = ?`,
+        [email, purpose]
+      );
+      return { verified: false, error: 'Incorrect 4-digit code. Please try again.' };
+    }
+
+    const verificationToken = `otpver_${crypto.randomBytes(24).toString('hex')}`;
+    const storedTokenHash = `tok:${sha256Hex(verificationToken)}`;
+    await d1Query(
+      `UPDATE otp_verifications SET verified = 1, code_hash = ?, expires_at = ? WHERE email = ? AND purpose = ?`,
+      [storedTokenHash, now + OTP_VERIFIED_GRACE_MS, email, purpose]
+    );
+    return { verified: true, verificationToken };
+  }
+
+  const store = readLocalStore();
+  const key = `${email}::${purpose}`;
+  const row = store.otpVerifications[key];
+
+  if (!row || row.verified) {
     return { verified: false, error: 'No verification code found. Please request a new code.' };
   }
   if (row.expiresAt < now) {
-    ephemeralOtpStore.delete(key);
+    delete store.otpVerifications[key];
+    persistLocalStore();
     return { verified: false, error: 'Verification code expired. Please request a new code.' };
   }
   if (row.attempts >= OTP_MAX_ATTEMPTS) {
@@ -1600,12 +1934,144 @@ export async function verifyEmailOtp(
   }
   if (!verifyFourDigitCodeHash(cleanCode, row.codeHash)) {
     row.attempts += 1;
+    persistLocalStore();
     return { verified: false, error: 'Incorrect 4-digit code. Please try again.' };
   }
 
-  // Consume OTP immediately on successful verification
-  ephemeralOtpStore.delete(key);
-  return { verified: true };
+  const verificationToken = `otpver_${crypto.randomBytes(24).toString('hex')}`;
+  row.verified = true;
+  row.codeHash = `tok:${sha256Hex(verificationToken)}`;
+  row.expiresAt = now + OTP_VERIFIED_GRACE_MS;
+  persistLocalStore();
+  return { verified: true, verificationToken };
+}
+
+export async function assertSignupOtpVerifiedIfPending(
+  rawEmail: string,
+  firebaseEmailVerified: boolean,
+  otpVerificationToken?: string
+): Promise<{ ok: boolean; error?: string }> {
+  const email = rawEmail.trim().toLowerCase();
+  if (!email) return { ok: true };
+  const now = Date.now();
+
+  if (isLiveCloudflareD1Configured()) {
+    await ensureD1Schema();
+    const rows = await d1Query<{ code_hash: string; expires_at: number; verified: number }>(
+      `SELECT code_hash, expires_at, verified FROM otp_verifications WHERE email = ? AND purpose = 'signup' LIMIT 1`,
+      [email]
+    );
+    const row = rows[0];
+    if (!row) return { ok: true };
+
+    if (Number(row.expires_at) < now) {
+      await d1Query(`DELETE FROM otp_verifications WHERE email = ? AND purpose = 'signup'`, [email]);
+      return { ok: true };
+    }
+
+    if (firebaseEmailVerified) {
+      if (Number(row.verified) === 1) {
+        await d1Query(`DELETE FROM otp_verifications WHERE email = ? AND purpose = 'signup'`, [email]);
+      }
+      return { ok: true };
+    }
+
+    if (Number(row.verified) !== 1) {
+      return { ok: false, error: 'Please verify your email verification code first.' };
+    }
+
+    if (otpVerificationToken && typeof row.code_hash === 'string' && row.code_hash.startsWith('tok:')) {
+      if (!timingSafeHexEqual(sha256Hex(otpVerificationToken.trim()), row.code_hash.slice(4))) {
+        return { ok: false, error: 'Invalid email verification token.' };
+      }
+    }
+
+    await d1Query(`DELETE FROM otp_verifications WHERE email = ? AND purpose = 'signup'`, [email]);
+    return { ok: true };
+  }
+
+  const store = readLocalStore();
+  const key = `${email}::signup`;
+  const row = store.otpVerifications[key];
+  if (!row) return { ok: true };
+
+  if (row.expiresAt < now) {
+    delete store.otpVerifications[key];
+    persistLocalStore();
+    return { ok: true };
+  }
+
+  if (firebaseEmailVerified) {
+    if (row.verified) {
+      delete store.otpVerifications[key];
+      persistLocalStore();
+    }
+    return { ok: true };
+  }
+
+  if (!row.verified) {
+    return { ok: false, error: 'Please verify your email verification code first.' };
+  }
+
+  if (otpVerificationToken && row.codeHash.startsWith('tok:')) {
+    if (!timingSafeHexEqual(sha256Hex(otpVerificationToken.trim()), row.codeHash.slice(4))) {
+      return { ok: false, error: 'Invalid email verification token.' };
+    }
+  }
+
+  delete store.otpVerifications[key];
+  persistLocalStore();
+  return { ok: true };
+}
+
+export async function consumeVerifiedPinResetOtp(
+  rawEmail: string,
+  otpVerificationToken?: string
+): Promise<{ ok: boolean; error?: string }> {
+  const email = rawEmail.trim().toLowerCase();
+  if (!email) {
+    return { ok: false, error: 'Account email is required for OTP verification.' };
+  }
+  const now = Date.now();
+
+  if (isLiveCloudflareD1Configured()) {
+    await ensureD1Schema();
+    const rows = await d1Query<{ code_hash: string; expires_at: number; verified: number }>(
+      `SELECT code_hash, expires_at, verified FROM otp_verifications WHERE email = ? AND purpose = 'pin_reset' LIMIT 1`,
+      [email]
+    );
+    const row = rows[0];
+    if (!row || Number(row.verified) !== 1 || Number(row.expires_at) < now) {
+      return { ok: false, error: 'Please verify your 4-digit PIN reset code first.' };
+    }
+    if (
+      otpVerificationToken &&
+      typeof row.code_hash === 'string' &&
+      row.code_hash.startsWith('tok:') &&
+      !timingSafeHexEqual(sha256Hex(otpVerificationToken.trim()), row.code_hash.slice(4))
+    ) {
+      return { ok: false, error: 'Invalid PIN reset verification token.' };
+    }
+    await d1Query(`DELETE FROM otp_verifications WHERE email = ? AND purpose = 'pin_reset'`, [email]);
+    return { ok: true };
+  }
+
+  const store = readLocalStore();
+  const key = `${email}::pin_reset`;
+  const row = store.otpVerifications[key];
+  if (!row || !row.verified || row.expiresAt < now) {
+    return { ok: false, error: 'Please verify your 4-digit PIN reset code first.' };
+  }
+  if (
+    otpVerificationToken &&
+    row.codeHash.startsWith('tok:') &&
+    !timingSafeHexEqual(sha256Hex(otpVerificationToken.trim()), row.codeHash.slice(4))
+  ) {
+    return { ok: false, error: 'Invalid PIN reset verification token.' };
+  }
+  delete store.otpVerifications[key];
+  persistLocalStore();
+  return { ok: true };
 }
 
 // =========================================================================
@@ -1614,22 +2080,24 @@ export async function verifyEmailOtp(
 
 export async function deleteUserAccountData(uid: string, email = ''): Promise<void> {
   const cleanEmail = email.trim().toLowerCase();
-  if (cleanEmail) {
-    ephemeralOtpStore.delete(`${cleanEmail}::signup`);
-    ephemeralOtpStore.delete(`${cleanEmail}::pin_reset`);
-  }
 
   if (isLiveCloudflareD1Configured()) {
     await ensureD1Schema();
     await d1Query(`DELETE FROM user_progress WHERE uid = ?`, [uid]);
     await d1Query(`DELETE FROM user_watchlist WHERE uid = ?`, [uid]);
     await d1Query(`DELETE FROM user_likes WHERE uid = ?`, [uid]);
+    await d1Query(`DELETE FROM tv_sessions WHERE uid = ?`, [uid]);
+    await d1Query(`DELETE FROM rate_limits WHERE key = ?`, [`pin:${uid}`]);
+    if (cleanEmail) {
+      await d1Query(`DELETE FROM otp_verifications WHERE email = ?`, [cleanEmail]);
+    }
     await d1Query(`DELETE FROM users WHERE uid = ?`, [uid]);
     return;
   }
 
   const store = readLocalStore();
   delete store.users[uid];
+  delete store.rateLimits[`pin:${uid}`];
   for (const k of Object.keys(store.progress)) {
     if (store.progress[k].uid === uid) delete store.progress[k];
   }
@@ -1646,4 +2114,5 @@ export async function deleteUserAccountData(uid: string, email = ''): Promise<vo
   }
   persistLocalStore();
 }
+
 

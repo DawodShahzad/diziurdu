@@ -4,6 +4,7 @@ interface ModernRankNumberProps {
   rank: number;
   className?: string;
   fillColor?: string;
+  fillOpacity?: number;
   strokeColor?: string;
   strokeWidth?: number;
   strokeLinejoin?: 'round' | 'miter' | 'bevel';
@@ -20,6 +21,7 @@ export const ModernRankNumber: React.FC<ModernRankNumberProps> = ({
   rank,
   className = '',
   fillColor = '#141414',
+  fillOpacity = 1,
   strokeColor = '#73737a',
   strokeWidth = 6,
   strokeLinejoin = 'round',
@@ -34,6 +36,7 @@ export const ModernRankNumber: React.FC<ModernRankNumberProps> = ({
 
   const sharedTextProps: React.SVGProps<SVGTextElement> = {
     fill: fillColor,
+    fillOpacity,
     stroke: resolvedStroke,
     strokeWidth,
     strokeLinejoin,

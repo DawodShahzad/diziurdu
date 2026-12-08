@@ -27,6 +27,7 @@ interface HeroRecommendationProps {
   isMobile?: boolean;
   mobileRecommendationStyle?: 'portrait' | 'landscape' | 'poster_no_preview';
   useNoPreviewButtonsFor2x3Recommendation?: boolean;
+  onBackdropReady?: () => void;
 }
 
 export const HeroRecommendation: React.FC<HeroRecommendationProps> = ({
@@ -42,7 +43,8 @@ export const HeroRecommendation: React.FC<HeroRecommendationProps> = ({
   onToggleGlobalMute,
   isMobile,
   mobileRecommendationStyle = 'portrait',
-  useNoPreviewButtonsFor2x3Recommendation = false
+  useNoPreviewButtonsFor2x3Recommendation = false,
+  onBackdropReady
 }) => {
   const isEffectivelyPaused = isPaused || isPausedByModal || isPausedByFeedHover;
   const [shouldLoadPreview, setShouldLoadPreview] = useState<boolean>(false);
@@ -143,8 +145,9 @@ export const HeroRecommendation: React.FC<HeroRecommendationProps> = ({
     return () => ro.disconnect();
   }, [show.id, isLandscapeMobile, isMobileLayout]);
 
+  const recommendationVideoUrl = show.recommendationPreviewUrl?.trim() || show.trailerUrl;
   const isHeroPreviewSupported =
-    !isPortraitMobile && !isPosterNoPreviewMobile && Boolean(show.trailerUrl);
+    !isPortraitMobile && !isPosterNoPreviewMobile && Boolean(recommendationVideoUrl);
   const isHeroPreviewEligible = Boolean(
     isHeroPreviewSupported && isIntersecting && !isEffectivelyPaused && !isPreviewEnded
   );
@@ -232,6 +235,14 @@ export const HeroRecommendation: React.FC<HeroRecommendationProps> = ({
 
   const [isBackdropLoaded, setIsBackdropLoaded] = useState<boolean>(false);
   const imgRef = useRef<HTMLImageElement>(null);
+  const reportedBackdropReadyRef = useRef<boolean>(false);
+
+  useEffect(() => {
+    if (isBackdropLoaded && !reportedBackdropReadyRef.current) {
+      reportedBackdropReadyRef.current = true;
+      onBackdropReady?.();
+    }
+  }, [isBackdropLoaded, onBackdropReady]);
 
   useEffect(() => {
     // Reset state when show changes
@@ -330,7 +341,7 @@ export const HeroRecommendation: React.FC<HeroRecommendationProps> = ({
       isEffectivelyPaused ||
       !shouldLoadPreview ||
       isPreviewEnded ||
-      !show.trailerUrl
+      !recommendationVideoUrl
     ) {
       setIsVideoPlaying(false);
       return;
@@ -338,7 +349,7 @@ export const HeroRecommendation: React.FC<HeroRecommendationProps> = ({
     const video = videoRef.current;
     if (!video) return;
 
-    const cleanup = attachHlsVideo(video, show.trailerUrl, {
+    const cleanup = attachHlsVideo(video, recommendationVideoUrl, {
       autoPlay: false,
       muted: isMuted,
       onLoaded: () => {
@@ -372,7 +383,7 @@ export const HeroRecommendation: React.FC<HeroRecommendationProps> = ({
       setIsVideoPlaying(false);
       if (cleanup) cleanup();
     };
-  }, [shouldLoadPreview, isPreviewEnded, show.trailerUrl, isPortraitMobile, isPosterNoPreviewMobile, isMobileLandscapeOrientation, isEffectivelyPaused]);
+  }, [shouldLoadPreview, isPreviewEnded, recommendationVideoUrl, isPortraitMobile, isPosterNoPreviewMobile, isMobileLandscapeOrientation, isEffectivelyPaused]);
 
   // Sync mute state directly without restarting video playback
   useEffect(() => {
@@ -650,6 +661,9 @@ export const HeroRecommendation: React.FC<HeroRecommendationProps> = ({
 
   const getTagline = (s: Show) => {
     if (!s) return '';
+    if (s.recommendationAnnouncement && s.recommendationAnnouncement.trim()) {
+      return s.recommendationAnnouncement.trim();
+    }
     if (s.announcementPill && s.announcementPill.trim()) return s.announcementPill.trim();
     return s.shortDescription || 'Watch Now';
   };
@@ -718,7 +732,7 @@ export const HeroRecommendation: React.FC<HeroRecommendationProps> = ({
               ? `${show.seasons?.length || 1} ${(show.seasons?.length || 1) === 1 ? 'Season' : 'Seasons'}`
               : show.durationOrSeasons || 'Movie';
           const landscapeAnnouncement =
-            show.announcementPill || show.shortDescription || show.synopsis;
+            show.recommendationAnnouncement?.trim() || show.announcementPill || show.shortDescription || show.synopsis;
 
           return (
             <div
@@ -745,7 +759,7 @@ export const HeroRecommendation: React.FC<HeroRecommendationProps> = ({
                   }`}
                 />
 
-                {shouldLoadPreview && !videoError && !isPreviewEnded && show.trailerUrl && (
+                {shouldLoadPreview && !videoError && !isPreviewEnded && recommendationVideoUrl && (
                   <video
                     ref={videoRef}
                     poster={landscapeSpecialBackdrop}
@@ -879,6 +893,8 @@ export const HeroRecommendation: React.FC<HeroRecommendationProps> = ({
               src={show.mobileNoPreviewPosterHeroUrl || show.posterVerticalUrl || show.posterUrl || show.posterLandscapeUrl || backdropSrc}
               fallbackTitle={show.title}
               hideFallback={true}
+              onLoad={() => setIsBackdropLoaded(true)}
+              onError={() => setIsBackdropLoaded(true)}
               className="absolute inset-0 w-full h-full object-cover object-top"
             />
 
@@ -970,6 +986,8 @@ export const HeroRecommendation: React.FC<HeroRecommendationProps> = ({
               src={show.mobileNoPreviewCard2x3Url || show.mobileRecommendation9x16BackdropUrl || show.posterVerticalUrl || show.posterLandscapeUrl || backdropSrc}
               fallbackTitle={show.title}
               hideFallback={true}
+              onLoad={() => setIsBackdropLoaded(true)}
+              onError={() => setIsBackdropLoaded(true)}
               className="absolute inset-0 w-full h-full object-cover object-center"
             />
 
@@ -1119,7 +1137,7 @@ export const HeroRecommendation: React.FC<HeroRecommendationProps> = ({
               />
 
               {/* Optional Video Preview Overlay */}
-              {shouldLoadPreview && !videoError && !isPreviewEnded && show.trailerUrl && (
+              {shouldLoadPreview && !videoError && !isPreviewEnded && recommendationVideoUrl && (
                 <video
                   ref={videoRef}
                   poster={backdropSrc}

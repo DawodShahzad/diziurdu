@@ -48,6 +48,7 @@ export const DesktopTop10Page: React.FC<DesktopTop10PageProps> = ({
           <ModernRankNumber
             rank={rank}
             fillColor="#111114"
+            fillOpacity={0.5}
             strokeColor="#727278"
             strokeWidth={3.6}
             strokeLinejoin="miter"
@@ -74,11 +75,11 @@ export const DesktopTop10Page: React.FC<DesktopTop10PageProps> = ({
   };
 
   return (
-    <div className="relative w-full min-h-screen flex flex-col justify-between overflow-hidden bg-black text-white pt-24">
-      {/* Split-Side Ambient Glare matching reference: vibrant crimson-red on upper-right edge, vivid cobalt-blue on lower-left edge, deep pitch-black center */}
+    <div className="relative w-full min-h-screen flex flex-col justify-between overflow-x-hidden bg-black text-white pt-24">
+      {/* Split-Side Ambient Glare matching reference: vibrant crimson-red on upper-right edge, vivid cobalt-blue on lower-left edge, deep pitch-black center — fixed to viewport */}
       <div
         aria-hidden="true"
-        className="pointer-events-none absolute inset-0 z-0"
+        className="pointer-events-none fixed inset-0 z-0"
         style={{
           backgroundImage: [
             // Top-right bright crimson-red core & soft cascade down the right edge

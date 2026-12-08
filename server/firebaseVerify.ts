@@ -8,6 +8,7 @@ export interface VerifiedFirebaseUser {
   emailVerified: boolean;
   name?: string;
   picture?: string;
+  authTime?: number;
 }
 
 const FIREBASE_JWKS_URL = new URL(
@@ -67,6 +68,10 @@ export async function verifyFirebaseIdToken(idToken: string): Promise<VerifiedFi
   const emailVerified = Boolean(payload.email_verified);
   const name = typeof payload.name === 'string' ? payload.name.trim() : undefined;
   const picture = typeof payload.picture === 'string' ? payload.picture.trim() : undefined;
+  const authTime =
+    typeof payload.auth_time === 'number' && Number.isFinite(payload.auth_time)
+      ? payload.auth_time
+      : undefined;
 
   return {
     uid,
@@ -74,6 +79,7 @@ export async function verifyFirebaseIdToken(idToken: string): Promise<VerifiedFi
     emailVerified,
     name,
     picture,
+    authTime,
   };
 }
 

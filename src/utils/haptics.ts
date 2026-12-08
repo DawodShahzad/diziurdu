@@ -1,5 +1,5 @@
 import { Show } from '../types';
-import { resolveShowShareMeta } from './shareMeta';
+import { formatShareOverLinkText, resolveShowShareMeta } from './shareMeta';
 
 /**
  * Triggers subtle native haptic micro-vibration (default 10ms) on supported touch devices.
@@ -33,13 +33,14 @@ export async function shareShowNative(
   const origin = typeof window !== 'undefined' ? window.location.origin : 'https://diziurdu.com';
   const slug = show.slug || show.id;
   const shareUrl = `${origin}/watch/${slug}`;
-  const { shareTitle, shareDescription } = resolveShowShareMeta(show, platformName, isMobileView);
+  const { shareTitle } = resolveShowShareMeta(show, platformName, isMobileView);
+  const shareOverLinkText = formatShareOverLinkText(show.title, platformName);
 
   try {
     triggerHaptic(10);
     await navigator.share({
       title: shareTitle,
-      text: shareDescription,
+      text: shareOverLinkText,
       url: shareUrl
     });
     return true;

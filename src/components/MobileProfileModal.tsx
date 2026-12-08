@@ -40,6 +40,10 @@ import { getDefaultHelpCenterItems, getDefaultAboutSocialItems } from './AppSett
 import { isFingerprintUnlockEnabled, registerNativeFingerprint, setFingerprintUnlockEnabled } from '../utils/biometricUnlock';
 import { formatProgressTime } from '../utils/watchProgress';
 import { useDeviceLayout } from '../utils/deviceLayout';
+import {
+  hasUnseenNotifications,
+  markNotificationsSeen
+} from '../utils/notificationState';
 import { FallbackAvatarImg } from './FallbackAvatarImg';
 import { useSheetDragDismiss } from '../utils/useSheetDragDismiss';
 import fullBackupData from '../full_backup.json';
@@ -578,21 +582,23 @@ export const MobileProfileModal: React.FC<MobileProfileModalProps> = ({
     window.addEventListener('mouseup', onMouseUp);
   };
 
+  const hasUnreadNotifs = hasUnseenNotifications(notifications);
+
+  useEffect(() => {
+    if (isNotificationsViewOpen && notifications.length > 0 && hasUnreadNotifs) {
+      const seenList = markNotificationsSeen(notifications);
+      onUpdateNotifications?.(seenList);
+    }
+  }, [isNotificationsViewOpen, hasUnreadNotifs, notifications, onUpdateNotifications]);
+
   if (!isRendered) return null;
 
-  const unreadNotifCount = notifications.filter((n) => n.unread).length;
-
-  const handleMarkAllRead = () => {
-    if (onUpdateNotifications) {
-      onUpdateNotifications(notifications.map((n) => ({ ...n, unread: false })));
-    }
-  };
-
   const handleNotifClick = (notif: NotificationItem) => {
+    const updated = markNotificationsSeen(notifications).map((n) =>
+      n.id === notif.id ? { ...n, unread: false } : n
+    );
     if (onUpdateNotifications) {
-      onUpdateNotifications(
-        notifications.map((n) => (n.id === notif.id ? { ...n, unread: false } : n))
-      );
+      onUpdateNotifications(updated);
     }
     if (onOpenShowById && notif.showId) {
       onClose();
@@ -876,6 +882,7 @@ export const MobileProfileModal: React.FC<MobileProfileModalProps> = ({
                       <div className="relative w-[140px] sm:w-[158px] aspect-video rounded-[8px] overflow-hidden shrink-0 bg-[#181920]">
                         <MediaImage
                           src={show.posterLandscapeUrl || show.backdropUrl || show.posterVerticalUrl}
+                          fallbackSrcs={[show.backdropUrl, show.backdropUrl2, show.posterVerticalUrl, show.posterUrl]}
                           fallbackTitle={show.title}
                           fallbackClassName="w-full h-full bg-[#181920] flex items-center justify-center p-2 text-center select-none"
                           fallbackTextClassName="text-white/90 font-semibold text-xs leading-tight line-clamp-2"
@@ -966,61 +973,38 @@ export const MobileProfileModal: React.FC<MobileProfileModalProps> = ({
       ) : isNotificationsViewOpen ? (
         /* SUBVIEW 4: NOTIFICATIONS */
         <div className="flex-1 overflow-y-auto no-scrollbar px-4 pt-16 pb-14">
-          <div className="flex items-center justify-between mb-4 pb-2 border-b border-white/10">
-            <span className="text-xs font-semibold text-zinc-400 uppercase tracking-wider">
-              {unreadNotifCount > 0 ? `${unreadNotifCount} New` : 'All Caught Up'}
-            </span>
-            {unreadNotifCount > 0 && (
-              <button
-                onClick={handleMarkAllRead}
-                className="text-xs text-red-500 hover:text-red-400 font-semibold cursor-pointer"
-              >
-                Mark all as read
-              </button>
-            )}
-          </div>
-
           {notifications.length === 0 ? (
-            <div className="p-8 rounded-2xl bg-white/[0.02] border border-white/5 text-center my-6">
+            <div className="py-16 text-center">
               <Bell className="w-10 h-10 text-zinc-500 mx-auto mb-3 opacity-60" />
               <p className="text-sm font-medium text-white">No notifications yet</p>
               <p className="text-xs text-zinc-400 mt-1">We will notify you when new episodes or shows arrive.</p>
             </div>
           ) : (
-            <div className="space-y-2.5">
+            <div className="space-y-4">
               {notifications.map((notif) => (
                 <div
                   key={notif.id}
                   onClick={() => handleNotifClick(notif)}
-                  className={`p-3.5 rounded-xl border transition-all cursor-pointer flex gap-3 ${
-                    notif.unread
-                      ? 'bg-white/[0.06] border-white/20 hover:bg-white/[0.09]'
-                      : 'bg-white/[0.02] border-white/5 hover:bg-white/[0.04]'
-                  }`}
+                  className="flex items-center gap-3.5 cursor-pointer active:opacity-80 transition-opacity"
                 >
                   {notif.thumbnailUrl ? (
-                    <img
-                      src={notif.thumbnailUrl}
-                      alt=""
-                      className="w-12 h-16 rounded-md object-cover shrink-0"
-                    />
+                    <div className="w-[116px] aspect-video rounded-[6px] overflow-hidden bg-zinc-900 shrink-0">
+                      <img
+                        src={notif.thumbnailUrl}
+                        alt={notif.title}
+                        referrerPolicy="no-referrer"
+                        className="w-full h-full object-cover"
+                      />
+                    </div>
                   ) : (
-                    <div className="w-10 h-10 rounded-full bg-red-600/20 text-red-500 flex items-center justify-center shrink-0">
+                    <div className="w-[116px] aspect-video rounded-[6px] bg-zinc-900 text-zinc-400 flex items-center justify-center shrink-0">
                       <Bell className="w-5 h-5" />
                     </div>
                   )}
                   <div className="flex-1 min-w-0">
-                    <div className="flex items-start justify-between gap-2">
-                      <h5 className="text-xs font-bold text-white leading-snug line-clamp-1">{notif.title}</h5>
-                      <span className="text-[10px] text-zinc-400 shrink-0">{notif.timeAgo}</span>
-                    </div>
-                    <p className="text-[11px] text-zinc-300 mt-0.5 line-clamp-2 leading-relaxed">{notif.description}</p>
-                    {notif.showId && (
-                      <span className="inline-flex items-center gap-1 text-[10px] font-semibold text-red-400 mt-1.5">
-                        <span>Watch now</span>
-                        <ChevronRight className="w-3 h-3" />
-                      </span>
-                    )}
+                    <h5 className="text-[15px] font-bold text-white leading-snug line-clamp-1">{notif.title}</h5>
+                    <p className="text-[13.5px] text-zinc-400 mt-0.5 line-clamp-2 leading-snug">{notif.description}</p>
+                    <span className="text-[12px] text-zinc-500 mt-1 block">{notif.timeAgo}</span>
                   </div>
                 </div>
               ))}
@@ -1152,9 +1136,12 @@ export const MobileProfileModal: React.FC<MobileProfileModalProps> = ({
                         }}
                         className="relative w-full aspect-video rounded-[7px] overflow-hidden bg-[#181920] border-0 cursor-pointer shadow-md group active:scale-98 transition-transform"
                       >
-                        <img
-                          src={show.posterLandscapeUrl || show.backdropUrl}
-                          alt={show.title}
+                        <MediaImage
+                          src={show.posterLandscapeUrl || show.backdropUrl || show.posterVerticalUrl}
+                          fallbackSrcs={[show.backdropUrl, show.backdropUrl2, show.posterVerticalUrl, show.posterUrl]}
+                          fallbackTitle={show.title}
+                          fallbackClassName="w-full h-full bg-[#181920] flex items-center justify-center p-2 text-center select-none"
+                          fallbackTextClassName="text-white/90 font-semibold text-xs leading-tight line-clamp-2"
                           className="w-full h-full object-cover"
                         />
                         {/* Mobile layout: Progress bar at bottom of thumbnail (0% empty track for Start now) */}
@@ -1246,9 +1233,11 @@ export const MobileProfileModal: React.FC<MobileProfileModalProps> = ({
                     }}
                     className="relative shrink-0 w-[calc((100vw-24px)/3.22)] sm:w-[140px] aspect-[2/3] rounded-[6px] overflow-hidden bg-[#14151b] border-0 cursor-pointer shadow-md active:scale-98 transition-transform"
                   >
-                    <img
+                    <MediaImage
                       src={show.posterVerticalUrl || show.posterUrl || show.posterLandscapeUrl}
-                      alt={show.title}
+                      fallbackSrcs={[show.posterUrl, show.posterLandscapeUrl, show.backdropUrl]}
+                      fallbackTitle={show.title}
+                      fallbackClassName="w-full h-full bg-[#14151b] flex items-center justify-center p-2 text-center select-none"
                       className="w-full h-full object-cover"
                     />
                   </div>
@@ -1289,9 +1278,11 @@ export const MobileProfileModal: React.FC<MobileProfileModalProps> = ({
                     }}
                     className="relative shrink-0 w-[calc((100vw-24px)/3.22)] sm:w-[140px] aspect-[2/3] rounded-[6px] overflow-hidden bg-[#14151b] border-0 cursor-pointer shadow-md active:scale-98 transition-transform"
                   >
-                    <img
+                    <MediaImage
                       src={show.posterVerticalUrl || show.posterUrl || show.posterLandscapeUrl}
-                      alt={show.title}
+                      fallbackSrcs={[show.posterUrl, show.posterLandscapeUrl, show.backdropUrl]}
+                      fallbackTitle={show.title}
+                      fallbackClassName="w-full h-full bg-[#14151b] flex items-center justify-center p-2 text-center select-none"
                       className="w-full h-full object-cover"
                     />
                   </div>

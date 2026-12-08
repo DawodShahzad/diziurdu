@@ -1,4 +1,4 @@
-import React, { useState, useRef, useEffect, useLayoutEffect, useMemo } from 'react';
+import React, { useState, useRef, useEffect, useLayoutEffect, useMemo, useCallback } from 'react';
 import { Show, Episode, AdminSettings, CastMember, TrailerItem, DetailsOriginMeta, AdDeviceLayout, MoreInfoAdSection } from '../types';
 import { ShowTitleLogo } from './ShowTitleLogo';
 import { ShareModal } from './ShareModal';
@@ -7,6 +7,7 @@ import { MobileReactionButton } from './MobileReactionButton';
 import { normalizeActorKey } from '../utils/actorIndex';
 import { attachHlsVideo } from '../utils/hlsHelper';
 import { MediaImage } from './MediaImage';
+import { getRelatedMoreLikeThisShows } from '../utils/feedEngine';
 import { AdTileBanner } from './AdTileBanner';
 import { detectIsMobileDevice, useDeviceLayout } from '../utils/deviceLayout';
 import {
@@ -581,7 +582,84 @@ export const DetailModal: React.FC<DetailModalProps> = ({
   const mobileHeroBannerRef = useRef<HTMLDivElement>(null);
   const isClosingMobileRef = useRef<boolean>(false);
   const mobileDragYRef = useRef<number>(0);
+  const mobilePeakDragYRef = useRef<number>(0);
+  const [collapseBackdropBlurPx, setCollapseBackdropBlurPx] = useState<number>(0);
   const isNormalFeedOrigin = originMeta?.sourceFeedType === 'normal' && Boolean(originMeta.element?.isConnected);
+
+  const originRestoreMetaRef = useRef<{
+    el: HTMLElement;
+    prevOpacity: string;
+    prevPointerEvents: string;
+    prevTransition: string;
+    restored: boolean;
+  } | null>(null);
+
+  const restoreOriginElementBeforeClose = useCallback(() => {
+    const meta = originRestoreMetaRef.current;
+    if (!meta || meta.restored) return;
+    meta.restored = true;
+    try {
+      if (meta.el.isConnected) {
+        meta.el.style.transition = 'none';
+        meta.el.style.opacity = meta.prevOpacity;
+        meta.el.style.pointerEvents = meta.prevPointerEvents;
+        void meta.el.offsetWidth;
+        const capturedEl = meta.el;
+        const capturedTransition = meta.prevTransition;
+        window.setTimeout(() => {
+          try {
+            if (capturedEl.isConnected) {
+              capturedEl.style.transition = capturedTransition;
+            }
+          } catch {}
+        }, 75);
+      }
+    } catch {}
+  }, []);
+
+  // Keep the clicked normal feed card slot visually empty in its row while More Info is open,
+  // dragging down, or collapsing back — restoring it synchronously without CSS opacity fade before overlay unmount so it never flickers.
+  useLayoutEffect(() => {
+    if (originMeta?.sourceFeedType !== 'normal' || !originMeta.element) {
+      originRestoreMetaRef.current = null;
+      return;
+    }
+    const el = originMeta.element;
+    const prevOpacity = el.style.opacity;
+    const prevPointerEvents = el.style.pointerEvents;
+    const prevTransition = el.style.transition;
+    originRestoreMetaRef.current = {
+      el,
+      prevOpacity,
+      prevPointerEvents,
+      prevTransition,
+      restored: false
+    };
+    el.style.transition = 'none';
+    el.style.opacity = '0';
+    el.style.pointerEvents = 'none';
+    void el.offsetWidth;
+    return () => {
+      if (originRestoreMetaRef.current && !originRestoreMetaRef.current.restored) {
+        try {
+          if (el.isConnected) {
+            el.style.transition = 'none';
+            el.style.opacity = prevOpacity;
+            el.style.pointerEvents = prevPointerEvents;
+            void el.offsetWidth;
+            window.setTimeout(() => {
+              try {
+                if (el.isConnected) {
+                  el.style.transition = prevTransition;
+                }
+              } catch {}
+            }, 75);
+          }
+        } catch {}
+      }
+      originRestoreMetaRef.current = null;
+    };
+  }, [originMeta?.element, originMeta?.sourceFeedType, show.id]);
 
   // Compute GPU-composited transform + clip-path mapping a card rect onto a fixed hero box (zero layout reflow & zero aspect distortion)
   const computeCardClipTransform = (
@@ -614,6 +692,8 @@ export const DetailModal: React.FC<DetailModalProps> = ({
     setFlyingPosterState(null);
     setMobileDragY(0);
     mobileDragYRef.current = 0;
+    mobilePeakDragYRef.current = 0;
+    setCollapseBackdropBlurPx(0);
 
     if (!isMobileLayout) {
       setIsMobileOpeningHidingContent(false);
@@ -947,6 +1027,15 @@ export const DetailModal: React.FC<DetailModalProps> = ({
       animType: 'fade_fast'
     });
 
+    if (mode === 'back_button') {
+      setCollapseBackdropBlurPx(7);
+      requestAnimationFrame(() => {
+        requestAnimationFrame(() => {
+          setCollapseBackdropBlurPx(0);
+        });
+      });
+    }
+
     const isFastSwipe = mode === 'fast_swipe' && vy > 0.65;
     const inertialDip = isFastSwipe ? Math.min(72, Math.max(24, Math.round(vy * 36))) : 0;
 
@@ -960,6 +1049,7 @@ export const DetailModal: React.FC<DetailModalProps> = ({
       cardPosterUrl: posterUrl,
       bannerPosterUrl: bannerSrc,
       showBannerLayer: true,
+      glareMode: 'none',
       transitionMs: isFastSwipe ? 85 : 270
     });
 
@@ -973,7 +1063,7 @@ export const DetailModal: React.FC<DetailModalProps> = ({
               top: liveRect.top,
               width: liveRect.width,
               height: liveRect.height,
-              opacity: 0.96,
+              opacity: 1,
               borderRadius: '7px',
               showBannerLayer: false,
               transitionMs: 265
@@ -981,8 +1071,13 @@ export const DetailModal: React.FC<DetailModalProps> = ({
           : null
       );
       window.setTimeout(() => {
-        onClose(skipHistoryPush);
-      }, 275);
+        restoreOriginElementBeforeClose();
+        requestAnimationFrame(() => {
+          requestAnimationFrame(() => {
+            onClose(skipHistoryPush);
+          });
+        });
+      }, 295);
     };
 
     if (isFastSwipe) {
@@ -1087,6 +1182,7 @@ export const DetailModal: React.FC<DetailModalProps> = ({
         }
       });
 
+      setCollapseBackdropBlurPx(7);
       setDesktopModalTransform({
         transform: 'none',
         opacity: 0,
@@ -1095,22 +1191,29 @@ export const DetailModal: React.FC<DetailModalProps> = ({
 
       requestAnimationFrame(() => {
         requestAnimationFrame(() => {
+          setCollapseBackdropBlurPx(0);
           const liveRect = clickedEl.isConnected ? clickedEl.getBoundingClientRect() : targetRect;
           const endGpu = computeCardClipTransform(liveRect, heroBox, 8);
           setFlyingPosterState((prev) =>
             prev
               ? {
                   ...prev,
-                  opacity: 0.98,
+                  opacity: 1,
                   transitionMs: 285,
                   gpuTransform: endGpu
                 }
               : null
           );
+          window.setTimeout(() => {
+            restoreOriginElementBeforeClose();
+            requestAnimationFrame(() => {
+              requestAnimationFrame(() => {
+                onClose(skipHistoryPush);
+              });
+            });
+          }, 305);
         });
       });
-
-      window.setTimeout(() => onClose(skipHistoryPush), 295);
       return;
     }
 
@@ -1171,6 +1274,7 @@ export const DetailModal: React.FC<DetailModalProps> = ({
       return;
     }
     const y = e.touches[0].clientY;
+    mobilePeakDragYRef.current = 0;
     mobileTouchStartPosRef.current = {
       x: e.touches[0].clientX,
       y,
@@ -1198,11 +1302,15 @@ export const DetailModal: React.FC<DetailModalProps> = ({
     }
 
     if (start.locked === 'y') {
+      if (scrollContainerRef.current && scrollContainerRef.current.scrollTop !== 0) {
+        scrollContainerRef.current.scrollTop = 0;
+      }
       const nextDrag = dy > 0 ? dy * 0.94 : 0;
       mobileDragYRef.current = nextDrag;
+      mobilePeakDragYRef.current = Math.max(mobilePeakDragYRef.current, nextDrag);
       setMobileDragY(nextDrag);
       mobileTouchSamplesRef.current.push({ y, t: performance.now() });
-      if (mobileTouchSamplesRef.current.length > 6) {
+      if (mobileTouchSamplesRef.current.length > 8) {
         mobileTouchSamplesRef.current.shift();
       }
     }
@@ -1213,27 +1321,37 @@ export const DetailModal: React.FC<DetailModalProps> = ({
     if (!start) return;
     if (start.locked === 'y') {
       const samples = mobileTouchSamplesRef.current;
-      let vy = 0;
+      let signedVy = 0;
       if (samples.length >= 2) {
         const last = samples[samples.length - 1];
-        const recent = samples.find((s) => last.t - s.t <= 95) || samples[0];
+        const recent = samples.find((s) => last.t - s.t <= 115) || samples[0];
         const dt = Math.max(1, last.t - recent.t);
-        vy = Math.max(0, (last.y - recent.y) / dt);
+        signedVy = (last.y - recent.y) / dt;
       }
+      const vy = Math.max(0, signedVy);
       const dragY = mobileDragYRef.current;
+      const peakY = mobilePeakDragYRef.current;
       const vh = window.innerHeight || 800;
       mobileTouchStartPosRef.current = null;
-
-      if (dragY >= vh * 0.75) {
-        triggerMobileClose('swipe_off_bottom', false, vy);
-        return;
+      if (scrollContainerRef.current) {
+        scrollContainerRef.current.scrollTop = 0;
       }
-      if (dragY > 88 || (vy > 0.55 && dragY > 36)) {
-        triggerMobileClose(vy > 0.65 ? 'fast_swipe' : 'slow_swipe', false, vy);
-        return;
+
+      // If the user dragged down and then intentionally dragged/flicked back up, cancel dismiss and snap smoothly to top
+      const canceledByDraggingUp = signedVy < -0.14 || (peakY - dragY > 20 && signedVy <= 0.08);
+      if (!canceledByDraggingUp) {
+        if (dragY >= vh * 0.75) {
+          triggerMobileClose('swipe_off_bottom', false, vy);
+          return;
+        }
+        if (dragY > 96 || (vy > 0.55 && dragY > 40)) {
+          triggerMobileClose(vy > 0.65 ? 'fast_swipe' : 'slow_swipe', false, vy);
+          return;
+        }
       }
     }
     mobileDragYRef.current = 0;
+    mobilePeakDragYRef.current = 0;
     setMobileDragY(0);
     setIsMobileDragging(false);
     mobileTouchStartPosRef.current = null;
@@ -1931,7 +2049,7 @@ export const DetailModal: React.FC<DetailModalProps> = ({
       if (!isExternalPausedRef.current && !document.hidden) {
         setShouldLoadPreview(true);
       }
-    }, resumableTime > 0.25 ? 550 : 2000);
+    }, resumableTime > 0.25 ? 500 : 2000);
 
     return () => {
       if (shrinkTimerRef.current) window.clearTimeout(shrinkTimerRef.current);
@@ -2331,10 +2449,11 @@ export const DetailModal: React.FC<DetailModalProps> = ({
       handleStartMobileTrailer(undefined, true);
     };
 
+    const mobileAutoplayDelayMs = mobileSavedTimeRef.current > 0.25 ? 500 : 5000;
     mobileAutoplay5sTimerRef.current = window.setTimeout(() => {
       mobileAutoplay5sTimerRef.current = null;
       triggerAutoplay();
-    }, 5000);
+    }, mobileAutoplayDelayMs);
 
     return () => {
       clearMobileAutoplayTimers();
@@ -2411,97 +2530,8 @@ export const DetailModal: React.FC<DetailModalProps> = ({
 
   // Filter & rank shows strictly matching same genres or categories, maximum 9 titles
   const matchingRelatedShows = useMemo(() => {
-    // Current show normalized genres & categories
-    const targetGenres = (show.genres || []).map((g) => g.trim().toLowerCase());
-    const targetCats = (show.categories || []).map((c) => c.trim().toLowerCase());
-
-    const otherShows = allShows.filter((s) => s.id !== show.id);
-
-    // Only titles from the same category or genre
-    const sameGenreOrCategoryShows = otherShows.filter((s) => {
-      const sGenres = (s.genres || []).map((g) => g.trim().toLowerCase());
-      const sCats = (s.categories || []).map((c) => c.trim().toLowerCase());
-
-      const sharesGenre = sGenres.some((sg) =>
-        targetGenres.some((tg) => tg === sg || tg.includes(sg) || sg.includes(tg))
-      );
-      if (sharesGenre) return true;
-
-      const sharesCategory = sCats.some((sc) =>
-        targetCats.some((tc) => tc === sc || tc.includes(sc) || sc.includes(tc))
-      );
-      if (sharesCategory) return true;
-
-      const crossMatches =
-        sCats.some((sc) => targetGenres.some((tg) => tg.includes(sc) || sc.includes(tg))) ||
-        sGenres.some((sg) => targetCats.some((tc) => tc.includes(sg) || sg.includes(tc)));
-      if (crossMatches) return true;
-
-      return false;
-    });
-
-    // Relational Indexing: Build lookup of current show's cast weights
-    // Main Lead: 12 pts, Supporting Lead: 6 pts, Recurring/Minor: 2 pts
-    const targetActorWeights = new Map<string, number>();
-    (show.cast || []).forEach((c, idx) => {
-      const key = normalizeActorKey(c.name, c.id, c.tmdbId);
-      const ord = c.order !== undefined ? c.order : idx;
-      targetActorWeights.set(key, ord <= 1 ? 12 : ord <= 4 ? 6 : 2);
-    });
-
-    // Calculate score based on shared genres, categories, and relational actor connections
-    const scored = sameGenreOrCategoryShows.map((s) => {
-      const sGenres = (s.genres || []).map((g) => g.trim().toLowerCase());
-      const sCats = (s.categories || []).map((c) => c.trim().toLowerCase());
-
-      const matchingGenresCount = sGenres.filter((sg) =>
-        targetGenres.some((tg) => tg === sg || tg.includes(sg) || sg.includes(tg))
-      ).length;
-
-      const matchingCatsCount = sCats.filter((sc) =>
-        targetCats.some((tc) => tc === sc || tc.includes(sc) || sc.includes(tc))
-      ).length;
-
-      const isSameType = s.type === show.type;
-      const vibeMatches = (s.thisSeriesIs || []).filter((v) =>
-        (show.thisSeriesIs || []).includes(v)
-      ).length;
-
-      // Calculate shared cast overlap bonus:
-      let castScore = 0;
-      (s.cast || []).forEach((otherC, i) => {
-        const otherKey = normalizeActorKey(otherC.name, otherC.id, otherC.tmdbId);
-        if (targetActorWeights.has(otherKey)) {
-          const baseWeight = targetActorWeights.get(otherKey)!;
-          const otherOrd = otherC.order !== undefined ? otherC.order : i;
-          const otherWeight = otherOrd <= 1 ? 12 : otherOrd <= 4 ? 6 : 2;
-          castScore += baseWeight * 0.7 + otherWeight * 0.3;
-        }
-      });
-
-      // Score: 5 pts per shared genre, 5 pts per shared category, 2 pts for same type + vibes and cast
-      const score =
-        matchingGenresCount * 5 +
-        matchingCatsCount * 5 +
-        (isSameType ? 2 : 0) +
-        vibeMatches +
-        castScore;
-
-      return {
-        show: s,
-        score
-      };
-    });
-
-    // Sort highest score first, then by popularity/points
-    scored.sort((a, b) => {
-      if (b.score !== a.score) return b.score - a.score;
-      return (b.show.points || 0) - (a.show.points || 0);
-    });
-
-    // Maximum 9 titles allowed in total for More Like This section
-    return scored.slice(0, 9).map((item) => item.show);
-  }, [allShows, show.id, show.cast, show.genres, show.categories, show.type, show.thisSeriesIs]);
+    return getRelatedMoreLikeThisShows(show, allShows, 12);
+  }, [allShows, show]);
 
   // Fallback trailers if show doesn't have custom trailers
   const trailersList =
@@ -2541,19 +2571,26 @@ export const DetailModal: React.FC<DetailModalProps> = ({
                     : mobileDragY > 0
                     ? `rgba(0, 0, 0, ${Math.max(0.08, 0.32 * (1 - mobileDragY / Math.max(1, window.innerHeight || 800)))})`
                     : 'rgba(0, 0, 0, 0.32)',
+                backdropFilter: `blur(${collapseBackdropBlurPx}px)`,
+                WebkitBackdropFilter: `blur(${collapseBackdropBlurPx}px)`,
                 transition: isMobileDragging
                   ? 'none'
-                  : 'background-color 230ms cubic-bezier(0.22, 1, 0.36, 1)'
+                  : 'background-color 230ms cubic-bezier(0.22, 1, 0.36, 1), backdrop-filter 140ms ease-out, -webkit-backdrop-filter 140ms ease-out'
               }
             : {
                 backgroundColor:
                   isClosingDesktop || !isDesktopScrimVisible
                     ? 'rgba(0, 0, 0, 0)'
                     : 'rgba(0, 0, 0, 0.35)',
-                transition: 'background-color 240ms ease-out'
+                backdropFilter: `blur(${collapseBackdropBlurPx}px)`,
+                WebkitBackdropFilter: `blur(${collapseBackdropBlurPx}px)`,
+                transition:
+                  'background-color 240ms ease-out, backdrop-filter 145ms ease-out, -webkit-backdrop-filter 145ms ease-out'
               }
         }
-        className={`fixed top-0 right-0 bottom-0 ${isDetailMobileLandscape ? 'left-14' : 'left-0'} z-50 overflow-y-auto overflow-x-hidden no-scrollbar outline-none ${
+        className={`fixed top-0 right-0 bottom-0 ${isDetailMobileLandscape ? 'left-14' : 'left-0'} z-50 ${
+          isMobileDragging ? 'overflow-hidden touch-none' : 'overflow-y-auto overflow-x-hidden'
+        } no-scrollbar outline-none ${
           isFullPlayerOpen ? 'pointer-events-none' : ''
         }`}
         onClick={(e) => {
@@ -3095,6 +3132,12 @@ export const DetailModal: React.FC<DetailModalProps> = ({
               )}
             </div>
 
+            {show.moreInfoAnnouncement?.trim() && (
+              <div className="text-[13.5px] font-semibold text-white/95 pt-0.5 tracking-tight">
+                {show.moreInfoAnnouncement.trim()}
+              </div>
+            )}
+
             {/* Line 2: Full-width stretched synopsis clamped to 2 lines, trailing words dull, click to expand, NO tooltip */}
             <div
               onClick={() => setIsSynopsisExpanded(!isSynopsisExpanded)}
@@ -3513,8 +3556,8 @@ export const DetailModal: React.FC<DetailModalProps> = ({
             className="bg-black min-h-[100dvh] pb-14 relative flex flex-col flex-1"
           >
             {/* Mobile Scroll-Linked Thin Shadowless Back Button:
-                Hides smoothly upward when scrolling down, and slides smoothly down from the top on upward scroll */}
-            {!isMobileOpeningHidingContent && !isMobileInfoPageOpen && !isMobileSeasonDropdownOpen && (
+                Hidden immediately while dragging down or collapsing so no corner backbar floats while swiping */}
+            {!isMobileOpeningHidingContent && !isMobileInfoPageOpen && !isMobileSeasonDropdownOpen && !isMobileDragging && mobileDragY <= 1 && !mobileCollapseTransform && (
               <button
                 onClick={(e) => {
                   e.stopPropagation();
@@ -4239,6 +4282,11 @@ export const DetailModal: React.FC<DetailModalProps> = ({
                       </div>
                     )}
                   </div>
+                  {show.moreInfoAnnouncement?.trim() && (
+                    <p className="text-xs font-semibold text-white/95 mb-1">
+                      {show.moreInfoAnnouncement.trim()}
+                    </p>
+                  )}
                 </div>
 
                 {/* 3. Action Buttons Row: Fixed gap & icon spacing so "Resume" / "Next Episode" never squeezes Like, My List, Share, Info */}

@@ -95,6 +95,9 @@ interface BrowseByGenreRowProps {
   managedGenres?: ManagedGenreItem[];
   onSelectGenre: (genre: GenreItem | CategoryItem) => void;
   className?: string;
+  showLabelAndGlareDesktop?: boolean;
+  showLabelAndGlareMobile?: boolean;
+  holdForUpperContent?: boolean;
 }
 
 let hasBrowseByGenreLoaded = false;
@@ -104,7 +107,10 @@ export const BrowseByGenreRow: React.FC<BrowseByGenreRowProps> = ({
   categories = [],
   managedGenres,
   onSelectGenre,
-  className = ''
+  className = '',
+  showLabelAndGlareDesktop = true,
+  showLabelAndGlareMobile = true,
+  holdForUpperContent = false
 }) => {
   const rowSectionRef = useRef<HTMLElement>(null);
   const scrollRef = useRef<HTMLDivElement>(null);
@@ -161,7 +167,7 @@ export const BrowseByGenreRow: React.FC<BrowseByGenreRowProps> = ({
 
   useEffect(() => {
     const el = rowSectionRef.current;
-    if (!el || isRowInView) return;
+    if (!el || isRowInView || holdForUpperContent) return;
     const obs = new IntersectionObserver(
       (entries) => {
         if (entries.some((e) => e.isIntersecting)) {
@@ -174,7 +180,7 @@ export const BrowseByGenreRow: React.FC<BrowseByGenreRowProps> = ({
     );
     obs.observe(el);
     return () => obs.disconnect();
-  }, [isRowInView]);
+  }, [isRowInView, holdForUpperContent]);
 
   useEffect(() => {
     if (!isRowInView) return;
@@ -334,38 +340,45 @@ export const BrowseByGenreRow: React.FC<BrowseByGenreRowProps> = ({
               : 'gap-2 sm:gap-3.5 md:gap-4 px-3 sm:px-4 md:px-8 xl:px-12'
           } overflow-x-auto no-scrollbar py-1 scroll-smooth`}
         >
-          {displayGenres.map((genre, gIdx) => (
-            <div
-              key={genre.id}
-              data-genre-idx={gIdx}
-              onClick={() => onSelectGenre(genre)}
-              className={`relative aspect-square ${
-                isMobileLandscapeLayout
-                  ? 'w-[126px] rounded-[6px]'
-                  : 'w-[calc((100vw-2rem)/3.22)] sm:w-[calc((100vw-4rem)/3.8)] md:w-[calc((100vw-6rem)/5.5)] lg:w-[calc((100vw-7rem)/6.4)] max-w-[220px] rounded-lg md:rounded-xl'
-              } shrink-0 overflow-hidden bg-[#181818] cursor-pointer shadow-lg active:scale-95 group/card`}
-            >
-              {/* Genre artwork image (no zoom-in effect) */}
-              <MediaImage
-                src={genre.imageUrl}
-                fallbackTitle={genre.displayName}
-                hideFallback={true}
-                deferLoad={!loadedCardIndices.has(gIdx)}
-                className="w-full h-full object-cover"
-              />
+          {displayGenres.map((genre, gIdx) => {
+            const showLabelAndGlare = isMobile ? showLabelAndGlareMobile : showLabelAndGlareDesktop;
+            return (
+              <div
+                key={genre.id}
+                data-genre-idx={gIdx}
+                onClick={() => onSelectGenre(genre)}
+                className={`relative aspect-square ${
+                  isMobileLandscapeLayout
+                    ? 'w-[126px] rounded-[6px]'
+                    : 'w-[calc((100vw-2rem)/3.22)] sm:w-[calc((100vw-4rem)/3.8)] md:w-[calc((100vw-6rem)/5.5)] lg:w-[calc((100vw-7rem)/6.4)] max-w-[220px] rounded-lg md:rounded-xl'
+                } shrink-0 overflow-hidden bg-[#181818] border-0 cursor-pointer shadow-lg active:scale-95 group/card`}
+              >
+                {/* Genre artwork image (no zoom-in effect, no border) */}
+                <MediaImage
+                  src={genre.imageUrl}
+                  fallbackTitle={genre.displayName}
+                  hideFallback={true}
+                  deferLoad={!loadedCardIndices.has(gIdx)}
+                  className="w-full h-full object-cover"
+                />
 
-              {/* Clean matte dark overlay (glare removed) */}
-              <div className="absolute inset-0 bg-black/50" />
-              <div className="absolute inset-0 bg-gradient-to-t from-black/85 via-black/30 to-black/40" />
+                {showLabelAndGlare && (
+                  <>
+                    {/* Clean matte dark overlay */}
+                    <div className="absolute inset-0 bg-black/50" />
+                    <div className="absolute inset-0 bg-gradient-to-t from-black/85 via-black/30 to-black/40" />
 
-              {/* Centered uppercase genre name with reduced boldness */}
-              <div className={`absolute inset-0 flex items-center justify-center ${isMobileLandscapeLayout ? 'p-2' : 'p-3'} text-center`}>
-                <span className={`text-white font-bold ${isMobileLandscapeLayout ? 'text-xs' : 'text-xs xs:text-sm sm:text-base md:text-lg'} tracking-wider uppercase drop-shadow-[0_2px_8px_rgba(0,0,0,0.95)] line-clamp-2 leading-tight`}>
-                  {genre.displayName}
-                </span>
+                    {/* Centered uppercase genre name */}
+                    <div className={`absolute inset-0 flex items-center justify-center ${isMobileLandscapeLayout ? 'p-2' : 'p-3'} text-center`}>
+                      <span className={`text-white font-bold ${isMobileLandscapeLayout ? 'text-xs' : 'text-xs xs:text-sm sm:text-base md:text-lg'} tracking-wider uppercase drop-shadow-[0_2px_8px_rgba(0,0,0,0.95)] line-clamp-2 leading-tight`}>
+                        {genre.displayName}
+                      </span>
+                    </div>
+                  </>
+                )}
               </div>
-            </div>
-          ))}
+            );
+          })}
         </div>
 
         {/* Right Arrow Button */}

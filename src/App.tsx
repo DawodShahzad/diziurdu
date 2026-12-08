@@ -1,9 +1,11 @@
-import React, { useState, useEffect, useLayoutEffect, useMemo, useRef } from 'react';
+import React, { useState, useEffect, useLayoutEffect, useMemo, useRef, useCallback } from 'react';
 import fullBackupData from './full_backup.json';
 import { Show, FeedConfig, AdminSettings, CastMember, VideoSourceType, NotificationItem, Episode, TrailerItem, CategoryItem, ProfilePictureGroup, DetailsOriginMeta, AdDeviceLayout, PwaStatusBarMode, PwaStatusBarPageKey } from './types';
 import { NotFound404Page } from './components/NotFound404Page';
 import { LegalAboutFullPage, LegalAboutPageType } from './components/LegalAboutFullPage';
 import { acquireScrollLock, releaseScrollLock, forceReleaseScrollLock } from './utils/scrollLock';
+
+let hasInitialHomeLoadedOnce = false;
 
 // Extract full database contents directly from full_backup.json
 const DB_SHOWS: Show[] = (fullBackupData && Array.isArray((fullBackupData as any).shows))
@@ -102,7 +104,12 @@ import { AdTileBanner } from './components/AdTileBanner';
 import { SearchAdCard } from './components/SearchAdCard';
 import { NarrowAdBar } from './components/NarrowAdBar';
 import { AlertPosterModal } from './components/AlertPosterModal';
-import { Film, Tv, Sparkles, Filter, ChevronRight, ChevronLeft, Bookmark, X, Menu, Bell, Check, Plus } from 'lucide-react';
+import { Film, Tv, Sparkles, Filter, ChevronRight, ChevronLeft, ArrowLeft, Bookmark, X, Menu, Bell, Check, Plus } from 'lucide-react';
+import {
+  applySeenNotificationState,
+  markNotificationsSeen,
+  hasUnseenNotifications
+} from './utils/notificationState';
 import {
   WatchProgressItem,
   EpisodeProgressItem,
@@ -169,6 +176,12 @@ import {
 } from './services/backendSync';
 import { resolveDefaultAvatarUrl } from './utils/profiles';
 import { FallbackAvatarImg } from './components/FallbackAvatarImg';
+import {
+  clearProfilePinUnlock,
+  isProfilePinUnlockedForUid,
+  markProfilePinUnlockedForUid,
+  registerPinTabLifecycle,
+} from './utils/pinSessionSync';
 
 function mixHexWithBlack(hex: string | undefined, factor: number): string {
   if (!hex || typeof hex !== 'string') return '#000000';
@@ -198,32 +211,22 @@ const DEFAULT_PWA_STATUS_BAR_CONFIG: Record<PwaStatusBarPageKey, PwaStatusBarMod
   login: 'transparent'
 };
 
-const HERO_REC_ROTATE_TTL_MS = 5 * 60 * 1000; // Rotate hero recommendation after 5 minutes on reload/reopen only
-
 function getPinnedOrRotatingRecommendation(pool: Show[], storageKey: string, forceRotate = false): Show | null {
   if (!pool || pool.length === 0) return null;
   if (pool.length === 1) return pool[0];
 
-  const tsKey = `${storageKey}_ts`;
-  let pinnedId: string | null = null;
-  let pinnedTs = 0;
+  let lastId: string | null = null;
   try {
-    pinnedId = localStorage.getItem(storageKey);
-    const rawTs = localStorage.getItem(tsKey);
-    if (rawTs) pinnedTs = Number(rawTs) || 0;
+    lastId = localStorage.getItem(storageKey);
   } catch {}
 
-  const now = Date.now();
-  const isExpired = !pinnedTs || now - pinnedTs >= HERO_REC_ROTATE_TTL_MS;
-
-  // Keep the same show on reload while within the 5-minute window; rotate on reload/reopen once 5 minutes pass
-  if (!forceRotate && pinnedId && !isExpired) {
-    const existing = pool.find((s) => s.id === pinnedId);
+  if (!forceRotate && lastId) {
+    const existing = pool.find((s) => s.id === lastId);
     if (existing) return existing;
   }
 
-  // Pick a different show when rotating
-  const differentShows = pool.filter((s) => s.id !== pinnedId);
+  // Pick a different show on page refresh / manual rotation
+  const differentShows = pool.filter((s) => s.id !== lastId);
   const candidates = differentShows.length > 0 ? differentShows : pool;
 
   const chosenIndex = Math.floor(Math.random() * candidates.length);
@@ -231,7 +234,6 @@ function getPinnedOrRotatingRecommendation(pool: Show[], storageKey: string, for
 
   try {
     localStorage.setItem(storageKey, chosen.id);
-    localStorage.setItem(tsKey, String(now));
   } catch {}
 
   return chosen;
@@ -316,12 +318,12 @@ export default function App() {
     try {
       const cachedTime = localStorage.getItem('diziurdu_db_exported_at');
       if (!cachedTime || cachedTime !== currentBackupExportTime) {
-        return DB_NOTIFICATIONS;
+        return applySeenNotificationState(DB_NOTIFICATIONS);
       }
       const saved = localStorage.getItem('cineflix_notifications');
-      if (saved) return JSON.parse(saved);
+      if (saved) return applySeenNotificationState(JSON.parse(saved));
     } catch {}
-    return DB_NOTIFICATIONS;
+    return applySeenNotificationState(DB_NOTIFICATIONS);
   });
 
   // Track page reload count in browser storage so that after 3 reloads it changes row arrangement
@@ -362,8 +364,13 @@ export default function App() {
 
   const [heroShow, setHeroShow] = useState<Show | null>(shows[0] || null);
   const [selectedCategoryFilter, setSelectedCategoryFilter] = useState<CategoryItem | null>(null);
+  const [catFilterTypeMode, setCatFilterTypeMode] = useState<'all' | 'movie' | 'series'>('all');
   const [categoryRandomHeroShow, setCategoryRandomHeroShow] = useState<Show | null>(null);
   const [selectedShowForDetail, setSelectedShowForDetail] = useState<Show | null>(null);
+
+  useEffect(() => {
+    setCatFilterTypeMode('all');
+  }, [selectedCategoryFilter?.id]);
   const [legalAboutPage, setLegalAboutPage] = useState<LegalAboutPageType | null>(() => {
     if (typeof window === 'undefined') return null;
     const p = (window.location.pathname.replace(/\/+$/, '') || '/').toLowerCase();
@@ -411,7 +418,7 @@ export default function App() {
           if (Array.isArray(data.feeds)) setFeeds(data.feeds);
           if (data.adminSettings) setAdminSettings(data.adminSettings);
           if (Array.isArray(data.categoriesList)) setCategoriesList(data.categoriesList);
-          if (Array.isArray(data.notifications)) setNotifications(data.notifications);
+          if (Array.isArray(data.notifications)) setNotifications(applySeenNotificationState(data.notifications));
           if (data.exported_at) {
             try {
               localStorage.setItem('diziurdu_db_exported_at', data.exported_at);
@@ -422,7 +429,12 @@ export default function App() {
             if (Array.isArray(data.feeds)) localStorage.setItem('cineflix_feeds_v2', JSON.stringify(data.feeds));
             if (data.adminSettings) localStorage.setItem('cineflix_settings', JSON.stringify(data.adminSettings));
             if (Array.isArray(data.categoriesList)) localStorage.setItem('cineflix_custom_categories', JSON.stringify(data.categoriesList));
-            if (Array.isArray(data.notifications)) localStorage.setItem('cineflix_notifications', JSON.stringify(data.notifications));
+            if (Array.isArray(data.notifications)) {
+              localStorage.setItem(
+                'cineflix_notifications',
+                JSON.stringify(applySeenNotificationState(data.notifications))
+              );
+            }
           } catch {}
         }
       })
@@ -473,9 +485,10 @@ export default function App() {
           } catch {}
         }
         if (Array.isArray(s.notifications) && s.notifications.length > 0) {
-          setNotifications(s.notifications as NotificationItem[]);
+          const reconciled = applySeenNotificationState(s.notifications as NotificationItem[]);
+          setNotifications(reconciled);
           try {
-            localStorage.setItem('cineflix_notifications', JSON.stringify(s.notifications));
+            localStorage.setItem('cineflix_notifications', JSON.stringify(reconciled));
           } catch {}
         }
       } else if (top10Res) {
@@ -513,8 +526,7 @@ export default function App() {
     }
   }, [platformName, selectedShowForDetail, legalAboutPage]);
 
-  // Pinned recommendations for Home, Series, and Movies that do NOT change on reload
-  // Stable on page reload; refreshes after 10 minutes or on mobile triple tap of home button
+  // Stable recommendations within the current page session; rotate fresh only on full page reload/refresh (or mobile triple tap)
   const [pageRecommendations, setPageRecommendations] = useState<{
     all: Show | null;
     series: Show | null;
@@ -531,9 +543,9 @@ export default function App() {
     const poolMovies = eligibleMovies.length > 0 ? eligibleMovies : initialPool.filter((s: Show) => s.type === 'movie');
 
     return {
-      all: getPinnedOrRotatingRecommendation(poolAll, 'dizi_pinned_rec_all', false) || poolAll[0] || null,
-      series: getPinnedOrRotatingRecommendation(poolSeries, 'dizi_pinned_rec_series', false) || poolSeries[0] || poolAll[0] || null,
-      movies: getPinnedOrRotatingRecommendation(poolMovies, 'dizi_pinned_rec_movies', false) || poolMovies[0] || poolAll[0] || null,
+      all: getPinnedOrRotatingRecommendation(poolAll, 'dizi_pinned_rec_all', true) || poolAll[0] || null,
+      series: getPinnedOrRotatingRecommendation(poolSeries, 'dizi_pinned_rec_series', true) || poolSeries[0] || poolAll[0] || null,
+      movies: getPinnedOrRotatingRecommendation(poolMovies, 'dizi_pinned_rec_movies', true) || poolMovies[0] || poolAll[0] || null,
     };
   });
 
@@ -764,14 +776,15 @@ export default function App() {
     } catch {}
   }, []);
 
-  // Profile Lock State (4-digit PIN required on website visit when logged in and enabled)
+  // Profile Lock State (4-digit PIN required when logged in and enabled; shared across open tabs of the same account UID)
   const [isProfileLocked, setIsProfileLocked] = useState<boolean>(() => {
     if (typeof window === 'undefined') return false;
     try {
       const loggedIn = localStorage.getItem('cineflix_is_logged_in') === 'true';
       if (!loggedIn) return false;
       const isEnabled = localStorage.getItem('dizi_profile_lock_enabled') === 'true';
-      const isSessionUnlocked = sessionStorage.getItem('dizi_profile_unlocked') === 'true';
+      const savedUid = localStorage.getItem(LAST_AUTH_UID_KEY) || '';
+      const isSessionUnlocked = isProfilePinUnlockedForUid(savedUid);
       return isEnabled && !isSessionUnlocked;
     } catch {
       return false;
@@ -782,8 +795,34 @@ export default function App() {
     mode: 'loading' | 'pin' | 'glide_home';
     avatarReady: boolean;
   }>({ active: false, mode: 'loading', avatarReady: false });
+  const [isUnlockGlidingActive, setIsUnlockGlidingActive] = useState<boolean>(false);
+  const [isPwaExitConfirmOpen, setIsPwaExitConfirmOpen] = useState<boolean>(false);
   const postAuthSplashActiveRef = useRef<boolean>(false);
   const postAuthFlowRunIdRef = useRef<number>(0);
+  const firebaseUidRef = useRef<string | null>(firebaseUid);
+  useEffect(() => {
+    firebaseUidRef.current = firebaseUid;
+  }, [firebaseUid]);
+  useEffect(() => {
+    return registerPinTabLifecycle((ev) => {
+      if (ev.type === 'pin_unlocked') {
+        const currentUid = firebaseUidRef.current || auth.currentUser?.uid || '';
+        if (!ev.uid || !currentUid || ev.uid === currentUid) {
+          try {
+            sessionStorage.setItem('dizi_profile_unlocked', 'true');
+          } catch {}
+          setIsProfileLocked(false);
+          setIsUnlockGlidingActive(false);
+          postAuthSplashActiveRef.current = false;
+          setPostAuthSplash({ active: false, mode: 'loading', avatarReady: false });
+        }
+      } else if (ev.type === 'pin_cleared') {
+        try {
+          sessionStorage.removeItem('dizi_profile_unlocked');
+        } catch {}
+      }
+    });
+  }, []);
   const isOverlayLockActive = isProfileLocked || postAuthSplash.active;
 
   // Shared Title Desktop Page state (/share/:slug) & click origin metadata for exact card collapse animations
@@ -976,7 +1015,7 @@ export default function App() {
       localStorage.removeItem('dizi_profile_lock_enabled');
       localStorage.removeItem('dizi_profile_lock_pin');
       localStorage.removeItem('dizi_google_photo_url');
-      sessionStorage.removeItem('dizi_profile_unlocked');
+      clearProfilePinUnlock();
     } catch {}
     setUserAvatar('');
     setUserName('');
@@ -1157,7 +1196,7 @@ export default function App() {
     return {};
   });
 
-  // Keep fresh refs for async Firebase Auth hydration & 60-second delta sync
+  // Keep fresh refs for async Firebase Auth hydration & 2-minute delta sync
   const isLoggedInRef = useRef<boolean>(isLoggedIn);
   const watchHistoryRef = useRef<Record<string, WatchProgressItem>>(watchHistory);
   const watchlistRef = useRef<string[]>(watchlist);
@@ -1226,12 +1265,11 @@ export default function App() {
       // When post-auth avatar splash is active, let the splash coordinator handle the loading -> PIN/glide transition
       if (!postAuthSplashActiveRef.current) {
         if (lockEnabled) {
-          let unlocked = false;
-          try {
-            unlocked = sessionStorage.getItem('dizi_profile_unlocked') === 'true';
-          } catch {}
+          const unlocked = isProfilePinUnlockedForUid(cloudState.uid);
           if (!unlocked) {
             setIsProfileLocked(true);
+          } else {
+            setIsProfileLocked(false);
           }
         } else {
           setIsProfileLocked(false);
@@ -1356,7 +1394,7 @@ export default function App() {
         clearDirtyQueue();
         clearPendingGuestMerge();
         try {
-          sessionStorage.removeItem('dizi_profile_unlocked');
+          clearProfilePinUnlock();
           localStorage.setItem('dizi_watch_history', '{}');
           localStorage.setItem('cineflix_watch_history', '{}');
           localStorage.setItem('cineflix_watchlist', '[]');
@@ -1598,7 +1636,7 @@ export default function App() {
 
       if (hasPin) {
         try {
-          sessionStorage.removeItem('dizi_profile_unlocked');
+          clearProfilePinUnlock();
         } catch {}
         setIsProfileLocked(true);
         setPostAuthSplash({ active: true, mode: 'pin', avatarReady: true });
@@ -1697,7 +1735,7 @@ export default function App() {
     };
   }, []);
 
-  // 60-second delta-only Cloudflare D1 flush + automatic retry of any unconfirmed guest merge + exit keepalive
+  // 2-minute delta-only Cloudflare D1 flush + automatic retry of any unconfirmed guest merge + exit keepalive
   useEffect(() => {
     if (!firebaseUid) return;
 
@@ -2171,6 +2209,30 @@ export default function App() {
   const [sessionRowSeed] = useState<number>(() =>
     ((Date.now() ^ Math.floor(Math.random() * 0x7fffffff)) >>> 0) || 1337
   );
+  const [hasUpperHomeLoaded, setHasUpperHomeLoaded] = useState<boolean>(() => hasInitialHomeLoadedOnce);
+  const upperHeroReadyRef = useRef<boolean>(false);
+  const upperRow0ReadyRef = useRef<boolean>(false);
+
+  const unlockLowerHomeRows = useCallback(() => {
+    if (hasInitialHomeLoadedOnce) return;
+    hasInitialHomeLoadedOnce = true;
+    setHasUpperHomeLoaded(true);
+  }, []);
+
+  const handleUpperHeroReady = useCallback(() => {
+    upperHeroReadyRef.current = true;
+    if (upperRow0ReadyRef.current) {
+      unlockLowerHomeRows();
+    }
+  }, [unlockLowerHomeRows]);
+
+  const handleUpperRow0Ready = useCallback(() => {
+    upperRow0ReadyRef.current = true;
+    if (upperHeroReadyRef.current) {
+      unlockLowerHomeRows();
+    }
+  }, [unlockLowerHomeRows]);
+
   const [isNarrowAdBarDismissed, setIsNarrowAdBarDismissed] = useState<boolean>(false);
   const browseScrollYRef = useRef<number>(0);
 
@@ -2313,12 +2375,29 @@ export default function App() {
   const [categoriesResetKey, setCategoriesResetKey] = useState<number>(0);
   const [selectedCategoryFromGenre, setSelectedCategoryFromGenre] = useState<CategoryItem | null>(null);
   const [selectedGenreView, setSelectedGenreView] = useState<GenreItem | CategoryItem | null>(null);
+  const [genreDetailTypeFilter, setGenreDetailTypeFilter] = useState<'all' | 'movie' | 'series'>('all');
   const genreReturnScrollRef = useRef<number>(0);
+
+  useEffect(() => {
+    setGenreDetailTypeFilter('all');
+  }, [selectedGenreView?.id]);
   const [isHamburgerDrawerOpen, setIsHamburgerDrawerOpen] = useState<boolean>(false);
   const [drawerDedicatedView, setDrawerDedicatedView] = useState<'top_10_movies' | 'top_10_series' | 'top_10_trending' | 'vertical_my_list' | null>(null);
   const [trendingTypeFilter, setTrendingTypeFilter] = useState<'series' | 'movie'>('series');
   const [top10AccessSource, setTop10AccessSource] = useState<'direct' | 'categories'>('direct');
   const [isNotificationOpen, setIsNotificationOpen] = useState<boolean>(false);
+
+  useEffect(() => {
+    if (!isNotificationOpen) return;
+    setNotifications((prev) => (hasUnseenNotifications(prev) ? markNotificationsSeen(prev) : prev));
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        setIsNotificationOpen(false);
+      }
+    };
+    window.addEventListener('keydown', handleKeyDown);
+    return () => window.removeEventListener('keydown', handleKeyDown);
+  }, [isNotificationOpen]);
   const [mobileTop10ShareShow, setMobileTop10ShareShow] = useState<Show | null>(null);
   const [isCategoriesDetailOpen, setIsCategoriesDetailOpen] = useState<boolean>(false);
   const [desktopSearchTermFilter, setDesktopSearchTermFilter] = useState<string>('');
@@ -2411,11 +2490,13 @@ export default function App() {
   const handleMobileSelectTab = (tab: 'home' | 'search' | 'profile' | 'trends') => {
     if (tab === 'trends') return;
     setActionSheetShow(null);
+    setIsNotificationOpen(false);
 
     const isCurrentlyOnHome =
       activeFilter === 'all' &&
       !isMobileSearchOpen &&
       !isMobileProfileOpen &&
+      !isNotificationOpen &&
       !selectedShowForDetail &&
       !drawerDedicatedView &&
       !selectedGenreView &&
@@ -2759,17 +2840,33 @@ export default function App() {
     setActiveFilter('categories');
     const catNameLower = category.name.toLowerCase();
     const catIdLower = category.id.toLowerCase();
+    const customIdSet = new Set(category.customShowIds || []);
+    const explicitKeywords = (category.genreKeywords || []).map((k) => k.trim().toLowerCase()).filter(Boolean);
+    const fallbackKeywords = category.name.toLowerCase().split(/[ &,-]+/).filter(Boolean);
     const matches = shows.filter((s) => {
-      if (Array.isArray(s.categories) && s.categories.length > 0) {
-        return s.categories.some((c) => c.toLowerCase() === catNameLower || c.toLowerCase() === catIdLower);
+      if (customIdSet.has(s.id)) return true;
+      if (
+        Array.isArray(s.categories) &&
+        s.categories.some((c) => c.toLowerCase() === catNameLower || c.toLowerCase() === catIdLower)
+      ) {
+        return true;
       }
-      const showGenreStr = (s.genres || []).join(' ').toLowerCase();
-      const titleStr = s.title.toLowerCase();
-      const descStr = (s.shortDescription + ' ' + (s.synopsis || '')).toLowerCase();
-      const kwList = (category.genreKeywords && category.genreKeywords.length > 0)
-        ? category.genreKeywords
-        : category.name.toLowerCase().split(/[ &,-]+/).filter(Boolean);
-      return kwList.some((kw) => showGenreStr.includes(kw.toLowerCase()) || titleStr.includes(kw.toLowerCase()) || descStr.includes(kw.toLowerCase()));
+      const haystack = [
+        ...(s.genres || []),
+        ...(s.thisSeriesIs || []),
+        s.title,
+        s.shortDescription || '',
+        s.synopsis || ''
+      ]
+        .join(' ')
+        .toLowerCase();
+      if (explicitKeywords.length > 0) {
+        return explicitKeywords.some((kw) => haystack.includes(kw));
+      }
+      if (!s.categories || s.categories.length === 0) {
+        return fallbackKeywords.some((kw) => haystack.includes(kw));
+      }
+      return false;
     });
     const availableMatches = matches.filter((s) => s.isAvailable !== false);
     const eligible = availableMatches.filter((s) => s.is_recommended !== false);
@@ -3626,6 +3723,7 @@ export default function App() {
       isMobileSearchOpen ||
       isMobileProfileOpen ||
       isHamburgerDrawerOpen ||
+      isNotificationOpen ||
       isOverlayLockActive ||
       isAlertPosterActive
     );
@@ -4185,29 +4283,48 @@ export default function App() {
         (s.supportingTitles && s.supportingTitles.some((st) => st.toLowerCase() === query))
     ) || null;
 
-    // Build "More to explore:" mixed pills (genres + related show titles)
+    // Build "More to explore:" chips strictly matching the entered query (genres/categories/traits/titles/cast containing query)
     const exploreList: Array<{ label: string; kind: 'title' | 'genre' }> = [];
     const seenExplore = new Set<string>();
     const addExplore = (label: string, kind: 'title' | 'genre') => {
       const clean = label.trim();
-      if (!clean || seenExplore.has(clean.toLowerCase())) return;
+      if (!clean || !clean.toLowerCase().includes(query) || seenExplore.has(clean.toLowerCase())) return;
       seenExplore.add(clean.toLowerCase());
       exploreList.push({ label: clean, kind });
     };
 
-    const genrePool = Array.from(
+    const scoreMatch = (txt: string) => {
+      const lower = txt.toLowerCase();
+      if (lower === query) return 3;
+      if (lower.startsWith(query)) return 2;
+      if (lower.split(/\s+/).some((w) => w.startsWith(query))) return 1;
+      return 0;
+    };
+
+    const matchingCollectionTerms = Array.from(
       new Set([
-        ...exact.flatMap((s) => s.genres),
+        ...categoriesList.map((c) => c.name).filter((n) => n.toLowerCase().includes(query)),
         ...shows.flatMap((s) => s.genres).filter((g) => g.toLowerCase().includes(query)),
-        ...categoriesList.map((c) => c.name).filter((n) => n.toLowerCase().includes(query) || exact.length === 0)
+        ...shows.flatMap((s) => s.thisSeriesIs || []).filter((v) => v.toLowerCase().includes(query))
       ])
-    );
-    const maxLen = Math.max(genrePool.length, exact.length + related.length);
+    ).sort((a, b) => scoreMatch(b) - scoreMatch(a));
+
+    const matchingTitleTerms = Array.from(
+      new Set([
+        ...exact
+          .flatMap((s) => [s.title, ...(s.supportingTitles || []), s.turkishTitle || ''])
+          .filter((t) => t && t.toLowerCase().includes(query)),
+        ...shows
+          .flatMap((s) => [s.title, ...(s.supportingTitles || []), ...s.cast.map((c) => c.name)])
+          .filter((t) => t && t.toLowerCase().includes(query))
+      ])
+    ).sort((a, b) => scoreMatch(b) - scoreMatch(a));
+
+    const maxLen = Math.max(matchingCollectionTerms.length, matchingTitleTerms.length);
     for (let i = 0; i < maxLen && exploreList.length < 14; i++) {
-      if (i < genrePool.length) addExplore(genrePool[i], 'genre');
-      const titleCandidate = exact[i] || related[i];
-      if (titleCandidate && exploreList.length < 14) {
-        addExplore(titleCandidate.title, 'title');
+      if (i < matchingCollectionTerms.length) addExplore(matchingCollectionTerms[i], 'genre');
+      if (i < matchingTitleTerms.length && exploreList.length < 14) {
+        addExplore(matchingTitleTerms[i], 'title');
       }
     }
 
@@ -4223,9 +4340,12 @@ export default function App() {
           (s) =>
             s.title.toLowerCase() === termLower ||
             s.title.toLowerCase().includes(termLower) ||
+            Boolean(s.turkishTitle && s.turkishTitle.toLowerCase().includes(termLower)) ||
+            Boolean(s.supportingTitles?.some((st) => st.toLowerCase().includes(termLower))) ||
             s.genres.some((g) => g.toLowerCase() === termLower) ||
             Boolean(s.categories?.some((c) => c.toLowerCase() === termLower)) ||
-            Boolean(s.thisSeriesIs?.some((v) => v.toLowerCase() === termLower))
+            Boolean(s.thisSeriesIs?.some((v) => v.toLowerCase() === termLower)) ||
+            s.cast.some((c) => c.name.toLowerCase().includes(termLower))
         )
         .sort((a, b) => (b.points || 0) - (a.points || 0))
         .slice(0, 32);
@@ -4363,27 +4483,45 @@ export default function App() {
     if (!selectedCategoryFilter) return [];
     const catNameLower = selectedCategoryFilter.name.toLowerCase();
     const catIdLower = selectedCategoryFilter.id.toLowerCase();
+    const customIdSet = new Set(selectedCategoryFilter.customShowIds || []);
+    const explicitKeywords = (selectedCategoryFilter.genreKeywords || [])
+      .map((k) => k.trim().toLowerCase())
+      .filter(Boolean);
+    const fallbackKeywords = selectedCategoryFilter.name
+      .toLowerCase()
+      .split(/[ &,-]+/)
+      .filter(Boolean);
 
     const matches = shows.filter((s) => {
-      // 1. Direct match with checked categories on show:
-      if (Array.isArray(s.categories) && s.categories.length > 0) {
-        return s.categories.some(
-          (c) => c.toLowerCase() === catNameLower || c.toLowerCase() === catIdLower
-        );
+      // 1. Explicitly hand-picked custom shows/movies assigned to this category
+      if (customIdSet.has(s.id)) return true;
+
+      // 2. Direct match with checked categories on show
+      if (
+        Array.isArray(s.categories) &&
+        s.categories.some((c) => c.toLowerCase() === catNameLower || c.toLowerCase() === catIdLower)
+      ) {
+        return true;
       }
-      // 2. Keyword fallback if show categories not yet explicitly assigned
-      const showGenreStr = (s.genres || []).join(' ').toLowerCase();
-      const titleStr = s.title.toLowerCase();
-      const descStr = (s.shortDescription + ' ' + (s.synopsis || '')).toLowerCase();
-      const kwList = (selectedCategoryFilter.genreKeywords && selectedCategoryFilter.genreKeywords.length > 0)
-        ? selectedCategoryFilter.genreKeywords
-        : selectedCategoryFilter.name.toLowerCase().split(/[ &,-]+/).filter(Boolean);
-      return kwList.some(
-        (kw) =>
-          showGenreStr.includes(kw.toLowerCase()) ||
-          titleStr.includes(kw.toLowerCase()) ||
-          descStr.includes(kw.toLowerCase())
-      );
+
+      // 3. Explicit genre/trait keywords configured on category (or name fallback if show has no categories)
+      const haystack = [
+        ...(s.genres || []),
+        ...(s.thisSeriesIs || []),
+        s.title,
+        s.shortDescription || '',
+        s.synopsis || ''
+      ]
+        .join(' ')
+        .toLowerCase();
+
+      if (explicitKeywords.length > 0) {
+        return explicitKeywords.some((kw) => haystack.includes(kw));
+      }
+      if (!s.categories || s.categories.length === 0) {
+        return fallbackKeywords.some((kw) => haystack.includes(kw));
+      }
+      return false;
     });
     return matches;
   }, [shows, selectedCategoryFilter]);
@@ -4475,7 +4613,7 @@ export default function App() {
       const catMatches = availableCatMatches.filter((s) => s.is_recommended !== false);
       const pool = catMatches.length > 0 ? catMatches : availableCatMatches;
       if (pool.length > 0) {
-        return pool[Math.floor(Math.random() * pool.length)];
+        return pool[sessionRowSeed % pool.length];
       }
       return null;
     }
@@ -4499,9 +4637,10 @@ export default function App() {
       (heroShow && heroShow.isAvailable !== false && heroShow.is_recommended !== false ? heroShow : pool[0]) ||
       null
     );
-  }, [activeFilter, selectedCategoryFilter, categoryMatchingShows, shows, pageRecommendations, heroShow, customHeroShow, categoryRandomHeroShow]);
+  }, [activeFilter, selectedCategoryFilter, categoryMatchingShows, shows, pageRecommendations, heroShow, customHeroShow, categoryRandomHeroShow, sessionRowSeed]);
 
-  // 6 available special single feed titles for carousel on desktop and mobile homepage (rotates randomly every 5 minutes)
+  // 6 available special single feed titles for carousel on desktop and mobile homepage (stable per session; rotates fresh on page reload/refresh)
+  const sessionSpecialSingleIdsRef = useRef<string[] | null>(null);
   const specialSingleFeedShows = useMemo<Show[]>(() => {
     const availableShows = (shows || []).filter((s) => s.isAvailable !== false);
     if (availableShows.length === 0) return [];
@@ -4514,28 +4653,17 @@ export default function App() {
       explicitAvailable.length >= 6
         ? explicitAvailable
         : [...explicitAvailable, ...nonExplicitAvailable];
+    const targetLen = Math.min(6, pool.length);
 
-    const STORAGE_KEY = 'dizi_pinned_special_single_ids';
-    const now = Date.now();
-    try {
-      const raw = localStorage.getItem(STORAGE_KEY);
-      if (raw) {
-        const parsed = JSON.parse(raw) as { ids?: string[]; ts?: number };
-        const ts = Number(parsed?.ts) || 0;
-        const isFresh = ts > 0 && now - ts < HERO_REC_ROTATE_TTL_MS;
-        if (isFresh && Array.isArray(parsed?.ids) && parsed.ids.length > 0) {
-          const resolved = parsed.ids
-            .map((id) => pool.find((s) => s.id === id))
-            .filter((s): s is Show => Boolean(s));
-          const targetLen = Math.min(6, pool.length);
-          if (resolved.length === targetLen) {
-            return resolved;
-          }
-        }
+    if (sessionSpecialSingleIdsRef.current && sessionSpecialSingleIdsRef.current.length > 0) {
+      const resolved = sessionSpecialSingleIdsRef.current
+        .map((id) => pool.find((s) => s.id === id))
+        .filter((s): s is Show => Boolean(s));
+      if (resolved.length === targetLen) {
+        return resolved;
       }
-    } catch {}
+    }
 
-    // Pick 6 random titles (preferring explicit first, shuffled cleanly)
     const shuffleCopy = <T,>(arr: T[]): T[] => {
       const copy = [...arr];
       for (let i = copy.length - 1; i > 0; i--) {
@@ -4553,13 +4681,7 @@ export default function App() {
             ...shuffleCopy(nonExplicitAvailable),
           ].slice(0, 6);
 
-    try {
-      localStorage.setItem(
-        STORAGE_KEY,
-        JSON.stringify({ ids: chosen.map((s) => s.id), ts: now })
-      );
-    } catch {}
-
+    sessionSpecialSingleIdsRef.current = chosen.map((s) => s.id);
     return chosen;
   }, [shows, currentHeroShow]);
 
@@ -4844,41 +4966,23 @@ export default function App() {
 
   useEffect(() => {
     if (typeof document === 'undefined') return;
-    const isTransparentWithScrolledBlur =
-      activePwaStatusBarMode === 'transparent' &&
-      isMobile &&
-      isMobileScrolled &&
-      isMobileTransparentBlurOn;
-
-    const isHeroAmbientSurface =
-      activePwaStatusBarMode === 'transparent' &&
-      isMobile &&
-      !isMobileScrolled &&
-      (activePwaPageKey === 'home' || activePwaPageKey === 'categories') &&
-      !isMobileProfileOpen &&
-      !isMobileSearchOpen &&
-      !selectedShowForDetail &&
-      !drawerDedicatedView &&
-      !selectedGenreView;
-
-    const heroTopAmbient =
-      currentHeroShow?.mobileNoPreviewCard2x3Ambiance ||
-      currentHeroShow?.mobileRecommendation9x16BackdropAmbiance ||
-      currentHeroShow?.ambientColor;
-
-    const targetColor = isTransparentWithScrolledBlur
-      ? '#14151a'
-      : isHeroAmbientSurface && heroTopAmbient
-      ? mixHexWithBlack(heroTopAmbient, 0.32)
-      : '#000000';
-
     let themeMeta = document.querySelector('meta[name="theme-color"]') as HTMLMetaElement | null;
-    if (!themeMeta) {
-      themeMeta = document.createElement('meta');
-      themeMeta.name = 'theme-color';
-      document.head.appendChild(themeMeta);
+
+    // On mobile transparent-blur PWA mode, removing solid theme-color meta allows native black-translucent
+    // safe-area rendering so scrolling content blurs directly underneath BOTH the status bar and navbar as one pane.
+    if (isMobile && activePwaStatusBarMode === 'transparent') {
+      if (themeMeta) {
+        themeMeta.remove();
+      }
+    } else {
+      const targetColor = !isMobile ? '#141414' : '#000000';
+      if (!themeMeta) {
+        themeMeta = document.createElement('meta');
+        themeMeta.name = 'theme-color';
+        document.head.appendChild(themeMeta);
+      }
+      themeMeta.content = targetColor;
     }
-    themeMeta.content = targetColor;
 
     let appleStatusMeta = document.querySelector(
       'meta[name="apple-mobile-web-app-status-bar-style"]'
@@ -4890,21 +4994,81 @@ export default function App() {
     }
     appleStatusMeta.content = activePwaStatusBarMode === 'black' ? 'black' : 'black-translucent';
     document.documentElement.dataset.pwaStatusBar = activePwaStatusBarMode;
-  }, [
-    activePwaStatusBarMode,
-    activePwaPageKey,
-    isMobile,
-    isMobileScrolled,
-    isMobileTransparentBlurOn,
-    isMobileProfileOpen,
-    isMobileSearchOpen,
-    selectedShowForDetail,
-    drawerDedicatedView,
-    selectedGenreView,
-    currentHeroShow?.mobileNoPreviewCard2x3Ambiance,
-    currentHeroShow?.mobileRecommendation9x16BackdropAmbiance,
-    currentHeroShow?.ambientColor
-  ]);
+  }, [activePwaStatusBarMode, isMobile]);
+
+  // Standalone Mobile PWA root Back Exit Confirmation guard
+  const isStandaloneMobilePwa = Boolean(
+    isMobile &&
+      !isTablet &&
+      typeof window !== 'undefined' &&
+      (window.matchMedia('(display-mode: standalone)').matches ||
+        Boolean((window.navigator as unknown as { standalone?: boolean }).standalone))
+  );
+  const isAtPwaRootHomeRef = useRef<boolean>(false);
+  const isPwaExitConfirmOpenRef = useRef<boolean>(false);
+  const bypassPwaExitRef = useRef<boolean>(false);
+  const isCleanRootHomeForPwaExit = Boolean(
+    isStandaloneMobilePwa &&
+      !playingMedia &&
+      !selectedShowForDetail &&
+      !sharedTitleShow &&
+      !isMobileSearchOpen &&
+      !isMobileProfileOpen &&
+      !isAccountModalOpen &&
+      !isAppSettingsModalOpen &&
+      !isHamburgerDrawerOpen &&
+      !drawerDedicatedView &&
+      !selectedSpecialFeed &&
+      !selectedCategoryFilter &&
+      !selectedGenreView &&
+      !isCategoriesDetailOpen &&
+      !legalAboutPage &&
+      !isLoginPageOpen &&
+      !isAdminPanelOpen &&
+      !actionSheetShow &&
+      !isOverlayLockActive &&
+      activeFilter === 'all' &&
+      !searchQuery.trim() &&
+      typeof window !== 'undefined' &&
+      (window.location.pathname.replace(/\/+$/, '') || '/') === '/'
+  );
+
+  useEffect(() => {
+    isAtPwaRootHomeRef.current = isCleanRootHomeForPwaExit;
+    isPwaExitConfirmOpenRef.current = isPwaExitConfirmOpen;
+    if (
+      isCleanRootHomeForPwaExit &&
+      !isPwaExitConfirmOpen &&
+      !bypassPwaExitRef.current &&
+      typeof window !== 'undefined' &&
+      window.history.state?.__diziPwaSentinel !== true &&
+      window.history.state?.__diziPwaAnchor !== true
+    ) {
+      try {
+        window.history.replaceState({ ...(window.history.state || {}), __diziPwaAnchor: true }, '', '/');
+        window.history.pushState({ __diziPwaSentinel: true }, '', '/');
+      } catch {}
+    }
+  }, [isCleanRootHomeForPwaExit, isPwaExitConfirmOpen]);
+
+  useEffect(() => {
+    if (!isStandaloneMobilePwa) return;
+    const onPwaRootPop = () => {
+      if (bypassPwaExitRef.current) return;
+      if (
+        window.history.state?.__diziPwaAnchor === true &&
+        isAtPwaRootHomeRef.current &&
+        !isPwaExitConfirmOpenRef.current
+      ) {
+        try {
+          window.history.pushState({ __diziPwaSentinel: true }, '', '/');
+        } catch {}
+        setIsPwaExitConfirmOpen(true);
+      }
+    };
+    window.addEventListener('popstate', onPwaRootPop);
+    return () => window.removeEventListener('popstate', onPwaRootPop);
+  }, [isStandaloneMobilePwa]);
 
   // If in Admin Mode, render the standalone full-screen Admin Management GUI
   if (isAdminPanelOpen) {
@@ -5108,19 +5272,21 @@ export default function App() {
             customLogoUrl={adminSettings.customLogoUrl}
             postAuthMode={postAuthSplash.active ? postAuthSplash.mode : undefined}
             isAvatarReady={postAuthSplash.active ? postAuthSplash.avatarReady : true}
+            onUnlockGlideStart={() => setIsUnlockGlidingActive(true)}
             onPostAuthGlideComplete={() => {
+              setIsUnlockGlidingActive(false);
               postAuthSplashActiveRef.current = false;
               setPostAuthSplash({ active: false, mode: 'loading', avatarReady: false });
             }}
             onUnlockSuccess={() => {
+              setIsUnlockGlidingActive(false);
               setIsProfileLocked(false);
               postAuthSplashActiveRef.current = false;
               setPostAuthSplash({ active: false, mode: 'loading', avatarReady: false });
-              try {
-                sessionStorage.setItem('dizi_profile_unlocked', 'true');
-              } catch {}
+              markProfilePinUnlockedForUid(firebaseUid || auth.currentUser?.uid || localStorage.getItem(LAST_AUTH_UID_KEY));
             }}
             onResetLock={() => {
+              setIsUnlockGlidingActive(false);
               setIsProfileLocked(false);
               postAuthSplashActiveRef.current = false;
               setPostAuthSplash({ active: false, mode: 'loading', avatarReady: false });
@@ -5145,7 +5311,7 @@ export default function App() {
 
   return (
     <div
-      className={`min-h-screen text-zinc-100 flex flex-col font-sans selection:bg-red-600 selection:text-white ${
+      className={`min-h-screen overscroll-x-none text-zinc-100 flex flex-col font-sans selection:bg-red-600 selection:text-white ${
         sharedTitleShow && !isMobile && !isShareOverlayClosing ? 'bg-[#181818]' : isMobile ? 'bg-black' : 'bg-[#141414]'
       }`}
     >
@@ -5470,7 +5636,7 @@ export default function App() {
       })()}
 
       {/* Main Content Area: hidden while Full-Size Desktop More Info is active; offset right when mobile landscape left sidebar is active */}
-      <main className={`${sharedTitleShow && !isMobile && !isShareOverlayClosing ? 'hidden' : 'flex-1'} ${isMobileLandscape ? 'pl-14 pb-4' : isMobile ? 'pb-18' : 'pb-0'}`}>
+      <main className={`${sharedTitleShow && !isMobile && !isShareOverlayClosing ? 'hidden' : 'flex-1 flex flex-col'} ${isMobileLandscape ? 'pl-14 pb-4' : isMobile ? 'pb-18' : 'pb-0'}`}>
         {is404Page ? (
           <NotFound404Page
             onGoHome={handleGoHome}
@@ -5543,18 +5709,20 @@ export default function App() {
                 isMobile && isMobileTransparentBlurOn
                   ? isMobileScrolled
                     ? {
-                        backgroundColor: 'rgba(18, 19, 24, 0.56)',
-                        backdropFilter: 'blur(22px) saturate(165%)',
-                        WebkitBackdropFilter: 'blur(22px) saturate(165%)'
+                        backgroundColor: 'rgba(18, 19, 24, 0.48)',
+                        backdropFilter: 'blur(24px) saturate(175%)',
+                        WebkitBackdropFilter: 'blur(24px) saturate(175%)',
+                        borderBottom: 'none'
                       }
                     : {
-                        backgroundColor: 'rgba(18, 19, 24, 0.72)',
-                        backdropFilter: 'blur(18px) saturate(150%)',
-                        WebkitBackdropFilter: 'blur(18px) saturate(150%)'
+                        backgroundColor: 'rgba(18, 19, 24, 0.64)',
+                        backdropFilter: 'blur(22px) saturate(165%)',
+                        WebkitBackdropFilter: 'blur(22px) saturate(165%)',
+                        borderBottom: 'none'
                       }
                   : { backgroundColor: '#000000' }
               }
-              className={`fixed top-0 ${isMobileLandscape ? 'left-14 right-0' : 'inset-x-0'} z-50 pt-[env(safe-area-inset-top)] min-h-[calc(56px+env(safe-area-inset-top))] px-4 flex items-center justify-between border-b border-white/10 select-none transition-colors duration-200`}
+              className={`fixed top-0 ${isMobileLandscape ? 'left-14 right-0' : 'inset-x-0'} z-50 pt-[env(safe-area-inset-top)] min-h-[calc(56px+env(safe-area-inset-top))] px-4 flex items-center justify-between ${isMobile && isMobileTransparentBlurOn ? 'border-0' : 'border-b border-white/10'} select-none transition-colors duration-200`}
             >
               <div className="flex items-center gap-3">
                 <button
@@ -5880,13 +6048,13 @@ export default function App() {
             {/* "More to explore:" related terms & genres bar */}
             {desktopExploreTerms.length > 0 && (
               <div className="w-full px-4 md:px-8 xl:px-12 relative">
-                <p className="text-xs text-zinc-400 font-medium mb-2.5 select-none">
+                <p className="text-[13px] sm:text-sm text-zinc-400 font-medium mb-3 select-none">
                   More to explore:
                 </p>
                 <div className="relative flex items-center">
                   <div
                     ref={searchExploreStripRef}
-                    className="flex items-center gap-2.5 overflow-x-auto no-scrollbar pr-12 py-0.5 scroll-smooth"
+                    className="flex items-center gap-3 overflow-x-auto no-scrollbar pr-14 py-0.5 scroll-smooth"
                   >
                     {desktopExploreTerms.map((term) => {
                       const isActivePill = desktopSearchTermFilter.toLowerCase() === term.label.toLowerCase();
@@ -5900,13 +6068,29 @@ export default function App() {
                               setDesktopSearchTermFilter(term.label);
                             }
                           }}
-                          className={`px-4 py-2 rounded-md text-xs sm:text-[13px] shrink-0 transition-colors cursor-pointer whitespace-nowrap ${
+                          className={`inline-flex items-center gap-2.5 min-h-[44px] sm:min-h-[46px] px-5 py-2.5 rounded-[6px] text-sm sm:text-[15px] tracking-[-0.01em] shrink-0 transition-colors cursor-pointer whitespace-nowrap ${
                             isActivePill
                               ? 'bg-white text-black font-semibold shadow-md'
-                              : 'bg-[#222226] hover:bg-[#323238] text-zinc-200 font-medium'
+                              : 'bg-[#26262a] hover:bg-[#34343a] text-white font-semibold'
                           }`}
                         >
-                          {term.label}
+                          {term.kind === 'genre' && (
+                            <svg
+                              viewBox="0 0 24 24"
+                              fill="none"
+                              stroke="currentColor"
+                              strokeWidth="1.9"
+                              strokeLinecap="round"
+                              strokeLinejoin="round"
+                              aria-hidden="true"
+                              className="w-[18px] h-[18px] shrink-0 opacity-90"
+                            >
+                              <rect x="3" y="4.5" width="4" height="15" rx="0.8" />
+                              <rect x="9" y="4.5" width="4" height="15" rx="0.8" />
+                              <path d="M15.2 5.2l3.8-.9 3 14.7-3.8.9z" />
+                            </svg>
+                          )}
+                          <span>{term.label}</span>
                         </button>
                       );
                     })}
@@ -5916,9 +6100,9 @@ export default function App() {
                   <button
                     type="button"
                     onClick={() => {
-                      searchExploreStripRef.current?.scrollBy({ left: 260, behavior: 'smooth' });
+                      searchExploreStripRef.current?.scrollBy({ left: 280, behavior: 'smooth' });
                     }}
-                    className="absolute right-0 w-8 h-8 rounded-full bg-[#1a1a1d]/95 hover:bg-zinc-700 border border-white/15 text-white flex items-center justify-center shadow-xl cursor-pointer transition-colors"
+                    className="absolute right-0 w-9 h-9 rounded-full bg-[#1a1a1d]/95 hover:bg-zinc-700 border border-white/15 text-white flex items-center justify-center shadow-xl cursor-pointer transition-colors"
                     aria-label="Scroll related terms right"
                   >
                     <ChevronRight className="w-4 h-4" />
@@ -6177,87 +6361,162 @@ export default function App() {
             isFeedCardHovered={isFeedCardHovered}
             desktopPopoutStyle={adminSettings.desktopPopoutStyle || 'classic'}
           />
-        ) : selectedGenreView ? (
-          /* Dedicated Genre Titles Page: identical top header name & 2:3 poster card grid as Category Card detail, without switching to Categories tab */
+        ) : selectedGenreView ? (() => {
+          const filteredGenreShows = genreViewMatchingShows.filter((s) =>
+            genreDetailTypeFilter === 'all' ? true : s.type === genreDetailTypeFilter
+          );
+          const genreCardStyle = adminSettings.categoryGenreDetailCardStyle || 'vertical_hover';
+          return (
+          /* Dedicated Genre Titles Page: clean title only + All / Movies / Series filter pills + admin card layout choice */
           <div
-            className={`pb-36 w-full animate-in fade-in duration-300 ${
-              isMobile ? 'pt-14 px-2.5 sm:px-4' : 'pt-28 lg:pt-32 px-8 xl:px-12'
+            className={`pb-16 w-full animate-in fade-in duration-300 ${
+              isMobile ? 'pt-14 px-2.5 sm:px-4' : 'pt-24 lg:pt-28 px-8 xl:px-12'
             }`}
           >
             <div className="pt-2">
-              {isMobile ? (
+              {isMobile && (
                 <div
                   style={
                     isMobileTransparentBlurOn
                       ? {
-                          backgroundColor: isMobileScrolled ? 'rgba(18, 19, 24, 0.56)' : 'rgba(18, 19, 24, 0.72)',
-                          backdropFilter: 'blur(22px) saturate(165%)',
-                          WebkitBackdropFilter: 'blur(22px) saturate(165%)'
+                          backgroundColor: isMobileScrolled ? 'rgba(18, 19, 24, 0.48)' : 'rgba(18, 19, 24, 0.64)',
+                          backdropFilter: 'blur(24px) saturate(175%)',
+                          WebkitBackdropFilter: 'blur(24px) saturate(175%)',
+                          borderBottom: 'none'
                         }
                       : { backgroundColor: '#000000' }
                   }
-                  className="fixed top-0 inset-x-0 z-50 pt-[env(safe-area-inset-top)] min-h-[calc(56px+env(safe-area-inset-top))] px-4 flex items-center justify-between border-b border-white/10 select-none transition-colors duration-200"
+                  className={`fixed top-0 ${isMobileLandscape ? 'left-14 right-0' : 'inset-x-0'} z-50 pt-[env(safe-area-inset-top)] min-h-[calc(56px+env(safe-area-inset-top))] px-4 flex items-center justify-between ${isMobileTransparentBlurOn ? 'border-0' : 'border-b border-white/10'} select-none transition-colors duration-200`}
                 >
-                  <div className="flex items-center gap-3 min-w-0">
-                    <button
-                      onClick={handleCloseGenreView}
-                      className="p-1 -ml-1.5 text-white hover:text-white/80 active:scale-90 transition-transform cursor-pointer shrink-0"
-                      aria-label="Back"
-                    >
-                      <ChevronLeft className="w-7 h-7 stroke-[2.2]" />
-                    </button>
-                    <h1 className="text-lg font-black text-white tracking-tight truncate">
-                      {selectedGenreView.name}
-                    </h1>
-                  </div>
-                </div>
-              ) : (
-                <div className="flex items-center gap-3 mb-6 select-none">
                   <button
                     onClick={handleCloseGenreView}
-                    className="p-1.5 -ml-1.5 text-white/85 hover:text-white hover:bg-white/10 rounded-full active:scale-90 transition-all cursor-pointer shrink-0"
+                    className="p-1 -ml-1.5 text-white hover:text-white/80 active:scale-90 transition-transform cursor-pointer shrink-0"
                     aria-label="Back"
                   >
                     <ChevronLeft className="w-7 h-7 stroke-[2.2]" />
                   </button>
-                  <h1 className="text-2xl lg:text-3xl font-black text-white tracking-tight truncate">
-                    {selectedGenreView.name}
-                  </h1>
                 </div>
               )}
 
-              {genreViewMatchingShows.length > 0 ? (
-                <div
-                  className={`grid ${
-                    isMobile
-                      ? 'grid-cols-3 gap-2 sm:gap-2.5'
-                      : 'grid-cols-4 md:grid-cols-5 lg:grid-cols-6 gap-5'
-                  }`}
-                >
-                  {genreViewMatchingShows.map((showItem) => (
-                    <div
-                      key={showItem.id}
-                      data-show-id={showItem.id}
-                      onClick={() => handleOpenDetails(showItem, 'trailer')}
-                      className="aspect-[2/3] rounded-md overflow-hidden bg-black shadow cursor-pointer group active:scale-95 transition-transform"
-                    >
-                      <MediaImage
-                        src={showItem.posterVerticalUrl || showItem.posterUrl || showItem.posterLandscapeUrl}
-                        fallbackTitle={showItem.title}
-                        fallbackClassName={`w-full h-full ${isMobile ? 'bg-[#111]' : 'bg-[#181818]'} flex items-center justify-center p-2.5 text-center select-none`}
-                        className="w-full h-full object-cover group-hover:scale-105 transition-transform"
-                      />
-                    </div>
-                  ))}
+              {/* Genre Title ONLY + All / Movies / Series Filter Bar */}
+              <div className="mb-6 select-none">
+                <h1 className={`${isMobile ? 'text-2xl mt-2 mb-3.5' : 'text-2xl lg:text-3xl mb-4'} font-black text-white tracking-tight truncate`}>
+                  {selectedGenreView.name}
+                </h1>
+                <div className="flex items-center gap-2 sm:gap-2.5 flex-wrap">
+                  {(
+                    [
+                      { id: 'all', label: 'All' },
+                      { id: 'movie', label: 'Movies' },
+                      { id: 'series', label: 'Series' }
+                    ] as const
+                  ).map((pill) => {
+                    const isActive = genreDetailTypeFilter === pill.id;
+                    return (
+                      <button
+                        key={pill.id}
+                        type="button"
+                        onClick={() => setGenreDetailTypeFilter(pill.id)}
+                        className={`px-4 py-1.5 rounded-full text-xs sm:text-sm font-bold transition-colors cursor-pointer ${
+                          isActive
+                            ? 'bg-white text-black shadow-sm'
+                            : 'text-zinc-200 hover:text-white hover:bg-white/10'
+                        }`}
+                      >
+                        {pill.label}
+                      </button>
+                    );
+                  })}
                 </div>
+              </div>
+
+              {filteredGenreShows.length > 0 ? (
+                genreCardStyle === 'landscape_popout' ? (
+                  isMobile ? (
+                    <div className="grid grid-cols-2 gap-2.5">
+                      {filteredGenreShows.map((showItem) => (
+                        <div
+                          key={showItem.id}
+                          data-show-id={showItem.id}
+                          onClick={() => handleOpenDetails(showItem, 'trailer')}
+                          className="aspect-video rounded-md overflow-hidden bg-[#12131a] border-0 shadow cursor-pointer active:scale-95 transition-transform"
+                        >
+                          <MediaImage
+                            src={showItem.posterLandscapeUrl || showItem.backdropUrl || showItem.posterVerticalUrl}
+                            fallbackSrcs={[showItem.backdropUrl, showItem.backdropUrl2, showItem.posterVerticalUrl, showItem.posterUrl]}
+                            fallbackTitle={showItem.title}
+                            fallbackClassName="w-full h-full bg-[#12131a] flex items-center justify-center p-2.5 text-center select-none"
+                            className="w-full h-full object-cover"
+                          />
+                        </div>
+                      ))}
+                    </div>
+                  ) : (
+                    <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 gap-4 sm:gap-5 md:gap-6">
+                      {filteredGenreShows.map((showItem) => (
+                        <ShowCard
+                          key={showItem.id}
+                          show={showItem}
+                          cardSize="full"
+                          aspectRatio="16:9"
+                          isInWatchlist={watchlist.includes(showItem.id)}
+                          onToggleWatchlist={handleToggleWatchlist}
+                          onOpenDetails={(s, origin) => handleOpenDetails(s, 'trailer', 'main', undefined, undefined, origin)}
+                          onPlay={handlePlayShow}
+                          onIncrementPoints={handleIncrementPoints}
+                          isGlobalMuted={isGlobalMuted}
+                          onToggleGlobalMute={handleToggleGlobalMute}
+                          onHoverPreviewStart={() => setIsFeedCardHovered(true)}
+                          onHoverPreviewEnd={() => setIsFeedCardHovered(false)}
+                          onLongPress={(s) => setActionSheetShow(s)}
+                          showTop10Badge={adminSettings.showTop10Badges !== false}
+                          popoutStyle={adminSettings.desktopPopoutStyle || 'classic'}
+                          isLiked={likedShowIds.includes(showItem.id)}
+                          onToggleLike={handleToggleLike}
+                          watchProgress={watchHistory[showItem.id]}
+                        />
+                      ))}
+                    </div>
+                  )
+                ) : (
+                  <div
+                    className={`grid ${
+                      isMobile
+                        ? 'grid-cols-3 gap-2 sm:gap-2.5'
+                        : 'grid-cols-3 sm:grid-cols-4 md:grid-cols-5 lg:grid-cols-6 gap-4 lg:gap-5'
+                    }`}
+                  >
+                    {filteredGenreShows.map((showItem) => (
+                      <div
+                        key={showItem.id}
+                        data-show-id={showItem.id}
+                        onClick={() => handleOpenDetails(showItem, 'trailer')}
+                        className={`aspect-[2/3] ${
+                          isMobile
+                            ? 'rounded-md bg-[#111] active:scale-95 transition-transform'
+                            : 'rounded-[10px] bg-[#12131a] shadow-[0_14px_34px_rgba(0,0,0,0.75)] transition-transform duration-300 ease-out hover:scale-[1.05]'
+                        } overflow-hidden border-0 cursor-pointer`}
+                      >
+                        <MediaImage
+                          src={showItem.posterVerticalUrl || showItem.posterUrl || showItem.posterLandscapeUrl}
+                          fallbackSrcs={[showItem.posterUrl, showItem.posterLandscapeUrl, showItem.backdropUrl]}
+                          fallbackTitle={showItem.title}
+                          fallbackClassName={`w-full h-full ${isMobile ? 'bg-[#111]' : 'bg-[#12131a]'} flex items-center justify-center p-2.5 text-center select-none`}
+                          className="w-full h-full object-cover"
+                        />
+                      </div>
+                    ))}
+                  </div>
+                )
               ) : (
-                <div className="py-24 text-center text-zinc-400 text-sm">
+                <div className="py-16 text-center text-zinc-400 text-sm">
                   No titles found in {selectedGenreView.name}.
                 </div>
               )}
             </div>
           </div>
-        ) : activeFilter === 'categories' && !selectedCategoryFilter ? (
+          );
+        })() : activeFilter === 'categories' && !selectedCategoryFilter ? (
           /* Dedicated Categories View with top mobile filter strip (hidden when a mobile category detail grid is open) */
           <div className={`w-full ${adminSettings.mobileRecommendationStyle === 'poster_no_preview' && !isCategoriesDetailOpen ? (isMobileVerticalAppBannerVisible ? 'pt-[calc(102px+env(safe-area-inset-top))]' : 'pt-14') : ''}`}>
             {!isCategoriesDetailOpen && isMobile && (
@@ -6269,9 +6528,9 @@ export default function App() {
                     ...(isMobileTransparentBlurOn
                       ? mobileHeaderOpacity > 0.05
                         ? {
-                            backgroundColor: 'rgba(18, 19, 24, 0.56)',
-                            backdropFilter: 'blur(22px) saturate(165%)',
-                            WebkitBackdropFilter: 'blur(22px) saturate(165%)',
+                            backgroundColor: 'rgba(18, 19, 24, 0.48)',
+                            backdropFilter: 'blur(24px) saturate(175%)',
+                            WebkitBackdropFilter: 'blur(24px) saturate(175%)',
                             borderBottom: 'none'
                           }
                         : {
@@ -6283,10 +6542,10 @@ export default function App() {
                       : {
                           backgroundColor:
                             mobileHeaderOpacity > 0.05
-                              ? `rgba(18, 19, 24, ${Math.min(0.84, mobileHeaderOpacity * 0.78)})`
+                              ? `rgba(18, 19, 24, ${Math.min(0.76, mobileHeaderOpacity * 0.7)})`
                               : 'transparent',
-                          backdropFilter: mobileHeaderOpacity > 0.05 ? 'blur(18px) saturate(150%)' : 'none',
-                          WebkitBackdropFilter: mobileHeaderOpacity > 0.05 ? 'blur(18px) saturate(150%)' : 'none',
+                          backdropFilter: mobileHeaderOpacity > 0.05 ? 'blur(20px) saturate(160%)' : 'none',
+                          WebkitBackdropFilter: mobileHeaderOpacity > 0.05 ? 'blur(20px) saturate(160%)' : 'none',
                           borderBottom: 'none'
                         }),
                     transform:
@@ -6343,7 +6602,9 @@ export default function App() {
                         aria-label="Notifications"
                       >
                         <Bell className="w-5.5 h-5.5 text-white" />
-                        <span className="absolute top-1 right-1 w-2 h-2 rounded-full bg-red-600" />
+                        {hasUnseenNotifications(notifications) && (
+                          <span className="absolute top-1 right-1 w-2 h-2 rounded-full bg-red-600" />
+                        )}
                       </button>
                     )}
                   </div>
@@ -6400,8 +6661,23 @@ export default function App() {
               resetKey={categoriesResetKey}
               initialCategory={selectedCategoryFromGenre}
               mobileCategoriesStyle={adminSettings.mobileCategoriesStyle || 'grid'}
+              isMobileTransparentBlur={isMobileTransparentBlurOn}
+              isMobileScrolled={isMobileScrolled}
               trendingCardLandscapeImageUrl={adminSettings.trendingCardLandscapeImageUrl}
               trendingCardPortraitImageUrl={adminSettings.trendingCardPortraitImageUrl}
+              showLabelAndGlareDesktop={adminSettings.categoryCardsShowLabelAndGlareDesktop !== false}
+              showLabelAndGlareMobile={adminSettings.categoryCardsShowLabelAndGlareMobile !== false}
+              detailCardStyle={adminSettings.categoryGenreDetailCardStyle || 'vertical_hover'}
+              isGlobalMuted={isGlobalMuted}
+              onToggleGlobalMute={handleToggleGlobalMute}
+              onHoverPreviewStart={() => setIsFeedCardHovered(true)}
+              onHoverPreviewEnd={() => setIsFeedCardHovered(false)}
+              onLongPress={(s) => setActionSheetShow(s)}
+              showTop10Badge={adminSettings.showTop10Badges !== false}
+              popoutStyle={adminSettings.desktopPopoutStyle || 'classic'}
+              likedShowIds={likedShowIds}
+              onToggleLike={handleToggleLike}
+              watchHistory={watchHistory}
               onOpenTrendingTop10={() => {
                 setTop10AccessSource('categories');
                 setSelectedCategoryFilter(null);
@@ -6425,9 +6701,9 @@ export default function App() {
                     ...(isMobileTransparentBlurOn
                       ? mobileHeaderOpacity > 0.05
                         ? {
-                            backgroundColor: 'rgba(18, 19, 24, 0.56)',
-                            backdropFilter: 'blur(22px) saturate(165%)',
-                            WebkitBackdropFilter: 'blur(22px) saturate(165%)',
+                            backgroundColor: 'rgba(18, 19, 24, 0.48)',
+                            backdropFilter: 'blur(24px) saturate(175%)',
+                            WebkitBackdropFilter: 'blur(24px) saturate(175%)',
                             borderBottom: 'none'
                           }
                         : {
@@ -6439,10 +6715,10 @@ export default function App() {
                       : {
                           backgroundColor:
                             mobileHeaderOpacity > 0.05
-                              ? `rgba(18, 19, 24, ${Math.min(0.84, mobileHeaderOpacity * 0.78)})`
+                              ? `rgba(18, 19, 24, ${Math.min(0.76, mobileHeaderOpacity * 0.7)})`
                               : 'transparent',
-                          backdropFilter: mobileHeaderOpacity > 0.05 ? 'blur(18px) saturate(150%)' : 'none',
-                          WebkitBackdropFilter: mobileHeaderOpacity > 0.05 ? 'blur(18px) saturate(150%)' : 'none',
+                          backdropFilter: mobileHeaderOpacity > 0.05 ? 'blur(20px) saturate(160%)' : 'none',
+                          WebkitBackdropFilter: mobileHeaderOpacity > 0.05 ? 'blur(20px) saturate(160%)' : 'none',
                           borderBottom: 'none'
                         }),
                     transform:
@@ -6501,7 +6777,9 @@ export default function App() {
                       aria-label="Notifications"
                     >
                       <Bell className="w-5.5 h-5.5 text-white" />
-                      <span className="absolute top-1 right-1 w-2 h-2 rounded-full bg-red-600" />
+                      {hasUnseenNotifications(notifications) && (
+                        <span className="absolute top-1 right-1 w-2 h-2 rounded-full bg-red-600" />
+                      )}
                     </button>
                   )}
                 </div>
@@ -6536,9 +6814,9 @@ export default function App() {
               </div>
             ))}
 
-            {/* 2. Hero Recommendation with Ambient Glow (Hidden on mobile when a Category grid is open) */}
+            {/* 2. Hero Recommendation with Ambient Glow (Hidden when a Category filter page is open) */}
             {currentHeroShow ? (
-              <div className={selectedCategoryFilter && isMobile ? 'hidden' : ''}>
+              <div className={selectedCategoryFilter ? 'hidden' : ''}>
                 <HeroRecommendation
                 show={currentHeroShow}
                 isInWatchlist={watchlist.includes(currentHeroShow.id)}
@@ -6556,6 +6834,7 @@ export default function App() {
                 isMobile={isMobile && !isTablet}
                 mobileRecommendationStyle={adminSettings.mobileRecommendationStyle || 'portrait'}
                 useNoPreviewButtonsFor2x3Recommendation={Boolean(adminSettings.useNoPreviewButtonsFor2x3Recommendation)}
+                onBackdropReady={handleUpperHeroReady}
               />
               </div>
             ) : shows.length === 0 ? (
@@ -6576,100 +6855,162 @@ export default function App() {
               </div>
             ) : null}
 
-            {/* Active Category Filter: Mobile gets Top-10-style fixed black header; Desktop keeps filter pill */}
-            {Boolean(selectedCategoryFilter) && activeFilter !== 'series' && activeFilter !== 'movies' && (
-              isMobile ? (
-                <div className="fixed top-0 inset-x-0 z-50 h-14 bg-black px-4 flex items-center justify-between border-b border-white/10 select-none">
-                  <div className="flex items-center gap-3 min-w-0">
-                    <button
-                      onClick={() => {
-                        setSelectedCategoryFilter(null);
-                        handleSelectPage('categories');
-                      }}
-                      className="p-1 -ml-1.5 text-white hover:text-white/80 active:scale-90 transition-transform cursor-pointer shrink-0"
-                      aria-label="Back to categories"
-                    >
-                      <ChevronLeft className="w-7 h-7 stroke-[2.2]" />
-                    </button>
-                    <h1 className="text-lg font-black text-white tracking-tight truncate">
-                      {selectedCategoryFilter!.name}
-                    </h1>
-                  </div>
-                </div>
-              ) : (
-                <div className="flex relative z-30 w-full px-4 md:px-8 xl:px-12 my-3 sm:my-4 items-center justify-between">
-                  <div className="inline-flex items-center gap-2.5 bg-white/20 backdrop-blur-sm text-white px-4 py-1.5 rounded-full shadow-sm text-xs sm:text-sm font-medium border-0">
-                    <Filter className="w-4 h-4 text-white/90 shrink-0" />
-                    <span className="text-zinc-200">Filtering by:</span>
-                    <span className="text-white font-bold capitalize tracking-wide">
-                      {selectedCategoryFilter!.name}
-                    </span>
-                    <button
-                      onClick={() => {
-                        setSelectedCategoryFilter(null);
-                        handleSelectPage('all');
-                      }}
-                      className="ml-2 w-6 h-6 rounded-full bg-white/10 hover:bg-white/25 text-white/80 hover:text-white flex items-center justify-center transition-colors cursor-pointer shadow-sm"
-                      aria-label="Clear filter"
-                    >
-                      <X className="w-3.5 h-3.5 stroke-[2.5]" />
-                    </button>
-                  </div>
-                </div>
-              )
-            )}
-
-            {/* 3. Shows Display: If in selected category, display 3 in a row 2:3 cards matching Mobile More Like This, 4 per line on desktop */}
-            {selectedCategoryFilter ? (
-              <div
-                className={`relative z-20 w-full px-2.5 sm:px-4 md:px-8 xl:px-12 ${
-                  isMobile ? 'pt-16 mt-0' : 'pt-0 mt-6'
-                } pb-16`}
-              >
-                {isMobile ? (
-                /* Mobile Layout (portrait & landscape): 3 in a row, 2:3 aspect ratio cards matching DetailModal More Like This */
-                <div className="grid grid-cols-3 gap-2 sm:gap-2.5">
-                  {categoryMatchingShows.map((s) => (
+            {/* Active Category Filter: clean category title only + All / Movies / Series pills + admin card layout choice */}
+            {selectedCategoryFilter ? (() => {
+              const filteredCatShows = categoryMatchingShows.filter((s) =>
+                catFilterTypeMode === 'all' ? true : s.type === catFilterTypeMode
+              );
+              const catDetailCardStyle = adminSettings.categoryGenreDetailCardStyle || 'vertical_hover';
+              return (
+                <div
+                  className={`relative z-20 w-full ${
+                    isMobile ? 'pt-14 px-2.5 sm:px-4' : 'pt-24 lg:pt-28 px-8 xl:px-12'
+                  } pb-16`}
+                >
+                  {isMobile && (
                     <div
-                      key={s.id}
-                      data-show-id={s.id}
-                      onClick={() => handleOpenDetails(s, 'trailer', 'main', undefined, undefined, { sourceFeedType: 'other' })}
-                      className="aspect-[2/3] rounded-md overflow-hidden bg-black shadow cursor-pointer group active:scale-95 transition-transform"
+                      style={
+                        isMobileTransparentBlurOn
+                          ? {
+                              backgroundColor: isMobileScrolled ? 'rgba(18, 19, 24, 0.48)' : 'rgba(18, 19, 24, 0.64)',
+                              backdropFilter: 'blur(24px) saturate(175%)',
+                              WebkitBackdropFilter: 'blur(24px) saturate(175%)',
+                              borderBottom: 'none'
+                            }
+                          : { backgroundColor: '#000000' }
+                      }
+                      className={`fixed top-0 ${isMobileLandscape ? 'left-14 right-0' : 'inset-x-0'} z-50 pt-[env(safe-area-inset-top)] min-h-[calc(56px+env(safe-area-inset-top))] px-4 flex items-center justify-between ${isMobileTransparentBlurOn ? 'border-0' : 'border-b border-white/10'} select-none transition-colors duration-200`}
                     >
-                      <MediaImage
-                        src={s.posterVerticalUrl || s.posterUrl || s.posterLandscapeUrl}
-                        fallbackTitle={s.title}
-                        fallbackClassName="w-full h-full bg-[#111] flex items-center justify-center p-2.5 text-center select-none"
-                        className="w-full h-full object-cover group-hover:scale-105 transition-transform"
-                      />
+                      <button
+                        onClick={() => {
+                          setSelectedCategoryFilter(null);
+                          handleSelectPage('categories');
+                        }}
+                        className="p-1 -ml-1.5 text-white hover:text-white/80 active:scale-90 transition-transform cursor-pointer shrink-0"
+                        aria-label="Back to categories"
+                      >
+                        <ChevronLeft className="w-7 h-7 stroke-[2.2]" />
+                      </button>
                     </div>
-                  ))}
+                  )}
+
+                  <div className="pt-2 mb-6 select-none">
+                    <h1 className={`${isMobile ? 'text-2xl mt-2 mb-3.5' : 'text-2xl lg:text-3xl mb-4'} font-black text-white tracking-tight truncate`}>
+                      {selectedCategoryFilter.name}
+                    </h1>
+                    <div className="flex items-center gap-2 sm:gap-2.5 flex-wrap">
+                      {(
+                        [
+                          { id: 'all', label: 'All' },
+                          { id: 'movie', label: 'Movies' },
+                          { id: 'series', label: 'Series' }
+                        ] as const
+                      ).map((pill) => {
+                        const isActive = catFilterTypeMode === pill.id;
+                        return (
+                          <button
+                            key={pill.id}
+                            type="button"
+                            onClick={() => setCatFilterTypeMode(pill.id)}
+                            className={`px-4 py-1.5 rounded-full text-xs sm:text-sm font-bold transition-colors cursor-pointer ${
+                              isActive
+                                ? 'bg-white text-black shadow-sm'
+                                : 'text-zinc-200 hover:text-white hover:bg-white/10'
+                            }`}
+                          >
+                            {pill.label}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+
+                  {filteredCatShows.length > 0 ? (
+                    catDetailCardStyle === 'landscape_popout' ? (
+                      isMobile ? (
+                        <div className="grid grid-cols-2 gap-2.5">
+                          {filteredCatShows.map((s) => (
+                            <div
+                              key={s.id}
+                              data-show-id={s.id}
+                              onClick={() => handleOpenDetails(s, 'trailer', 'main', undefined, undefined, { sourceFeedType: 'other' })}
+                              className="aspect-video rounded-md overflow-hidden bg-[#12131a] border-0 shadow cursor-pointer active:scale-95 transition-transform"
+                            >
+                              <MediaImage
+                                src={s.posterLandscapeUrl || s.backdropUrl || s.posterVerticalUrl}
+                                fallbackSrcs={[s.backdropUrl, s.backdropUrl2, s.posterVerticalUrl, s.posterUrl]}
+                                fallbackTitle={s.title}
+                                fallbackClassName="w-full h-full bg-[#12131a] flex items-center justify-center p-2.5 text-center select-none"
+                                className="w-full h-full object-cover"
+                              />
+                            </div>
+                          ))}
+                        </div>
+                      ) : (
+                        <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 gap-4 sm:gap-5 md:gap-6">
+                          {filteredCatShows.map((s) => (
+                            <ShowCard
+                              key={s.id}
+                              show={s}
+                              cardSize="full"
+                              aspectRatio="16:9"
+                              isInWatchlist={watchlist.includes(s.id)}
+                              onToggleWatchlist={handleToggleWatchlist}
+                              onOpenDetails={(show, origin) => handleOpenDetails(show, 'trailer', 'main', undefined, undefined, origin)}
+                              onPlay={handlePlayShow}
+                              onIncrementPoints={handleIncrementPoints}
+                              isGlobalMuted={isGlobalMuted}
+                              onToggleGlobalMute={handleToggleGlobalMute}
+                              onHoverPreviewStart={() => setIsFeedCardHovered(true)}
+                              onHoverPreviewEnd={() => setIsFeedCardHovered(false)}
+                              onLongPress={(show) => setActionSheetShow(show)}
+                              showTop10Badge={adminSettings.showTop10Badges !== false}
+                              popoutStyle={adminSettings.desktopPopoutStyle || 'classic'}
+                              isLiked={likedShowIds.includes(s.id)}
+                              onToggleLike={handleToggleLike}
+                              watchProgress={watchHistory[s.id]}
+                            />
+                          ))}
+                        </div>
+                      )
+                    ) : (
+                      <div
+                        className={`grid ${
+                          isMobile
+                            ? 'grid-cols-3 gap-2 sm:gap-2.5'
+                            : 'grid-cols-3 sm:grid-cols-4 md:grid-cols-5 lg:grid-cols-6 gap-4 lg:gap-5'
+                        }`}
+                      >
+                        {filteredCatShows.map((s) => (
+                          <div
+                            key={s.id}
+                            data-show-id={s.id}
+                            onClick={() => handleOpenDetails(s, 'trailer', 'main', undefined, undefined, { sourceFeedType: 'other' })}
+                            className={`aspect-[2/3] ${
+                              isMobile
+                                ? 'rounded-md bg-[#111] active:scale-95 transition-transform'
+                                : 'rounded-[10px] bg-[#12131a] shadow-[0_14px_34px_rgba(0,0,0,0.75)] transition-transform duration-300 ease-out hover:scale-[1.05]'
+                            } overflow-hidden border-0 cursor-pointer`}
+                          >
+                            <MediaImage
+                              src={s.posterVerticalUrl || s.posterUrl || s.posterLandscapeUrl}
+                              fallbackSrcs={[s.posterUrl, s.posterLandscapeUrl, s.backdropUrl]}
+                              fallbackTitle={s.title}
+                              fallbackClassName={`w-full h-full ${isMobile ? 'bg-[#111]' : 'bg-[#12131a]'} flex items-center justify-center p-2.5 text-center select-none`}
+                              className="w-full h-full object-cover"
+                            />
+                          </div>
+                        ))}
+                      </div>
+                    )
+                  ) : (
+                    <div className="py-16 text-center text-zinc-400 text-sm">
+                      No titles found in {selectedCategoryFilter.name}.
+                    </div>
+                  )}
                 </div>
-                ) : (
-                /* Tablet / Desktop Grid */
-                <div className="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-4 gap-4 sm:gap-5 md:gap-6">
-                  {categoryMatchingShows.map((s) => (
-                    <ShowCard
-                      key={s.id}
-                      show={s}
-                      cardSize="full"
-                      isInWatchlist={watchlist.includes(s.id)}
-                      onToggleWatchlist={handleToggleWatchlist}
-                      onOpenDetails={(show, origin) => handleOpenDetails(show, 'trailer', 'main', undefined, undefined, origin)}
-                      onPlay={handlePlayShow}
-                      onIncrementPoints={handleIncrementPoints}
-                      isGlobalMuted={isGlobalMuted}
-                      onToggleGlobalMute={handleToggleGlobalMute}
-                      onHoverPreviewStart={() => setIsFeedCardHovered(true)}
-                      onHoverPreviewEnd={() => setIsFeedCardHovered(false)}
-                      onLongPress={(show) => setActionSheetShow(show)}
-                      popoutStyle={adminSettings.desktopPopoutStyle || 'classic'}
-                    />
-                  ))}
-                </div>
-                )}
-              </div>
-            ) : (() => {
+              );
+            })() : (() => {
               const isUnfilteredHome =
                 activeFilter === 'all' && !selectedCategoryFilter && !searchQuery.trim();
               const canShowSignupBanner =
@@ -6854,6 +7195,11 @@ export default function App() {
                 orderedRows = assembled;
               }
 
+              const visibleRows =
+                isUnfilteredHome && !hasUpperHomeLoaded
+                  ? orderedRows.slice(0, 6)
+                  : orderedRows;
+
               return (
                 <div
                   className={`relative z-20 ${
@@ -6862,7 +7208,8 @@ export default function App() {
                       : 'space-y-5 sm:space-y-6 md:space-y-7 mt-2 md:mt-3'
                   }`}
                 >
-                  {orderedRows.map((entry, idx) => {
+                  {visibleRows.map((entry, idx) => {
+                    const holdRowForUpper = isUnfilteredHome && !hasUpperHomeLoaded && idx >= 2;
                     if (entry.kind === 'single_special') {
                       return (
                         <SpecialSingleFeed
@@ -6877,7 +7224,7 @@ export default function App() {
                           isGlobalMuted={isGlobalMuted}
                           onToggleGlobalMute={handleToggleGlobalMute}
                           isMobile={isMobile && !isTablet}
-                          isPaused={isHomepagePreviewPaused}
+                          isPaused={isHomepagePreviewPaused || holdRowForUpper}
                           isAnyOtherCardHovered={isFeedCardHovered}
                           desktopFeedScrollMode={adminSettings.desktopFeedScrollMode || 'free'}
                         />
@@ -6892,6 +7239,9 @@ export default function App() {
                           shows={shows}
                           managedGenres={adminSettings.managedGenres}
                           onSelectGenre={handleSelectGenreFromFeed}
+                          showLabelAndGlareDesktop={adminSettings.genreCardsShowLabelAndGlareDesktop !== false}
+                          showLabelAndGlareMobile={adminSettings.genreCardsShowLabelAndGlareMobile !== false}
+                          holdForUpperContent={holdRowForUpper}
                         />
                       );
                     }
@@ -6911,6 +7261,7 @@ export default function App() {
                           onIncrementPoints={handleIncrementPoints}
                           desktopPopoutStyle={adminSettings.desktopPopoutStyle || 'classic'}
                           onOpenPosterActionSheet={(s) => setActionSheetShow(s)}
+                          deferInitialLoad={holdRowForUpper || idx >= 1}
                         />
                       );
                     }
@@ -6927,6 +7278,12 @@ export default function App() {
                     return (
                       <FeedStrip
                         key={row.id}
+                        holdForUpperContent={holdRowForUpper}
+                        onStartingCardsLoaded={
+                          isUnfilteredHome && !hasUpperHomeLoaded && idx === 0
+                            ? handleUpperRow0Ready
+                            : undefined
+                        }
                         feed={{
                           id: row.id,
                           title: row.title,
@@ -6989,28 +7346,30 @@ export default function App() {
           </>
         )}
 
-        {/* Global Redesign Footer (hidden on Desktop Top 10 page — direct /top10 renders its own transparent footer inside DesktopTop10Page, Categories Trending hides footer) */}
+        {/* Global Redesign Footer (pinned via mt-auto so short pages never lift footer up) */}
         {!(!isMobile && (drawerDedicatedView === 'top_10_series' || drawerDedicatedView === 'top_10_movies' || drawerDedicatedView === 'top_10_trending')) && (
-          <Footer
-            shows={shows}
-            onOpenAccount={() => {
-              if (!isLoggedIn) {
-                openLoginPage('login');
-                return;
-              }
-              setIsAccountModalOpen(true);
-              pushRoute('/account');
-            }}
-            onOpenSettings={() => {
-              setIsAppSettingsModalOpen(true);
-              pushRoute('/settings');
-            }}
-            onRequestContent={() => setIsRequestContentModalOpen(true)}
-            onOpenCategories={() => handleSelectPage('categories')}
-            onNavigateInternal={handleNavigateInternalUrl}
-            platformName={platformName}
-            isMyListPage={activeFilter === 'watchlist' || Boolean(sharedTitleShow && !isMobile)}
-          />
+          <div className="mt-auto w-full">
+            <Footer
+              shows={shows}
+              onOpenAccount={() => {
+                if (!isLoggedIn) {
+                  openLoginPage('login');
+                  return;
+                }
+                setIsAccountModalOpen(true);
+                pushRoute('/account');
+              }}
+              onOpenSettings={() => {
+                setIsAppSettingsModalOpen(true);
+                pushRoute('/settings');
+              }}
+              onRequestContent={() => setIsRequestContentModalOpen(true)}
+              onOpenCategories={() => handleSelectPage('categories')}
+              onNavigateInternal={handleNavigateInternalUrl}
+              platformName={platformName}
+              isMyListPage={activeFilter === 'watchlist' || Boolean(sharedTitleShow && !isMobile)}
+            />
+          </div>
         )}
       </main>
 
@@ -7880,7 +8239,7 @@ export default function App() {
           onTripleTapHome={handleTripleTapHome}
           onOpenNotifications={() => setIsNotificationOpen((prev) => !prev)}
           showNotifications={adminSettings.showMobileNotifications !== false}
-          hasUnreadNotifications={notifications.some((n) => n.unread)}
+          hasUnreadNotifications={hasUnseenNotifications(notifications)}
           userAvatar={userAvatar}
           platformName={platformName}
           platformIconUrl={adminSettings.platformIconUrl}
@@ -7890,7 +8249,7 @@ export default function App() {
           navbarTheme={adminSettings.mobileNavbarTheme || 'solid'}
           transparentBlurNavbar={isMobileTransparentBlurOn}
           showLabels={adminSettings.mobileNavbarShowLabels !== false}
-          isHiddenBehindLock={false}
+          isHiddenBehindLock={isOverlayLockActive && !isUnlockGlidingActive}
           hideProfileAvatar={isOverlayLockActive}
           isOffline={isOffline}
           isLoggedIn={isLoggedIn}
@@ -7944,7 +8303,9 @@ export default function App() {
                   aria-label="Notifications"
                 >
                   <Bell className="w-5.5 h-5.5 text-white" />
-                  <span className="absolute top-1 right-1 w-2 h-2 rounded-full bg-red-600" />
+                  {hasUnseenNotifications(notifications) && (
+                    <span className="absolute top-1 right-1 w-2 h-2 rounded-full bg-red-600" />
+                  )}
                 </button>
               </div>
             )}
@@ -8072,48 +8433,107 @@ export default function App() {
         </div>
       )}
 
-      {/* Notification Sheet / Popover */}
+      {/* Dedicated Full-Screen Notifications Page (Keeps MobileBottomNav visible + app ChevronLeft back button) */}
       {isNotificationOpen && (
         <div
-          onClick={() => setIsNotificationOpen(false)}
-          className="fixed inset-0 z-[210] bg-black/60 backdrop-blur-xs flex items-start justify-center pt-20 px-4"
+          className={`fixed inset-0 ${isMobileLandscape ? 'left-14' : ''} z-[110] bg-black text-white flex flex-col overflow-hidden animate-in fade-in duration-150`}
+          style={{ paddingTop: 'env(safe-area-inset-top)' }}
         >
-          <div
-            onClick={(e) => e.stopPropagation()}
-            className="relative w-full max-w-sm rounded-2xl bg-[#161618] border border-white/10 p-5 shadow-2xl text-left animate-in fade-in zoom-in-95 duration-150"
-          >
-            <div className="flex items-center justify-between pb-3 border-b border-white/10">
-              <div className="flex items-center gap-2">
-                <Bell className="w-5 h-5 text-red-500" />
-                <h3 className="text-white font-bold text-base">Notifications</h3>
-              </div>
-              <button
-                onClick={() => setIsNotificationOpen(false)}
-                className="p-1 text-zinc-400 hover:text-white cursor-pointer"
-              >
-                <X className="w-5 h-5" />
-              </button>
-            </div>
-            <div className="py-4 space-y-3">
-              <div className="p-3.5 rounded-xl bg-white/5 border border-white/5 space-y-1">
-                <p className="text-xs font-bold text-white flex items-center gap-1.5">
-                  <span className="w-2 h-2 rounded-full bg-emerald-400" />
-                  You're all caught up!
-                </p>
-                <p className="text-[11px] text-zinc-400 leading-relaxed">
-                  New episodes, series announcements, and watchlist updates will be notified here.
-                </p>
-              </div>
-            </div>
+          {/* Top Header */}
+          <div className="h-14 px-4 flex items-center gap-2.5 shrink-0 bg-black">
             <button
-              onClick={() => {
-                setNotifications((prev) => prev.map((n) => ({ ...n, unread: false })));
-                setIsNotificationOpen(false);
-              }}
-              className="w-full py-2.5 rounded-lg bg-white/10 hover:bg-white/20 text-white font-semibold text-xs transition-colors cursor-pointer"
+              type="button"
+              onClick={() => setIsNotificationOpen(false)}
+              className="p-1 -ml-1.5 text-white hover:text-white/80 active:scale-90 transition-transform cursor-pointer shrink-0"
+              aria-label="Back"
             >
-              Dismiss
+              <ChevronLeft className="w-7 h-7 text-white stroke-[2.2]" />
             </button>
+            <h1 className="text-[20px] font-bold text-white tracking-tight">Notifications</h1>
+          </div>
+
+          {/* Scrollable Notifications List (hidden scrollbar, clears MobileBottomNav) */}
+          <div
+            className="flex-1 overflow-y-auto no-scrollbar px-4 pt-2 space-y-4"
+            style={{
+              paddingBottom: isMobileLandscape
+                ? '28px'
+                : 'calc(max(env(safe-area-inset-bottom), 16px) + 84px)'
+            }}
+          >
+            {notifications.length === 0 ? (
+              <div className="py-20 text-center space-y-2">
+                <Bell className="w-10 h-10 text-zinc-500 mx-auto opacity-60" />
+                <p className="text-sm font-semibold text-white">No notifications yet</p>
+                <p className="text-xs text-zinc-400">
+                  New arrivals, episodes, and updates will appear here.
+                </p>
+              </div>
+            ) : (
+              notifications.map((notif) => {
+                const isCollectionCard = Boolean(
+                  notif.isCollection ||
+                  !notif.showId ||
+                  /suggestions|top picks|recommended|curated|collection/i.test(notif.title)
+                );
+                return (
+                  <div
+                    key={notif.id}
+                    onClick={() => {
+                      const updated = markNotificationsSeen(notifications).map((n) =>
+                        n.id === notif.id ? { ...n, unread: false } : n
+                      );
+                      setNotifications(updated);
+                      setIsNotificationOpen(false);
+                      if (notif.showId) {
+                        const found = shows.find((s) => s.id === notif.showId);
+                        if (found) {
+                          handleOpenDetails(found, 'trailer', 'main', undefined, undefined, {
+                            sourceFeedType: 'other'
+                          });
+                        }
+                      }
+                    }}
+                    className="flex items-center gap-3.5 cursor-pointer active:opacity-80 transition-opacity"
+                  >
+                    <div className={`relative shrink-0 ${isCollectionCard ? 'pr-[5px] pb-[5px]' : ''}`}>
+                      {isCollectionCard && (
+                        <>
+                          <div className="absolute right-0 bottom-0 left-[5px] top-[5px] rounded-[6px] bg-white/[0.22]" />
+                          <div className="absolute right-[2.5px] bottom-[2.5px] left-[2.5px] top-[2.5px] rounded-[6px] bg-white/[0.38]" />
+                        </>
+                      )}
+                      <div className="relative z-10 w-[116px] sm:w-[132px] aspect-video rounded-[6px] overflow-hidden bg-zinc-900">
+                        {notif.thumbnailUrl ? (
+                          <img
+                            src={notif.thumbnailUrl}
+                            alt={notif.title}
+                            referrerPolicy="no-referrer"
+                            className="w-full h-full object-cover"
+                          />
+                        ) : (
+                          <div className="w-full h-full flex items-center justify-center bg-zinc-900 text-zinc-500">
+                            <Bell className="w-5 h-5" />
+                          </div>
+                        )}
+                      </div>
+                    </div>
+
+                    <div className="flex-1 min-w-0">
+                      <h4 className="text-[15.5px] font-bold text-white leading-snug line-clamp-2">
+                        {notif.title}
+                      </h4>
+                      <p className="text-[13.5px] text-zinc-400 leading-snug line-clamp-2 mt-0.5">
+                        {notif.description}
+                      </p>
+                      <span className="text-[12px] text-zinc-500 mt-1 block">
+                        {notif.timeAgo}
+                      </span>
+                    </div>
+                  </div>
+                );
+              })
+            )}
           </div>
         </div>
       )}
@@ -8162,24 +8582,74 @@ export default function App() {
           customLogoUrl={adminSettings.customLogoUrl}
           postAuthMode={postAuthSplash.active ? postAuthSplash.mode : undefined}
           isAvatarReady={postAuthSplash.active ? postAuthSplash.avatarReady : true}
+          onUnlockGlideStart={() => setIsUnlockGlidingActive(true)}
           onPostAuthGlideComplete={() => {
+            setIsUnlockGlidingActive(false);
             postAuthSplashActiveRef.current = false;
             setPostAuthSplash({ active: false, mode: 'loading', avatarReady: false });
           }}
           onUnlockSuccess={() => {
+            setIsUnlockGlidingActive(false);
             setIsProfileLocked(false);
             postAuthSplashActiveRef.current = false;
             setPostAuthSplash({ active: false, mode: 'loading', avatarReady: false });
-            try {
-              sessionStorage.setItem('dizi_profile_unlocked', 'true');
-            } catch {}
+            markProfilePinUnlockedForUid(firebaseUid || auth.currentUser?.uid || localStorage.getItem(LAST_AUTH_UID_KEY));
           }}
           onResetLock={() => {
+            setIsUnlockGlidingActive(false);
             setIsProfileLocked(false);
             postAuthSplashActiveRef.current = false;
             setPostAuthSplash({ active: false, mode: 'loading', avatarReady: false });
           }}
         />
+      )}
+
+      {/* Standalone Mobile PWA Exit Confirmation Dialog */}
+      {isPwaExitConfirmOpen && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-label="Leave App Confirmation"
+          onClick={() => setIsPwaExitConfirmOpen(false)}
+          className="fixed inset-0 z-[340] bg-black/75 flex items-center justify-center px-6 select-none animate-in fade-in duration-150"
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="w-full max-w-[320px] rounded-2xl bg-[#16171d] border border-white/10 p-5 shadow-2xl text-white"
+          >
+            <h3 className="text-[17px] font-bold tracking-tight text-white">
+              Leave {platformName}?
+            </h3>
+            <p className="mt-1.5 text-[13px] text-zinc-400 leading-relaxed">
+              Are you sure you want to leave and close the app?
+            </p>
+            <div className="mt-5 flex items-center gap-2.5">
+              <button
+                type="button"
+                onClick={() => setIsPwaExitConfirmOpen(false)}
+                className="flex-1 h-10 rounded-xl bg-white/10 hover:bg-white/15 text-sm font-semibold text-white active:scale-[0.98] transition-all cursor-pointer"
+              >
+                Stay
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  bypassPwaExitRef.current = true;
+                  setIsPwaExitConfirmOpen(false);
+                  try {
+                    window.history.go(-2);
+                  } catch {}
+                  try {
+                    window.close();
+                  } catch {}
+                }}
+                className="flex-1 h-10 rounded-xl bg-white text-black hover:bg-zinc-200 text-sm font-bold active:scale-[0.98] transition-all cursor-pointer"
+              >
+                Leave
+              </button>
+            </div>
+          </div>
+        </div>
       )}
       {/* Global Alert Poster Announcement Modal (Prime style) */}
       {isAlertPosterActive && (

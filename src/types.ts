@@ -71,6 +71,7 @@ export interface CategoryItem {
   narrowLandscapeUrl?: string;
   description?: string;
   genreKeywords?: string[];
+  customShowIds?: string[];
 }
 
 export interface UserProfile {
@@ -114,7 +115,10 @@ export interface Show {
   // TMDB & Common Metadata
   tmdbId?: number;
   slug?: string;
-  announcementPill?: string; // 5-7 words pill displayed over recommendation banner
+  announcementPill?: string; // General / fallback 5-7 words announcement pill
+  recommendationAnnouncement?: string; // Dedicated announcement for Hero Recommendation surface
+  specialSingleFeedAnnouncement?: string; // Dedicated announcement for Single Special Feed banner
+  moreInfoAnnouncement?: string; // Dedicated announcement for More Info / Full Size More Info page
   is_recommended?: boolean; // recommendation eligibility for hero and featured strips
   isAvailable?: boolean; // availability on platform (default true; when false, Play text becomes Trailer and excluded from Hero recommendations)
   isSpecialSingleFeedEligible?: boolean; // special single feed banner eligibility on desktop homepage
@@ -144,6 +148,9 @@ export interface Show {
   sourceWatermarkUrl?: string; // Optional Source Watermark displayed on preview video only (top-left on recommendation, top-right on popout preview)
   trailerUrl: string; // Main trailer / extended clip (.mp4, .webm, or .m3u8)
   hoverPreviewUrl?: string; // Legacy / general hover preview (.mp4, .webm, or .m3u8)
+  recommendationPreviewUrl?: string; // Dedicated Hero Recommendation preview video link (.mp4, .webm, or .m3u8)
+  specialSingleFeedPreviewUrl?: string; // Dedicated Desktop Single Special Feed preview video link (.mp4, .webm, or .m3u8)
+  mobileSpecialSingleFeedPreviewUrl?: string; // Dedicated Mobile Special Feed preview video link (.mp4, .webm, or .m3u8)
   popoutPreviewUrl?: string; // Dedicated popout view preview link (.mp4, .webm, or .m3u8)
   firstEpisodeTrailerUrl?: string; // Dedicated 1st episode trailer preview link for Start from 1st Episode popout cards
   detailPreviewUrl?: string; // Dedicated more info modal preview link (.mp4, .webm, or .m3u8)
@@ -319,16 +326,18 @@ export interface FeedConfig {
   isCuratedByAdmin?: boolean;
 
   // Multi-source dropdown configuration (1 or 2 dropdowns per row)
-  sourceType1?: 'genre' | 'categories' | 'custom';
+  sourceType1?: 'genre' | 'categories' | 'custom' | 'this_series_is';
   selectedGenres1?: string[];
   selectedCategories1?: string[];
   selectedShowIds1?: string[];
+  selectedThisSeriesIs1?: string[];
 
   hasSecondSource?: boolean;
-  sourceType2?: 'genre' | 'categories' | 'custom';
+  sourceType2?: 'genre' | 'categories' | 'custom' | 'this_series_is';
   selectedGenres2?: string[];
   selectedCategories2?: string[];
   selectedShowIds2?: string[];
+  selectedThisSeriesIs2?: string[];
 
   // Special Feed configuration
   isSpecialFeed?: boolean;
@@ -419,6 +428,7 @@ export interface AdminSettings {
   modernTop10RankList?: boolean; // Legacy boolean for Top 10 rank list
   top10RankStyle?: 'classic' | 'modern' | 'inside_card'; // 3 rank styles: classic portrait/badge, modern outlined side number, or solid inside-card number
   managedGenres?: ManagedGenreItem[]; // Admin-configured genre cards shown in Browse by Genre row
+  managedThisShowIsTags?: string[]; // Admin-editable "This Show Is" trait checkbox options
   startFromFirstEpisodeEnabled?: boolean; // Enable "Start from the 1st Episode" desktop row
   startFromFirstEpisodeShowIds?: string[]; // Admin-picked series IDs for "Start from the 1st Episode" row
   mobileCategoriesStyle?: 'grid' | 'stacked_cards' | 'featured_squares'; // Mobile categories page style: 2:3 card grid, stacked horizontal landscape cards, or featured rectangle Trending + squarish cards
@@ -427,6 +437,11 @@ export interface AdminSettings {
   desktopNavbarStyle?: 'classic' | 'floating_glass'; // Classic top bar vs floating blurred transparent glass top bar (hamburger left, logo center, search + profile right)
   desktopFeedScrollMode?: 'free' | 'fixed'; // Free smooth scrolling vs Fixed page-by-page infinite loop scrolling on desktop feed rows
   shareStyle?: 'classic' | 'minimal'; // Share popout style: Classic ambient card vs Minimal centered desktop modal + hybrid mobile sheet
+  categoryCardsShowLabelAndGlareDesktop?: boolean; // Toggle labels and gradient glare on Desktop Category cards
+  categoryCardsShowLabelAndGlareMobile?: boolean; // Toggle labels and gradient glare on Mobile Category cards
+  genreCardsShowLabelAndGlareDesktop?: boolean; // Toggle labels and gradient glare on Desktop Genre cards
+  genreCardsShowLabelAndGlareMobile?: boolean; // Toggle labels and gradient glare on Mobile Genre cards
+  categoryGenreDetailCardStyle?: 'vertical_hover' | 'landscape_popout'; // Card layout inside opened Category & Genre pages: 2:3 Top-10 hover grow vs 16:9 4-column popout cards
 
   // Promotional Sign-Up Tile Banner (Apple TV style)
   signupTileEnabled?: boolean;
@@ -609,4 +624,5 @@ export interface NotificationItem {
   timeAgo: string;
   unread: boolean;
   createdAt?: number;
+  isCollection?: boolean;
 }

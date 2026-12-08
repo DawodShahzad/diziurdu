@@ -315,6 +315,11 @@ export const CustomPlayer: React.FC<CustomPlayerProps> = ({
   const [playerWidth, setPlayerWidth] = useState<number>(() =>
     typeof window !== 'undefined' ? window.innerWidth : 1280
   );
+  const [viewportDims, setViewportDims] = useState<{ w: number; h: number }>(() =>
+    typeof window !== 'undefined' ? { w: window.innerWidth, h: window.innerHeight } : { w: 1280, h: 720 }
+  );
+  const isCssRotatedLandscape = Boolean(isMobilePlayer && viewportDims.h > viewportDims.w);
+  const hadNativeFullscreenRef = useRef<boolean>(false);
   const isVeryNarrowDesktop = !isMobilePlayer && playerWidth > 0 && playerWidth < 580;
 
   const [isPlaying, setIsPlaying] = useState<boolean>(autoPlay);
@@ -468,23 +473,27 @@ export const CustomPlayer: React.FC<CustomPlayerProps> = ({
   const isClosingRef = useRef<boolean>(false);
   const closeTimerRef = useRef<number | null>(null);
 
-  // Observe container width for narrow desktop collapsing
+  // Observe container width & window viewport dims for narrow desktop collapsing and locked-orientation mobile landscape fallback
   useEffect(() => {
     const el = containerRef.current;
-    if (!el) return;
     const measure = () => {
-      const w = el.getBoundingClientRect().width;
-      if (w > 0) setPlayerWidth(w);
+      setViewportDims({ w: window.innerWidth, h: window.innerHeight });
+      if (el) {
+        const w = el.getBoundingClientRect().width;
+        if (w > 0) setPlayerWidth(w);
+      }
     };
     measure();
-    const ro = typeof ResizeObserver !== 'undefined' ? new ResizeObserver(measure) : null;
-    ro?.observe(el);
+    const ro = typeof ResizeObserver !== 'undefined' && el ? new ResizeObserver(measure) : null;
+    if (el && ro) ro.observe(el);
     window.addEventListener('resize', measure, { passive: true });
+    window.addEventListener('orientationchange', measure, { passive: true });
     return () => {
       ro?.disconnect();
       window.removeEventListener('resize', measure);
+      window.removeEventListener('orientationchange', measure);
     };
-  }, []);
+  }, [isCssRotatedLandscape]);
 
   // Measure bottom controls bar height dynamically so subtitles always lift clear above it when controls show
   useEffect(() => {
@@ -630,15 +639,6 @@ export const CustomPlayer: React.FC<CustomPlayerProps> = ({
       if (isClosingRef.current) return;
       isClosingRef.current = true;
       setIsClosing(true);
-      if (isMobilePlayer) {
-        exitMobileImmersiveLandscape();
-      } else {
-        if (document.fullscreenElement) {
-          document.exitFullscreen?.().catch(() => {});
-          setIsFullscreen(false);
-        }
-        unlockDeviceOrientation();
-      }
       try {
         if (document.pictureInPictureElement) {
           document.exitPictureInPicture?.().catch(() => {});
@@ -650,6 +650,15 @@ export const CustomPlayer: React.FC<CustomPlayerProps> = ({
         }
       } catch {}
       closeTimerRef.current = window.setTimeout(() => {
+        if (isMobilePlayer) {
+          exitMobileImmersiveLandscape();
+        } else {
+          if (document.fullscreenElement) {
+            document.exitFullscreen?.().catch(() => {});
+            setIsFullscreen(false);
+          }
+          unlockDeviceOrientation();
+        }
         onClose?.(skipHistoryBack);
       }, 265);
     },
@@ -831,11 +840,21 @@ export const CustomPlayer: React.FC<CustomPlayerProps> = ({
   }, []);
 
   // Update visual drag position ONLY while dragging; commit real video seek ONLY on release
+  const resolveBarRatioFromPointer = useCallback(
+    (rect: DOMRect, clientX: number, clientY: number) => {
+      if (isCssRotatedLandscape) {
+        return Math.max(0, Math.min(1, (clientY - rect.top) / (rect.height || 1)));
+      }
+      return Math.max(0, Math.min(1, (clientX - rect.left) / (rect.width || 1)));
+    },
+    [isCssRotatedLandscape]
+  );
+
   const updateDragPreviewFromPointer = useCallback(
-    (clientX: number) => {
+    (clientX: number, clientY: number) => {
       if (!progressBarRef.current) return;
       const rect = progressBarRef.current.getBoundingClientRect();
-      const pos = Math.max(0, Math.min(1, (clientX - rect.left) / (rect.width || 1)));
+      const pos = resolveBarRatioFromPointer(rect, clientX, clientY);
       const targetTime = pos * (duration || 0);
       dragTimeRef.current = targetTime;
       setDragProgress(pos);
@@ -843,7 +862,7 @@ export const CustomPlayer: React.FC<CustomPlayerProps> = ({
       setHoverTime(targetTime);
       seekPreviewToTime(targetTime);
     },
-    [duration, seekPreviewToTime]
+    [duration, seekPreviewToTime, resolveBarRatioFromPointer]
   );
 
   useEffect(() => {
@@ -866,13 +885,13 @@ export const CustomPlayer: React.FC<CustomPlayerProps> = ({
 
     const handleWindowMouseMove = (e: MouseEvent) => {
       if (isDraggingRef.current) {
-        updateDragPreviewFromPointer(e.clientX);
+        updateDragPreviewFromPointer(e.clientX, e.clientY);
       }
     };
 
     const handleWindowTouchMove = (e: TouchEvent) => {
       if (isDraggingRef.current && e.touches[0]) {
-        updateDragPreviewFromPointer(e.touches[0].clientX);
+        updateDragPreviewFromPointer(e.touches[0].clientX, e.touches[0].clientY);
       }
     };
 
@@ -1309,40 +1328,52 @@ export const CustomPlayer: React.FC<CustomPlayerProps> = ({
     }
   }, [isMobilePlayer]);
 
-  // Mobile ALWAYS opens in fullscreen + hidden status bar + landscape orientation
+  // Mobile ALWAYS opens in fullscreen + hidden status bar + landscape orientation; hardware Back out of fullscreen exits directly to previous page
   useEffect(() => {
     const mobile = isMobileDevice();
     if (mobile) {
-      enterMobileImmersiveLandscape(containerRef.current || document.documentElement);
+      const doc = document as Document & { webkitFullscreenElement?: Element | null };
+      if (doc.fullscreenElement || doc.webkitFullscreenElement) {
+        hadNativeFullscreenRef.current = true;
+      }
+      enterMobileImmersiveLandscape(document.documentElement, true);
     }
 
     const handleFullscreenChange = () => {
-      const active = Boolean(document.fullscreenElement);
+      const doc = document as Document & { webkitFullscreenElement?: Element | null };
+      const active = Boolean(doc.fullscreenElement || doc.webkitFullscreenElement);
       setIsFullscreen(active);
+      if (active) {
+        hadNativeFullscreenRef.current = true;
+      }
       if (active && mobile) {
         lockDeviceLandscape(null, false).catch(() => {});
+      } else if (!active && mobile && hadNativeFullscreenRef.current && !isClosingRef.current) {
+        triggerAnimatedClose(false);
       } else if (!active && !mobile) {
         unlockDeviceOrientation();
       }
     };
 
     document.addEventListener('fullscreenchange', handleFullscreenChange);
+    document.addEventListener('webkitfullscreenchange', handleFullscreenChange as EventListener);
     return () => {
       document.removeEventListener('fullscreenchange', handleFullscreenChange);
+      document.removeEventListener('webkitfullscreenchange', handleFullscreenChange as EventListener);
       if (mobile) {
         exitMobileImmersiveLandscape();
       } else {
         unlockDeviceOrientation();
       }
     };
-  }, []);
+  }, [triggerAnimatedClose]);
 
   // Re-assert mobile fullscreen + landscape + hidden status bar on first user touch if browser deferred it on mount
   const ensureMobileImmersiveOnGesture = useCallback(() => {
     if (!isMobilePlayer) return;
     const doc = document as Document & { webkitFullscreenElement?: Element | null };
     if (!doc.fullscreenElement && !doc.webkitFullscreenElement) {
-      enterMobileImmersiveLandscape(containerRef.current || document.documentElement);
+      enterMobileImmersiveLandscape(document.documentElement, true);
     }
   }, [isMobilePlayer]);
 
@@ -1587,7 +1618,9 @@ export const CustomPlayer: React.FC<CustomPlayerProps> = ({
 
       activePointerDownRef.current = true;
       const rect = e.currentTarget.getBoundingClientRect();
-      const relX = (e.clientX - rect.left) / (rect.width || 1);
+      const relX = isCssRotatedLandscape
+        ? (e.clientY - rect.top) / (rect.height || 1)
+        : (e.clientX - rect.left) / (rect.width || 1);
       const side: 'left' | 'right' | 'center' = relX < 0.28 ? 'left' : relX > 0.72 ? 'right' : 'center';
       pointerStartRef.current = { x: e.clientX, y: e.clientY, side };
 
@@ -2023,7 +2056,7 @@ export const CustomPlayer: React.FC<CustomPlayerProps> = ({
   const handleProgressMouseMove = (e: React.MouseEvent<HTMLDivElement>) => {
     if (!progressBarRef.current) return;
     const rect = progressBarRef.current.getBoundingClientRect();
-    const pos = Math.max(0, Math.min(1, (e.clientX - rect.left) / (rect.width || 1)));
+    const pos = resolveBarRatioFromPointer(rect, e.clientX, e.clientY);
     const targetTime = pos * (duration || 0);
     setHoverProgress(pos);
     setHoverTime(targetTime);
@@ -2061,7 +2094,10 @@ export const CustomPlayer: React.FC<CustomPlayerProps> = ({
   const previewBoxHeight = isMobilePlayer ? 82 : 106;
   const previewBoxMaxW = isMobilePlayer ? 185 : 240;
   const previewBoxWidth = Math.min(previewBoxMaxW, previewBoxHeight * videoAspectRatio);
-  const progressBarRectWidth = progressBarRef.current?.getBoundingClientRect().width || Math.max(240, playerWidth - 96);
+  const progressBarBounds = progressBarRef.current?.getBoundingClientRect();
+  const progressBarRectWidth =
+    (isCssRotatedLandscape ? progressBarBounds?.height : progressBarBounds?.width) ||
+    Math.max(240, (isCssRotatedLandscape ? viewportDims.h : playerWidth) - 96);
   const previewEdgePad = isMobilePlayer ? 12 : 4;
   const minCenterPx = previewBoxWidth / 2 + previewEdgePad;
   const maxCenterPx = Math.max(minCenterPx, progressBarRectWidth - previewBoxWidth / 2 - previewEdgePad);
@@ -2555,14 +2591,28 @@ export const CustomPlayer: React.FC<CustomPlayerProps> = ({
         onTouchEnd={handleContainerTouchEnd}
         data-no-tooltip="true"
         style={
-          isClosing
+          isCssRotatedLandscape
+            ? {
+                position: 'fixed',
+                top: '50%',
+                left: '50%',
+                width: `${viewportDims.h}px`,
+                height: `${viewportDims.w}px`,
+                transform: isClosing
+                  ? 'translate(-50%, -50%) rotate(90deg) translate3d(100%, 0, 0)'
+                  : 'translate(-50%, -50%) rotate(90deg)',
+                transition: isClosing ? 'transform 260ms cubic-bezier(0.22, 1, 0.36, 1)' : undefined
+              }
+            : isClosing
             ? {
                 transform: isFullscreenDesign ? 'translate3d(100vw, 0, 0)' : 'translate3d(0, 100%, 0)',
                 transition: 'transform 260ms cubic-bezier(0.22, 1, 0.36, 1)'
               }
             : undefined
         }
-        className={`relative w-full h-full min-h-[260px] bg-black overflow-hidden group select-none shadow-2xl flex flex-col justify-between font-sans ${
+        className={`${
+          isCssRotatedLandscape ? '' : 'relative w-full h-full min-h-[260px]'
+        } bg-black overflow-hidden group select-none shadow-2xl flex flex-col justify-between font-sans ${
           showControls || isEpisodesOpen || isEndOverlayActive ? 'cursor-default' : 'cursor-none'
         }`}
       >
@@ -3346,13 +3396,13 @@ export const CustomPlayer: React.FC<CustomPlayerProps> = ({
               onMouseDown={(e) => {
                 isDraggingRef.current = true;
                 setIsDraggingSeek(true);
-                updateDragPreviewFromPointer(e.clientX);
+                updateDragPreviewFromPointer(e.clientX, e.clientY);
               }}
               onTouchStart={(e) => {
                 isDraggingRef.current = true;
                 setIsDraggingSeek(true);
                 if (e.touches[0]) {
-                  updateDragPreviewFromPointer(e.touches[0].clientX);
+                  updateDragPreviewFromPointer(e.touches[0].clientX, e.touches[0].clientY);
                 }
               }}
               onMouseMove={handleProgressMouseMove}

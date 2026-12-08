@@ -385,16 +385,18 @@ export const AdminDashboardPage: React.FC<AdminDashboardPageProps> = ({
   const [newFeedShowRank, setNewFeedShowRank] = useState<boolean>(false);
 
   // Dropdown 1
-  const [sourceType1, setSourceType1] = useState<'genre' | 'categories' | 'custom'>('genre');
+  const [sourceType1, setSourceType1] = useState<'genre' | 'categories' | 'custom' | 'this_series_is'>('genre');
   const [selectedGenres1, setSelectedGenres1] = useState<string[]>([]);
   const [selectedCategories1, setSelectedCategories1] = useState<string[]>([]);
+  const [selectedThisSeriesIs1, setSelectedThisSeriesIs1] = useState<string[]>([]);
   const [selectedShowIds1, setSelectedShowIds1] = useState<string[]>([]);
 
   // Dropdown 2 (optional second source for 1 row)
   const [hasSecondSource, setHasSecondSource] = useState<boolean>(false);
-  const [sourceType2, setSourceType2] = useState<'genre' | 'categories' | 'custom'>('categories');
+  const [sourceType2, setSourceType2] = useState<'genre' | 'categories' | 'custom' | 'this_series_is'>('categories');
   const [selectedGenres2, setSelectedGenres2] = useState<string[]>([]);
   const [selectedCategories2, setSelectedCategories2] = useState<string[]>([]);
+  const [selectedThisSeriesIs2, setSelectedThisSeriesIs2] = useState<string[]>([]);
   const [selectedShowIds2, setSelectedShowIds2] = useState<string[]>([]);
 
   // Editing existing feed
@@ -417,12 +419,65 @@ export const AdminDashboardPage: React.FC<AdminDashboardPageProps> = ({
   const [sourceSearchQuery2, setSourceSearchQuery2] = useState<string>('');
   const [firstEpSearchQuery, setFirstEpSearchQuery] = useState<string>('');
 
-  // All distinct genres across catalog
+  // All distinct genres across Admin Genre Form + catalog
   const ALL_GENRES: string[] = useMemo(() => {
     const set = new Set<string>();
+    const managed =
+      adminSettings.managedGenres && adminSettings.managedGenres.length > 0
+        ? adminSettings.managedGenres
+        : DEFAULT_GENRES;
+    managed.forEach((g) => {
+      if (g.name?.trim()) set.add(g.name.trim());
+    });
     shows.forEach((s) => (s.genres || []).forEach((g) => set.add(g)));
     return Array.from(set).filter(Boolean).sort();
-  }, [shows]);
+  }, [shows, adminSettings.managedGenres]);
+
+  const DEFAULT_THIS_SHOW_IS_TAGS = [
+    'Epic',
+    'Inspiring',
+    'Action-packed',
+    'Emotional',
+    'Suspenseful',
+    'Romantic',
+    'Gritty',
+    'Intense',
+    'Heartwarming',
+    'Mystery',
+    'Psychological',
+    'Dark',
+    'Family Saga',
+    'Historical',
+    'Scandalous'
+  ];
+
+  const managedThisShowIsTags: string[] = useMemo(() => {
+    const base =
+      adminSettings.managedThisShowIsTags && adminSettings.managedThisShowIsTags.length > 0
+        ? adminSettings.managedThisShowIsTags
+        : DEFAULT_THIS_SHOW_IS_TAGS;
+    const set = new Set<string>(base);
+    shows.forEach((s) =>
+      (s.thisSeriesIs || []).forEach((t) => {
+        if (t?.trim()) set.add(t.trim());
+      })
+    );
+    return Array.from(set).filter(Boolean);
+  }, [adminSettings.managedThisShowIsTags, shows]);
+
+  const updateManagedThisShowIsTags = (nextTags: string[]) => {
+    const updated = {
+      ...adminSettings,
+      managedThisShowIsTags: nextTags
+    };
+    onUpdateSettings(updated);
+    try {
+      localStorage.setItem('cineflix_settings', JSON.stringify(updated));
+    } catch {}
+  };
+
+  const [newThisShowIsInput, setNewThisShowIsInput] = useState('');
+  const [newQuickGenreInput, setNewQuickGenreInput] = useState('');
 
   // Feed source multi-select toggles
   const toggleGenre1 = (genre: string) => {
@@ -433,6 +488,11 @@ export const AdminDashboardPage: React.FC<AdminDashboardPageProps> = ({
   const toggleCategory1 = (cat: string) => {
     setSelectedCategories1((prev) =>
       prev.includes(cat) ? prev.filter((c) => c !== cat) : [...prev, cat]
+    );
+  };
+  const toggleThisSeriesIs1 = (tag: string) => {
+    setSelectedThisSeriesIs1((prev) =>
+      prev.includes(tag) ? prev.filter((t) => t !== tag) : [...prev, tag]
     );
   };
   const toggleShow1 = (showId: string) => {
@@ -449,6 +509,11 @@ export const AdminDashboardPage: React.FC<AdminDashboardPageProps> = ({
   const toggleCategory2 = (cat: string) => {
     setSelectedCategories2((prev) =>
       prev.includes(cat) ? prev.filter((c) => c !== cat) : [...prev, cat]
+    );
+  };
+  const toggleThisSeriesIs2 = (tag: string) => {
+    setSelectedThisSeriesIs2((prev) =>
+      prev.includes(tag) ? prev.filter((t) => t !== tag) : [...prev, tag]
     );
   };
   const toggleShow2 = (showId: string) => {
@@ -495,6 +560,9 @@ export const AdminDashboardPage: React.FC<AdminDashboardPageProps> = ({
   const [newCatImage, setNewCatImage] = useState('');
   const [newCatNarrowImage, setNewCatNarrowImage] = useState('');
   const [newCatDesc, setNewCatDesc] = useState('');
+  const [newCatGenreKeywords, setNewCatGenreKeywords] = useState('');
+  const [newCatCustomShowIds, setNewCatCustomShowIds] = useState<string[]>([]);
+  const [newCatShowSearch, setNewCatShowSearch] = useState('');
 
   // Editing Category Modal State
   const [editingCategory, setEditingCategory] = useState<CategoryItem | null>(null);
@@ -502,6 +570,9 @@ export const AdminDashboardPage: React.FC<AdminDashboardPageProps> = ({
   const [editCatImage, setEditCatImage] = useState('');
   const [editCatNarrowImage, setEditCatNarrowImage] = useState('');
   const [editCatDesc, setEditCatDesc] = useState('');
+  const [editCatGenreKeywords, setEditCatGenreKeywords] = useState('');
+  const [editCatCustomShowIds, setEditCatCustomShowIds] = useState<string[]>([]);
+  const [editCatShowSearch, setEditCatShowSearch] = useState('');
 
   const handleStartEditCategory = (cat: CategoryItem) => {
     setEditingCategory(cat);
@@ -509,6 +580,9 @@ export const AdminDashboardPage: React.FC<AdminDashboardPageProps> = ({
     setEditCatImage(cat.imageUrl);
     setEditCatNarrowImage(cat.narrowLandscapeUrl || '');
     setEditCatDesc(cat.description || '');
+    setEditCatGenreKeywords((cat.genreKeywords || []).join(', '));
+    setEditCatCustomShowIds(cat.customShowIds || []);
+    setEditCatShowSearch('');
   };
 
   const handleSaveCategoryEdit = () => {
@@ -518,6 +592,10 @@ export const AdminDashboardPage: React.FC<AdminDashboardPageProps> = ({
       return;
     }
     const updatedImg = editCatImage.trim() || 'https://images.unsplash.com/photo-1579783902614-a3fb3927b675?auto=format&fit=crop&w=600&q=80';
+    const parsedKeywords = editCatGenreKeywords
+      .split(',')
+      .map((k) => k.trim().toLowerCase())
+      .filter(Boolean);
     setCategoriesList((prev) =>
       prev.map((c) =>
         c.id === editingCategory.id
@@ -526,7 +604,9 @@ export const AdminDashboardPage: React.FC<AdminDashboardPageProps> = ({
               name: editCatName.trim(),
               imageUrl: updatedImg,
               narrowLandscapeUrl: editCatNarrowImage.trim() || undefined,
-              description: editCatDesc.trim()
+              description: editCatDesc.trim(),
+              genreKeywords: parsedKeywords.length > 0 ? parsedKeywords : undefined,
+              customShowIds: editCatCustomShowIds.length > 0 ? editCatCustomShowIds : undefined
             }
           : c
       )
@@ -778,6 +858,7 @@ export const AdminDashboardPage: React.FC<AdminDashboardPageProps> = ({
   const [notifSubheading, setNotifSubheading] = useState<string>('');
   const [notifShowId, setNotifShowId] = useState<string>('');
   const [notifTimeAgo, setNotifTimeAgo] = useState<string>('Just now');
+  const [notifIsCollection, setNotifIsCollection] = useState<boolean>(false);
 
   const handlePushNotification = (e: React.FormEvent) => {
     e.preventDefault();
@@ -789,13 +870,14 @@ export const AdminDashboardPage: React.FC<AdminDashboardPageProps> = ({
     const fallbackImage = targetShow?.posterLandscapeUrl || shows[0]?.posterLandscapeUrl || 'https://images.unsplash.com/photo-1578632767115-351597cf2477?auto=format&fit=crop&w=240&q=80';
     const newNotif: NotificationItem = {
       id: `notif-${Date.now()}`,
-      showId: notifShowId || (shows[0]?.id || ''),
+      showId: notifShowId || '',
       title: notifHeading.trim(),
       description: notifSubheading.trim() || 'Watch new episodes and highlights streaming in 4K.',
       thumbnailUrl: notifImageUrl.trim() || fallbackImage,
       timeAgo: notifTimeAgo.trim() || 'Just now',
       unread: true,
-      createdAt: Date.now()
+      createdAt: Date.now(),
+      isCollection: notifIsCollection
     };
 
     const updated = [newNotif, ...notifications];
@@ -805,6 +887,7 @@ export const AdminDashboardPage: React.FC<AdminDashboardPageProps> = ({
     setNotifHeading('');
     setNotifSubheading('');
     setNotifImageUrl('');
+    setNotifIsCollection(false);
     notify(`Push Notification "${newNotif.title}" broadcast to navbar!`);
   };
 
@@ -1254,11 +1337,13 @@ export const AdminDashboardPage: React.FC<AdminDashboardPageProps> = ({
     setSourceType1(feed.sourceType1 || (feed.showIds && feed.showIds.length > 0 ? 'custom' : 'genre'));
     setSelectedGenres1(feed.selectedGenres1 || []);
     setSelectedCategories1(feed.selectedCategories1 || []);
+    setSelectedThisSeriesIs1(feed.selectedThisSeriesIs1 || []);
     setSelectedShowIds1(feed.selectedShowIds1 || feed.showIds || []);
     setHasSecondSource(Boolean(feed.hasSecondSource));
     setSourceType2(feed.sourceType2 || 'categories');
     setSelectedGenres2(feed.selectedGenres2 || []);
     setSelectedCategories2(feed.selectedCategories2 || []);
+    setSelectedThisSeriesIs2(feed.selectedThisSeriesIs2 || []);
     setSelectedShowIds2(feed.selectedShowIds2 || []);
     setIsSpecialFeed(Boolean(feed.isSpecialFeed));
     setSpecialLogoUrl(feed.specialLogoUrl || '');
@@ -1287,10 +1372,12 @@ export const AdminDashboardPage: React.FC<AdminDashboardPageProps> = ({
     setNewFeedShowRank(false);
     setSelectedGenres1([]);
     setSelectedCategories1([]);
+    setSelectedThisSeriesIs1([]);
     setSelectedShowIds1([]);
     setHasSecondSource(false);
     setSelectedGenres2([]);
     setSelectedCategories2([]);
+    setSelectedThisSeriesIs2([]);
     setSelectedShowIds2([]);
     setIsSpecialFeed(false);
     setIsStretchableFeed(false);
@@ -1328,11 +1415,13 @@ export const AdminDashboardPage: React.FC<AdminDashboardPageProps> = ({
           sourceType1,
           selectedGenres1,
           selectedCategories1,
+          selectedThisSeriesIs1,
           selectedShowIds1,
           hasSecondSource,
           sourceType2: hasSecondSource ? sourceType2 : undefined,
           selectedGenres2: hasSecondSource ? selectedGenres2 : undefined,
           selectedCategories2: hasSecondSource ? selectedCategories2 : undefined,
+          selectedThisSeriesIs2: hasSecondSource ? selectedThisSeriesIs2 : undefined,
           selectedShowIds2: hasSecondSource ? selectedShowIds2 : undefined,
           isSpecialFeed,
           isStretchableFeed,
@@ -1366,11 +1455,13 @@ export const AdminDashboardPage: React.FC<AdminDashboardPageProps> = ({
       sourceType1,
       selectedGenres1,
       selectedCategories1,
+      selectedThisSeriesIs1,
       selectedShowIds1,
       hasSecondSource,
       sourceType2: hasSecondSource ? sourceType2 : undefined,
       selectedGenres2: hasSecondSource ? selectedGenres2 : undefined,
       selectedCategories2: hasSecondSource ? selectedCategories2 : undefined,
+      selectedThisSeriesIs2: hasSecondSource ? selectedThisSeriesIs2 : undefined,
       selectedShowIds2: hasSecondSource ? selectedShowIds2 : undefined,
       isSpecialFeed,
       isStretchableFeed,
@@ -3058,6 +3149,7 @@ export const AdminDashboardPage: React.FC<AdminDashboardPageProps> = ({
                     >
                       <option value="genre">Genre (Choose multiple genres)</option>
                       <option value="categories">Categories (Choose multiple categories)</option>
+                      <option value="this_series_is">This Show Is (Traits / Moods)</option>
                       <option value="custom">Custom (Pick movies / series yourself)</option>
                     </select>
                   </div>
@@ -3114,6 +3206,34 @@ export const AdminDashboardPage: React.FC<AdminDashboardPageProps> = ({
                       {selectedCategories1.length > 0 && (
                         <div className="text-[11px] text-red-400 font-mono">
                           Selected {selectedCategories1.length} category(ies): {selectedCategories1.join(', ')}
+                        </div>
+                      )}
+                    </div>
+                  )}
+
+                  {sourceType1 === 'this_series_is' && (
+                    <div className="space-y-1.5">
+                      <div className="text-[11px] text-zinc-400">Select one or more &ldquo;This Show Is&rdquo; traits/moods:</div>
+                      <div className="flex flex-wrap gap-1.5 max-h-32 overflow-y-auto p-1">
+                        {managedThisShowIsTags.map((tag) => {
+                          const active = selectedThisSeriesIs1.includes(tag);
+                          return (
+                            <button
+                              key={`src1-t-${tag}`}
+                              type="button"
+                              onClick={() => toggleThisSeriesIs1(tag)}
+                              className={`px-2.5 py-1 rounded-full text-xs font-medium transition-colors cursor-pointer ${
+                                active ? 'bg-red-600 text-white font-semibold' : 'bg-[#222] hover:bg-[#2e2e2e] text-zinc-300 border border-white/5'
+                              }`}
+                            >
+                              {tag}
+                            </button>
+                          );
+                        })}
+                      </div>
+                      {selectedThisSeriesIs1.length > 0 && (
+                        <div className="text-[11px] text-red-400 font-mono">
+                          Selected {selectedThisSeriesIs1.length} trait(s): {selectedThisSeriesIs1.join(', ')}
                         </div>
                       )}
                     </div>
@@ -3189,6 +3309,7 @@ export const AdminDashboardPage: React.FC<AdminDashboardPageProps> = ({
                         >
                           <option value="genre">Genre</option>
                           <option value="categories">Categories</option>
+                          <option value="this_series_is">This Show Is (Traits)</option>
                           <option value="custom">Custom (Pick movies / series)</option>
                         </select>
                       </div>
@@ -3242,6 +3363,33 @@ export const AdminDashboardPage: React.FC<AdminDashboardPageProps> = ({
                           {selectedCategories2.length > 0 && (
                             <div className="text-[11px] text-blue-400 font-mono">
                               Selected {selectedCategories2.length} category(ies): {selectedCategories2.join(', ')}
+                            </div>
+                          )}
+                        </div>
+                      )}
+
+                      {sourceType2 === 'this_series_is' && (
+                        <div className="space-y-1.5">
+                          <div className="flex flex-wrap gap-1.5 max-h-32 overflow-y-auto p-1">
+                            {managedThisShowIsTags.map((tag) => {
+                              const active = selectedThisSeriesIs2.includes(tag);
+                              return (
+                                <button
+                                  key={`src2-t-${tag}`}
+                                  type="button"
+                                  onClick={() => toggleThisSeriesIs2(tag)}
+                                  className={`px-2.5 py-1 rounded-full text-xs font-medium transition-colors cursor-pointer ${
+                                    active ? 'bg-blue-600 text-white font-semibold' : 'bg-[#222] hover:bg-[#2e2e2e] text-zinc-300 border border-white/5'
+                                  }`}
+                                >
+                                  {tag}
+                                </button>
+                              );
+                            })}
+                          </div>
+                          {selectedThisSeriesIs2.length > 0 && (
+                            <div className="text-[11px] text-blue-400 font-mono">
+                              Selected {selectedThisSeriesIs2.length} trait(s): {selectedThisSeriesIs2.join(', ')}
                             </div>
                           )}
                         </div>
@@ -3876,6 +4024,95 @@ export const AdminDashboardPage: React.FC<AdminDashboardPageProps> = ({
                   />
                 </div>
 
+                {/* Genres / Match Keywords + Custom Selected Movies/Series */}
+                <div className="grid grid-cols-1 md:grid-cols-2 gap-3 pt-1">
+                  <div className="p-3 rounded-xl bg-zinc-950/60 border border-zinc-800 space-y-2">
+                    <label className="block text-[11px] text-zinc-300 font-semibold">
+                      Match Genres / Keywords (comma-separated)
+                    </label>
+                    <input
+                      type="text"
+                      placeholder="e.g. historical, action, thriller"
+                      value={newCatGenreKeywords}
+                      onChange={(e) => setNewCatGenreKeywords(e.target.value)}
+                      className="w-full bg-zinc-800 border border-zinc-700 rounded-lg px-3 py-1.5 text-xs text-white outline-none focus:border-red-500"
+                    />
+                    <div className="flex flex-wrap gap-1 max-h-24 overflow-y-auto pt-0.5">
+                      {ALL_GENRES.map((g) => {
+                        const currentList = newCatGenreKeywords
+                          .split(',')
+                          .map((k) => k.trim().toLowerCase())
+                          .filter(Boolean);
+                        const isPicked = currentList.includes(g.toLowerCase());
+                        return (
+                          <button
+                            key={`new-cat-kw-${g}`}
+                            type="button"
+                            onClick={() => {
+                              const next = isPicked
+                                ? currentList.filter((k) => k !== g.toLowerCase())
+                                : [...currentList, g.toLowerCase()];
+                              setNewCatGenreKeywords(next.join(', '));
+                            }}
+                            className={`px-2 py-0.5 rounded-full text-[10.5px] font-medium cursor-pointer transition-colors ${
+                              isPicked ? 'bg-red-600 text-white' : 'bg-zinc-800 text-zinc-300 hover:bg-zinc-700'
+                            }`}
+                          >
+                            {g}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+
+                  <div className="p-3 rounded-xl bg-zinc-950/60 border border-zinc-800 space-y-2">
+                    <div className="flex items-center justify-between">
+                      <label className="text-[11px] text-zinc-300 font-semibold">
+                        Custom Selected Movies / Series ({newCatCustomShowIds.length})
+                      </label>
+                      {newCatCustomShowIds.length > 0 && (
+                        <button
+                          type="button"
+                          onClick={() => setNewCatCustomShowIds([])}
+                          className="text-[10px] text-red-400 hover:text-red-300 cursor-pointer"
+                        >
+                          Clear
+                        </button>
+                      )}
+                    </div>
+                    <input
+                      type="text"
+                      placeholder="Search movies/series to attach..."
+                      value={newCatShowSearch}
+                      onChange={(e) => setNewCatShowSearch(e.target.value)}
+                      className="w-full bg-zinc-800 border border-zinc-700 rounded-lg px-3 py-1.5 text-xs text-white outline-none focus:border-red-500"
+                    />
+                    <div className="flex flex-wrap gap-1 max-h-24 overflow-y-auto">
+                      {shows
+                        .filter((s) => !newCatShowSearch || s.title.toLowerCase().includes(newCatShowSearch.toLowerCase()))
+                        .map((s) => {
+                          const picked = newCatCustomShowIds.includes(s.id);
+                          return (
+                            <button
+                              key={`new-cat-s-${s.id}`}
+                              type="button"
+                              onClick={() =>
+                                setNewCatCustomShowIds((prev) =>
+                                  prev.includes(s.id) ? prev.filter((id) => id !== s.id) : [...prev, s.id]
+                                )
+                              }
+                              className={`px-2 py-0.5 rounded-full text-[10.5px] font-medium cursor-pointer transition-colors ${
+                                picked ? 'bg-red-600 text-white' : 'bg-zinc-800 text-zinc-300 hover:bg-zinc-700'
+                              }`}
+                            >
+                              {s.title}
+                            </button>
+                          );
+                        })}
+                    </div>
+                  </div>
+                </div>
+
                 <div className="flex items-center justify-between pt-2">
                   {newCatImage ? (
                     <div className="flex items-center gap-2">
@@ -3896,18 +4133,27 @@ export const AdminDashboardPage: React.FC<AdminDashboardPageProps> = ({
                         return;
                       }
                       const fallbackImg = newCatImage.trim() || 'https://images.unsplash.com/photo-1579783902614-a3fb3927b675?auto=format&fit=crop&w=600&q=80';
+                      const parsedKeywords = newCatGenreKeywords
+                        .split(',')
+                        .map((k) => k.trim().toLowerCase())
+                        .filter(Boolean);
                       const newCategory: CategoryItem = {
                         id: `cat-${Date.now()}`,
                         name: newCatName.trim(),
                         imageUrl: fallbackImg,
                         narrowLandscapeUrl: newCatNarrowImage.trim() || undefined,
-                        description: newCatDesc.trim()
+                        description: newCatDesc.trim(),
+                        genreKeywords: parsedKeywords.length > 0 ? parsedKeywords : undefined,
+                        customShowIds: newCatCustomShowIds.length > 0 ? newCatCustomShowIds : undefined
                       };
                       setCategoriesList([...categoriesList, newCategory]);
                       setNewCatName('');
                       setNewCatImage('');
                       setNewCatNarrowImage('');
                       setNewCatDesc('');
+                      setNewCatGenreKeywords('');
+                      setNewCatCustomShowIds([]);
+                      setNewCatShowSearch('');
                       notify(`Created category "${newCategory.name}"!`);
                     }}
                     className="px-4 py-2 rounded-lg bg-red-600 hover:bg-red-500 text-white text-xs font-bold transition-colors cursor-pointer flex items-center gap-1.5"
@@ -4235,6 +4481,94 @@ export const AdminDashboardPage: React.FC<AdminDashboardPageProps> = ({
                           placeholder="Brief description displayed on category page..."
                           className="w-full bg-zinc-900 border border-zinc-700 rounded-lg px-3.5 py-2 text-xs text-white placeholder-zinc-500 outline-none focus:border-red-500 transition-colors resize-none"
                         />
+                      </div>
+
+                      {/* Match Genres / Keywords */}
+                      <div>
+                        <label className="block text-[11px] text-zinc-300 font-bold uppercase tracking-wider mb-1.5 font-mono">
+                          Match Genres / Keywords
+                        </label>
+                        <input
+                          type="text"
+                          value={editCatGenreKeywords}
+                          onChange={(e) => setEditCatGenreKeywords(e.target.value)}
+                          placeholder="e.g. historical, drama, action"
+                          className="w-full bg-zinc-900 border border-zinc-700 rounded-lg px-3.5 py-2 text-xs text-white placeholder-zinc-500 outline-none focus:border-red-500 mb-2"
+                        />
+                        <div className="flex flex-wrap gap-1.5 max-h-24 overflow-y-auto">
+                          {ALL_GENRES.map((g) => {
+                            const currentList = editCatGenreKeywords
+                              .split(',')
+                              .map((k) => k.trim().toLowerCase())
+                              .filter(Boolean);
+                            const isPicked = currentList.includes(g.toLowerCase());
+                            return (
+                              <button
+                                key={`edit-cat-kw-${g}`}
+                                type="button"
+                                onClick={() => {
+                                  const next = isPicked
+                                    ? currentList.filter((k) => k !== g.toLowerCase())
+                                    : [...currentList, g.toLowerCase()];
+                                  setEditCatGenreKeywords(next.join(', '));
+                                }}
+                                className={`px-2.5 py-1 rounded-full text-[11px] font-medium cursor-pointer transition-colors ${
+                                  isPicked ? 'bg-red-600 text-white' : 'bg-zinc-800 text-zinc-300 hover:bg-zinc-700'
+                                }`}
+                              >
+                                {g}
+                              </button>
+                            );
+                          })}
+                        </div>
+                      </div>
+
+                      {/* Custom Movies / Series Selection */}
+                      <div>
+                        <div className="flex items-center justify-between mb-1.5">
+                          <label className="text-[11px] text-zinc-300 font-bold uppercase tracking-wider font-mono">
+                            Custom Selected Movies / Series ({editCatCustomShowIds.length})
+                          </label>
+                          {editCatCustomShowIds.length > 0 && (
+                            <button
+                              type="button"
+                              onClick={() => setEditCatCustomShowIds([])}
+                              className="text-[11px] text-red-400 hover:text-red-300 cursor-pointer"
+                            >
+                              Clear
+                            </button>
+                          )}
+                        </div>
+                        <input
+                          type="text"
+                          value={editCatShowSearch}
+                          onChange={(e) => setEditCatShowSearch(e.target.value)}
+                          placeholder="Search movies/series to include in this category..."
+                          className="w-full bg-zinc-900 border border-zinc-700 rounded-lg px-3.5 py-2 text-xs text-white placeholder-zinc-500 outline-none focus:border-red-500 mb-2"
+                        />
+                        <div className="flex flex-wrap gap-1.5 max-h-28 overflow-y-auto">
+                          {shows
+                            .filter((s) => !editCatShowSearch || s.title.toLowerCase().includes(editCatShowSearch.toLowerCase()))
+                            .map((s) => {
+                              const picked = editCatCustomShowIds.includes(s.id);
+                              return (
+                                <button
+                                  key={`edit-cat-s-${s.id}`}
+                                  type="button"
+                                  onClick={() =>
+                                    setEditCatCustomShowIds((prev) =>
+                                      prev.includes(s.id) ? prev.filter((id) => id !== s.id) : [...prev, s.id]
+                                    )
+                                  }
+                                  className={`px-2.5 py-1 rounded-full text-[11px] font-medium cursor-pointer transition-colors ${
+                                    picked ? 'bg-red-600 text-white' : 'bg-zinc-800 text-zinc-300 hover:bg-zinc-700'
+                                  }`}
+                                >
+                                  {s.title}
+                                </button>
+                              );
+                            })}
+                        </div>
                       </div>
                     </div>
 
@@ -5541,6 +5875,18 @@ export const AdminDashboardPage: React.FC<AdminDashboardPageProps> = ({
                           />
                         </div>
                       </div>
+
+                      <label className="flex items-center gap-2.5 pt-1 cursor-pointer select-none">
+                        <input
+                          type="checkbox"
+                          checked={notifIsCollection}
+                          onChange={(e) => setNotifIsCollection(e.target.checked)}
+                          className="w-4 h-4 rounded accent-red-600"
+                        />
+                        <span className="text-xs text-zinc-300">
+                          Show stacked layered card thumbnail (for suggestions / collection alerts)
+                        </span>
+                      </label>
                     </div>
 
                     {/* Right: Live Preview Box */}
@@ -6950,6 +7296,224 @@ export const AdminDashboardPage: React.FC<AdminDashboardPageProps> = ({
                           }`}
                         >
                           Featured &amp; Squares
+                        </button>
+                      </div>
+                    </div>
+
+                    {/* Option 3C: Category Cards Labels & Glare (Desktop & Mobile) */}
+                    <div className="p-4 rounded-xl bg-zinc-900/90 border border-zinc-800 space-y-3">
+                      <div>
+                        <h4 className="text-sm font-bold text-white">
+                          Category Cards Overlay (Labels &amp; Glare)
+                        </h4>
+                        <p className="text-xs text-zinc-400">
+                          Choose separately for Desktop and Mobile whether Category cards display titles and dark glare overlays or clean artwork only.
+                        </p>
+                      </div>
+
+                      <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+                        <div className="flex items-center justify-between gap-2 bg-zinc-950/60 p-2.5 rounded-xl border border-zinc-800">
+                          <span className="text-xs font-semibold text-zinc-200">Desktop Categories</span>
+                          <div className="flex items-center gap-1 bg-zinc-800/90 p-1 rounded-lg border border-zinc-700">
+                            <button
+                              type="button"
+                              onClick={() => {
+                                const updated = { ...adminSettings, categoryCardsShowLabelAndGlareDesktop: true };
+                                onUpdateSettings(updated);
+                                try { localStorage.setItem('cineflix_settings', JSON.stringify(updated)); } catch {}
+                              }}
+                              className={`px-2.5 py-1 rounded-md text-[11px] font-bold transition-all cursor-pointer ${
+                                adminSettings.categoryCardsShowLabelAndGlareDesktop !== false
+                                  ? 'bg-red-600 text-white shadow'
+                                  : 'text-zinc-400 hover:text-white'
+                              }`}
+                            >
+                              Show Label &amp; Glare
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                const updated = { ...adminSettings, categoryCardsShowLabelAndGlareDesktop: false };
+                                onUpdateSettings(updated);
+                                try { localStorage.setItem('cineflix_settings', JSON.stringify(updated)); } catch {}
+                              }}
+                              className={`px-2.5 py-1 rounded-md text-[11px] font-bold transition-all cursor-pointer ${
+                                adminSettings.categoryCardsShowLabelAndGlareDesktop === false
+                                  ? 'bg-red-600 text-white shadow'
+                                  : 'text-zinc-400 hover:text-white'
+                              }`}
+                            >
+                              Artwork Only
+                            </button>
+                          </div>
+                        </div>
+
+                        <div className="flex items-center justify-between gap-2 bg-zinc-950/60 p-2.5 rounded-xl border border-zinc-800">
+                          <span className="text-xs font-semibold text-zinc-200">Mobile Categories</span>
+                          <div className="flex items-center gap-1 bg-zinc-800/90 p-1 rounded-lg border border-zinc-700">
+                            <button
+                              type="button"
+                              onClick={() => {
+                                const updated = { ...adminSettings, categoryCardsShowLabelAndGlareMobile: true };
+                                onUpdateSettings(updated);
+                                try { localStorage.setItem('cineflix_settings', JSON.stringify(updated)); } catch {}
+                              }}
+                              className={`px-2.5 py-1 rounded-md text-[11px] font-bold transition-all cursor-pointer ${
+                                adminSettings.categoryCardsShowLabelAndGlareMobile !== false
+                                  ? 'bg-red-600 text-white shadow'
+                                  : 'text-zinc-400 hover:text-white'
+                              }`}
+                            >
+                              Show Label &amp; Glare
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                const updated = { ...adminSettings, categoryCardsShowLabelAndGlareMobile: false };
+                                onUpdateSettings(updated);
+                                try { localStorage.setItem('cineflix_settings', JSON.stringify(updated)); } catch {}
+                              }}
+                              className={`px-2.5 py-1 rounded-md text-[11px] font-bold transition-all cursor-pointer ${
+                                adminSettings.categoryCardsShowLabelAndGlareMobile === false
+                                  ? 'bg-red-600 text-white shadow'
+                                  : 'text-zinc-400 hover:text-white'
+                              }`}
+                            >
+                              Artwork Only
+                            </button>
+                          </div>
+                        </div>
+                      </div>
+                    </div>
+
+                    {/* Option 3D: Genre Cards Labels & Glare (Desktop & Mobile) */}
+                    <div className="p-4 rounded-xl bg-zinc-900/90 border border-zinc-800 space-y-3">
+                      <div>
+                        <h4 className="text-sm font-bold text-white">
+                          Genre Cards Overlay (Labels &amp; Glare)
+                        </h4>
+                        <p className="text-xs text-zinc-400">
+                          Choose separately for Desktop and Mobile whether Browse by Genre cards show centered labels &amp; dark overlay or clean artwork only.
+                        </p>
+                      </div>
+
+                      <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+                        <div className="flex items-center justify-between gap-2 bg-zinc-950/60 p-2.5 rounded-xl border border-zinc-800">
+                          <span className="text-xs font-semibold text-zinc-200">Desktop Genres</span>
+                          <div className="flex items-center gap-1 bg-zinc-800/90 p-1 rounded-lg border border-zinc-700">
+                            <button
+                              type="button"
+                              onClick={() => {
+                                const updated = { ...adminSettings, genreCardsShowLabelAndGlareDesktop: true };
+                                onUpdateSettings(updated);
+                                try { localStorage.setItem('cineflix_settings', JSON.stringify(updated)); } catch {}
+                              }}
+                              className={`px-2.5 py-1 rounded-md text-[11px] font-bold transition-all cursor-pointer ${
+                                adminSettings.genreCardsShowLabelAndGlareDesktop !== false
+                                  ? 'bg-red-600 text-white shadow'
+                                  : 'text-zinc-400 hover:text-white'
+                              }`}
+                            >
+                              Show Label &amp; Glare
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                const updated = { ...adminSettings, genreCardsShowLabelAndGlareDesktop: false };
+                                onUpdateSettings(updated);
+                                try { localStorage.setItem('cineflix_settings', JSON.stringify(updated)); } catch {}
+                              }}
+                              className={`px-2.5 py-1 rounded-md text-[11px] font-bold transition-all cursor-pointer ${
+                                adminSettings.genreCardsShowLabelAndGlareDesktop === false
+                                  ? 'bg-red-600 text-white shadow'
+                                  : 'text-zinc-400 hover:text-white'
+                              }`}
+                            >
+                              Artwork Only
+                            </button>
+                          </div>
+                        </div>
+
+                        <div className="flex items-center justify-between gap-2 bg-zinc-950/60 p-2.5 rounded-xl border border-zinc-800">
+                          <span className="text-xs font-semibold text-zinc-200">Mobile Genres</span>
+                          <div className="flex items-center gap-1 bg-zinc-800/90 p-1 rounded-lg border border-zinc-700">
+                            <button
+                              type="button"
+                              onClick={() => {
+                                const updated = { ...adminSettings, genreCardsShowLabelAndGlareMobile: true };
+                                onUpdateSettings(updated);
+                                try { localStorage.setItem('cineflix_settings', JSON.stringify(updated)); } catch {}
+                              }}
+                              className={`px-2.5 py-1 rounded-md text-[11px] font-bold transition-all cursor-pointer ${
+                                adminSettings.genreCardsShowLabelAndGlareMobile !== false
+                                  ? 'bg-red-600 text-white shadow'
+                                  : 'text-zinc-400 hover:text-white'
+                              }`}
+                            >
+                              Show Label &amp; Glare
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                const updated = { ...adminSettings, genreCardsShowLabelAndGlareMobile: false };
+                                onUpdateSettings(updated);
+                                try { localStorage.setItem('cineflix_settings', JSON.stringify(updated)); } catch {}
+                              }}
+                              className={`px-2.5 py-1 rounded-md text-[11px] font-bold transition-all cursor-pointer ${
+                                adminSettings.genreCardsShowLabelAndGlareMobile === false
+                                  ? 'bg-red-600 text-white shadow'
+                                  : 'text-zinc-400 hover:text-white'
+                              }`}
+                            >
+                              Artwork Only
+                            </button>
+                          </div>
+                        </div>
+                      </div>
+                    </div>
+
+                    {/* Option 3E: Movies & Series Cards Inside Categories & Genres Detail Pages */}
+                    <div className="p-4 rounded-xl bg-zinc-900/90 border border-zinc-800 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+                      <div>
+                        <h4 className="text-sm font-bold text-white">
+                          Category &amp; Genre Detail Card Style
+                        </h4>
+                        <p className="text-xs text-zinc-400">
+                          Choose how movie and series cards appear inside opened Category &amp; Genre pages: vertical 2:3 cards with Top 10 hover grow, or 16:9 4-in-a-row cards with Popout View.
+                        </p>
+                      </div>
+
+                      <div className="flex items-center gap-1.5 bg-zinc-800/90 p-1 rounded-xl border border-zinc-700 shrink-0 flex-wrap sm:flex-nowrap">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            const updated = { ...adminSettings, categoryGenreDetailCardStyle: 'vertical_hover' as const };
+                            onUpdateSettings(updated);
+                            try { localStorage.setItem('cineflix_settings', JSON.stringify(updated)); } catch {}
+                          }}
+                          className={`px-3 py-1.5 rounded-lg text-xs font-bold transition-all cursor-pointer ${
+                            (adminSettings.categoryGenreDetailCardStyle || 'vertical_hover') === 'vertical_hover'
+                              ? 'bg-red-600 text-white shadow'
+                              : 'text-zinc-400 hover:text-white'
+                          }`}
+                        >
+                          Vertical (Top 10 Hover)
+                        </button>
+
+                        <button
+                          type="button"
+                          onClick={() => {
+                            const updated = { ...adminSettings, categoryGenreDetailCardStyle: 'landscape_popout' as const };
+                            onUpdateSettings(updated);
+                            try { localStorage.setItem('cineflix_settings', JSON.stringify(updated)); } catch {}
+                          }}
+                          className={`px-3 py-1.5 rounded-lg text-xs font-bold transition-all cursor-pointer ${
+                            adminSettings.categoryGenreDetailCardStyle === 'landscape_popout'
+                              ? 'bg-red-600 text-white shadow'
+                              : 'text-zinc-400 hover:text-white'
+                          }`}
+                        >
+                          16:9 (4-Row Popout)
                         </button>
                       </div>
                     </div>
@@ -9587,7 +10151,7 @@ export const AdminDashboardPage: React.FC<AdminDashboardPageProps> = ({
                     </div>
                   </div>
 
-                  {/* Slug & Announcement Pill */}
+                  {/* Slug & Per-Surface Announcements */}
                   <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                     <div>
                       <label className="block text-zinc-400 font-semibold mb-1">
@@ -9603,7 +10167,7 @@ export const AdminDashboardPage: React.FC<AdminDashboardPageProps> = ({
                     </div>
                     <div>
                       <label className="block text-zinc-400 font-semibold mb-1">
-                        Announcement Pill (5–7 words displayed over banner)
+                        General Announcement Pill (Fallback / Shared)
                       </label>
                       <input
                         type="text"
@@ -9612,6 +10176,54 @@ export const AdminDashboardPage: React.FC<AdminDashboardPageProps> = ({
                         className="w-full bg-zinc-800 border border-zinc-700 rounded-lg px-3 py-2 text-white outline-none focus:border-red-500"
                         placeholder="e.g. Season 4 Trending #1 This Week"
                       />
+                    </div>
+                  </div>
+
+                  {/* Individual Surface Announcements */}
+                  <div className="p-3.5 rounded-xl bg-zinc-900/90 border border-zinc-800 space-y-3">
+                    <div>
+                      <h5 className="text-xs font-bold text-white">Individual Surface Announcements (Optional Overrides)</h5>
+                      <p className="text-[11px] text-zinc-400">
+                        Customize distinct announcement text for each placement. Leave blank to fall back to the General Announcement Pill above.
+                      </p>
+                    </div>
+                    <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                      <div>
+                        <label className="block text-[11px] text-zinc-400 font-semibold mb-1">
+                          Recommendation Announcement
+                        </label>
+                        <input
+                          type="text"
+                          value={formData.recommendationAnnouncement || ''}
+                          onChange={(e) => setFormData({ ...formData, recommendationAnnouncement: e.target.value })}
+                          className="w-full bg-zinc-800 border border-zinc-700 rounded-lg px-3 py-2 text-xs text-white outline-none focus:border-red-500"
+                          placeholder={formData.announcementPill || 'Hero recommendation line...'}
+                        />
+                      </div>
+                      <div>
+                        <label className="block text-[11px] text-zinc-400 font-semibold mb-1">
+                          Single Special Feed Announcement
+                        </label>
+                        <input
+                          type="text"
+                          value={formData.specialSingleFeedAnnouncement || ''}
+                          onChange={(e) => setFormData({ ...formData, specialSingleFeedAnnouncement: e.target.value })}
+                          className="w-full bg-zinc-800 border border-zinc-700 rounded-lg px-3 py-2 text-xs text-white outline-none focus:border-red-500"
+                          placeholder={formData.announcementPill || 'Special feed announcement...'}
+                        />
+                      </div>
+                      <div>
+                        <label className="block text-[11px] text-zinc-400 font-semibold mb-1">
+                          More Info Page Announcement
+                        </label>
+                        <input
+                          type="text"
+                          value={formData.moreInfoAnnouncement || ''}
+                          onChange={(e) => setFormData({ ...formData, moreInfoAnnouncement: e.target.value })}
+                          className="w-full bg-zinc-800 border border-zinc-700 rounded-lg px-3 py-2 text-xs text-white outline-none focus:border-red-500"
+                          placeholder={formData.announcementPill || 'More Info page line...'}
+                        />
+                      </div>
                     </div>
                   </div>
 
@@ -9793,21 +10405,189 @@ export const AdminDashboardPage: React.FC<AdminDashboardPageProps> = ({
                     </div>
                   </div>
 
-                  {/* Genres Multi-select String */}
-                  <div>
-                    <label className="block text-zinc-400 font-semibold mb-1">Genres (comma-separated)</label>
-                    <input
-                      type="text"
-                      value={formData.genres.join(', ')}
-                      onChange={(e) =>
-                        setFormData({
-                          ...formData,
-                          genres: e.target.value.split(',').map((g) => g.trim()).filter(Boolean)
-                        })
-                      }
-                      className="w-full bg-zinc-800 border border-zinc-700 rounded-lg px-3 py-2 text-white outline-none focus:border-red-500"
-                      placeholder="Historical Epic, Action, Drama"
-                    />
+                  {/* Genres Checkboxes (Synced with Genre Form) & Custom Genres Input */}
+                  <div className="space-y-2.5 p-3.5 rounded-xl bg-zinc-900/90 border border-zinc-800">
+                    <div className="flex items-center justify-between flex-wrap gap-2">
+                      <label className="block text-zinc-300 font-semibold text-xs">
+                        Genres (Select from Genre Form or Add Custom)
+                      </label>
+                      <span className="text-[11px] text-zinc-500">
+                        Synced with Homepage Genre Cards
+                      </span>
+                    </div>
+                    <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">
+                      {Array.from(new Set([...ALL_GENRES, ...(formData.genres || [])])).map((g) => {
+                        const isChecked = (formData.genres || []).some(
+                          (item) => item.toLowerCase() === g.toLowerCase()
+                        );
+                        return (
+                          <label
+                            key={`form-genre-${g}`}
+                            className={`flex items-center gap-2 p-2 rounded-lg border transition-colors cursor-pointer ${
+                              isChecked
+                                ? 'bg-red-950/40 border-red-800/80 text-white'
+                                : 'bg-zinc-850 border-zinc-800 text-zinc-400'
+                            }`}
+                          >
+                            <input
+                              type="checkbox"
+                              checked={isChecked}
+                              onChange={(e) => {
+                                const prev = formData.genres || [];
+                                const updated = e.target.checked
+                                  ? [...prev.filter((item) => item.toLowerCase() !== g.toLowerCase()), g]
+                                  : prev.filter((item) => item.toLowerCase() !== g.toLowerCase());
+                                setFormData({ ...formData, genres: updated });
+                              }}
+                              className="rounded accent-red-600"
+                            />
+                            <span className="text-[11px] font-medium truncate">{g}</span>
+                          </label>
+                        );
+                      })}
+                    </div>
+                    <div className="flex items-center gap-2 pt-1">
+                      <input
+                        type="text"
+                        value={newQuickGenreInput}
+                        onChange={(e) => setNewQuickGenreInput(e.target.value)}
+                        onKeyDown={(e) => {
+                          if (e.key === 'Enter' && newQuickGenreInput.trim()) {
+                            e.preventDefault();
+                            const clean = newQuickGenreInput.trim();
+                            const prev = formData.genres || [];
+                            if (!prev.some((g) => g.toLowerCase() === clean.toLowerCase())) {
+                              setFormData({ ...formData, genres: [...prev, clean] });
+                            }
+                            setNewQuickGenreInput('');
+                          }
+                        }}
+                        className="flex-1 bg-zinc-800 border border-zinc-700 rounded-lg px-3 py-1.5 text-xs text-white outline-none focus:border-red-500"
+                        placeholder="Add quick genre tag..."
+                      />
+                      <button
+                        type="button"
+                        onClick={() => {
+                          const clean = newQuickGenreInput.trim();
+                          if (!clean) return;
+                          const prev = formData.genres || [];
+                          if (!prev.some((g) => g.toLowerCase() === clean.toLowerCase())) {
+                            setFormData({ ...formData, genres: [...prev, clean] });
+                          }
+                          setNewQuickGenreInput('');
+                        }}
+                        className="px-3 py-1.5 rounded-lg bg-zinc-800 hover:bg-zinc-700 text-white text-xs font-semibold border border-zinc-700 cursor-pointer"
+                      >
+                        + Add Genre
+                      </button>
+                    </div>
+                  </div>
+
+                  {/* This Show / Movie Is Checkboxes (Admin-Editable Tags) */}
+                  <div className="space-y-2.5 p-3.5 rounded-xl bg-zinc-900/90 border border-zinc-800">
+                    <div className="flex items-center justify-between flex-wrap gap-2">
+                      <label className="block text-zinc-300 font-semibold text-xs">
+                        This {formData.type === 'movie' ? 'Movie' : 'Show'} Is (Mood / Trait Checkboxes)
+                      </label>
+                      <span className="text-[11px] text-zinc-500">
+                        Used in Details, Search &amp; Recommendation Engine
+                      </span>
+                    </div>
+                    <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">
+                      {Array.from(new Set([...managedThisShowIsTags, ...(formData.thisSeriesIs || [])])).map((tag) => {
+                        const isChecked = (formData.thisSeriesIs || []).some(
+                          (item) => item.toLowerCase() === tag.toLowerCase()
+                        );
+                        return (
+                          <div
+                            key={`form-trait-${tag}`}
+                            className={`flex items-center justify-between gap-1.5 p-2 rounded-lg border transition-colors ${
+                              isChecked
+                                ? 'bg-red-950/40 border-red-800/80 text-white'
+                                : 'bg-zinc-850 border-zinc-800 text-zinc-400'
+                            }`}
+                          >
+                            <label className="flex items-center gap-2 cursor-pointer flex-1 min-w-0">
+                              <input
+                                type="checkbox"
+                                checked={isChecked}
+                                onChange={(e) => {
+                                  const prev = formData.thisSeriesIs || [];
+                                  const updated = e.target.checked
+                                    ? [...prev.filter((item) => item.toLowerCase() !== tag.toLowerCase()), tag]
+                                    : prev.filter((item) => item.toLowerCase() !== tag.toLowerCase());
+                                  setFormData({ ...formData, thisSeriesIs: updated });
+                                }}
+                                className="rounded accent-red-600 shrink-0"
+                              />
+                              <span className="text-[11px] font-medium truncate">{tag}</span>
+                            </label>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                const nextPreset = managedThisShowIsTags.filter(
+                                  (t) => t.toLowerCase() !== tag.toLowerCase()
+                                );
+                                updateManagedThisShowIsTags(nextPreset);
+                                if (isChecked) {
+                                  setFormData({
+                                    ...formData,
+                                    thisSeriesIs: (formData.thisSeriesIs || []).filter(
+                                      (item) => item.toLowerCase() !== tag.toLowerCase()
+                                    )
+                                  });
+                                }
+                              }}
+                              className="text-zinc-500 hover:text-red-400 p-0.5 cursor-pointer shrink-0"
+                              title={`Remove "${tag}" checkbox preset`}
+                            >
+                              <X className="w-3 h-3" />
+                            </button>
+                          </div>
+                        );
+                      })}
+                    </div>
+                    <div className="flex items-center gap-2 pt-1">
+                      <input
+                        type="text"
+                        value={newThisShowIsInput}
+                        onChange={(e) => setNewThisShowIsInput(e.target.value)}
+                        onKeyDown={(e) => {
+                          if (e.key === 'Enter' && newThisShowIsInput.trim()) {
+                            e.preventDefault();
+                            const clean = newThisShowIsInput.trim();
+                            if (!managedThisShowIsTags.some((t) => t.toLowerCase() === clean.toLowerCase())) {
+                              updateManagedThisShowIsTags([...managedThisShowIsTags, clean]);
+                            }
+                            const prev = formData.thisSeriesIs || [];
+                            if (!prev.some((t) => t.toLowerCase() === clean.toLowerCase())) {
+                              setFormData({ ...formData, thisSeriesIs: [...prev, clean] });
+                            }
+                            setNewThisShowIsInput('');
+                          }
+                        }}
+                        className="flex-1 bg-zinc-800 border border-zinc-700 rounded-lg px-3 py-1.5 text-xs text-white outline-none focus:border-red-500"
+                        placeholder="Add new checkbox tag (e.g. Gripping, Emotional)..."
+                      />
+                      <button
+                        type="button"
+                        onClick={() => {
+                          const clean = newThisShowIsInput.trim();
+                          if (!clean) return;
+                          if (!managedThisShowIsTags.some((t) => t.toLowerCase() === clean.toLowerCase())) {
+                            updateManagedThisShowIsTags([...managedThisShowIsTags, clean]);
+                          }
+                          const prev = formData.thisSeriesIs || [];
+                          if (!prev.some((t) => t.toLowerCase() === clean.toLowerCase())) {
+                            setFormData({ ...formData, thisSeriesIs: [...prev, clean] });
+                          }
+                          setNewThisShowIsInput('');
+                        }}
+                        className="px-3 py-1.5 rounded-lg bg-red-600/80 hover:bg-red-600 text-white text-xs font-semibold cursor-pointer shrink-0"
+                      >
+                        + Add Tag Checkbox
+                      </button>
+                    </div>
                   </div>
 
                   {/* Synopsis Textarea */}
@@ -10071,6 +10851,63 @@ export const AdminDashboardPage: React.FC<AdminDashboardPageProps> = ({
                     </div>
 
                     <div className="space-y-3">
+                      {/* 0a. Hero Recommendation Preview Link */}
+                      <div>
+                        <div className="flex items-center justify-between mb-1">
+                          <label className="text-xs font-semibold text-zinc-300">
+                            Recommendation Banner Preview Link
+                          </label>
+                          <span className="text-[10px] text-zinc-500">
+                            Plays in Hero Recommendation card (falls back to Main Trailer)
+                          </span>
+                        </div>
+                        <input
+                          type="text"
+                          value={formData.recommendationPreviewUrl || ''}
+                          onChange={(e) => setFormData({ ...formData, recommendationPreviewUrl: e.target.value })}
+                          placeholder={formData.trailerUrl || 'https://.../recommendation-preview.m3u8 or .mp4'}
+                          className="w-full bg-zinc-800 border border-zinc-700 rounded-lg px-3 py-2 text-white outline-none focus:border-red-500 font-mono text-xs"
+                        />
+                      </div>
+
+                      {/* 0b. Desktop Single Special Feed Preview Link */}
+                      <div>
+                        <div className="flex items-center justify-between mb-1">
+                          <label className="text-xs font-semibold text-zinc-300">
+                            Desktop Single Special Feed Preview Link
+                          </label>
+                          <span className="text-[10px] text-zinc-500">
+                            Plays in desktop &ldquo;Previews for you&rdquo; showcase
+                          </span>
+                        </div>
+                        <input
+                          type="text"
+                          value={formData.specialSingleFeedPreviewUrl || ''}
+                          onChange={(e) => setFormData({ ...formData, specialSingleFeedPreviewUrl: e.target.value })}
+                          placeholder={formData.trailerUrl || 'https://.../desktop-special-feed-preview.m3u8 or .mp4'}
+                          className="w-full bg-zinc-800 border border-zinc-700 rounded-lg px-3 py-2 text-white outline-none focus:border-red-500 font-mono text-xs"
+                        />
+                      </div>
+
+                      {/* 0c. Mobile Special Feed Preview Link */}
+                      <div>
+                        <div className="flex items-center justify-between mb-1">
+                          <label className="text-xs font-semibold text-zinc-300">
+                            Mobile Special Feed Preview Link
+                          </label>
+                          <span className="text-[10px] text-zinc-500">
+                            Plays in mobile special feed card (falls back to Desktop Special / Main Trailer)
+                          </span>
+                        </div>
+                        <input
+                          type="text"
+                          value={formData.mobileSpecialSingleFeedPreviewUrl || ''}
+                          onChange={(e) => setFormData({ ...formData, mobileSpecialSingleFeedPreviewUrl: e.target.value })}
+                          placeholder={formData.specialSingleFeedPreviewUrl || formData.trailerUrl || 'https://.../mobile-special-preview.m3u8 or .mp4'}
+                          className="w-full bg-zinc-800 border border-zinc-700 rounded-lg px-3 py-2 text-white outline-none focus:border-red-500 font-mono text-xs"
+                        />
+                      </div>
+
                       {/* 1. Popout View Preview Link */}
                       <div>
                         <div className="flex items-center justify-between mb-1">
@@ -10122,14 +10959,14 @@ export const AdminDashboardPage: React.FC<AdminDashboardPageProps> = ({
                         </div>
                       )}
 
-                      {/* 2. More Info Modal Preview Link */}
+                      {/* 2. More Info Page Preview Link */}
                       <div>
                         <div className="flex items-center justify-between mb-1">
                           <label className="text-xs font-semibold text-zinc-300">
-                            More Info Modal Preview Link
+                            More Info Page Preview Link
                           </label>
                           <span className="text-[10px] text-zinc-500">
-                            Plays in top hero header of details modal
+                            Plays in top hero header of More Info modal &amp; full-size page
                           </span>
                         </div>
                         <input
@@ -10148,7 +10985,7 @@ export const AdminDashboardPage: React.FC<AdminDashboardPageProps> = ({
                             Main Trailer Link
                           </label>
                           <span className="text-[10px] text-zinc-500">
-                            Primary trailer played on Trailer click
+                            Primary trailer played on Trailer click &amp; fallback
                           </span>
                         </div>
                         <input

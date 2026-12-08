@@ -4,6 +4,13 @@ import { VitePWA } from 'vite-plugin-pwa';
 import fs from 'fs';
 import path from 'path';
 import {defineConfig, Plugin} from 'vite';
+import {
+  fetchOgImageBuffer,
+  findShowBySlugOrId,
+  getShowCanonicalSlug,
+  injectShowSocialMeta,
+  pickShowShareImageUrl,
+} from './server/ogHelper';
 
 function getDatabaseFilePath(): string {
   const srcFile = path.resolve(__dirname, 'src', 'full_backup.json');
@@ -77,131 +84,67 @@ function directDiskSavePlugin(): Plugin {
           res.end('Method Not Allowed');
         }
       });
+
+      // Dev handler for `/api/og-image.jpg`
+      server.middlewares.use(async (req, res, next) => {
+        const rawUrl = req.url || '';
+        const pathOnly = rawUrl.split('?')[0];
+        if (pathOnly !== '/api/og-image.jpg' && pathOnly !== '/api/og-image') {
+          next();
+          return;
+        }
+        try {
+          const parsedReqUrl = new URL(rawUrl, 'http://localhost');
+          const slug = (parsedReqUrl.searchParams.get('slug') || '').trim();
+          let targetImage = '';
+
+          if (slug) {
+            const dbPath = getDatabaseFilePath();
+            if (fs.existsSync(dbPath)) {
+              const data = JSON.parse(fs.readFileSync(dbPath, 'utf-8'));
+              const shows = Array.isArray(data.shows) ? data.shows : [];
+              const found = findShowBySlugOrId(shows, slug);
+              if (found) {
+                targetImage = pickShowShareImageUrl(found);
+              }
+            }
+          }
+
+          if (!targetImage) {
+            targetImage = (parsedReqUrl.searchParams.get('url') || '').trim();
+          }
+
+          if (targetImage && !targetImage.startsWith('/')) {
+            const fetched = await fetchOgImageBuffer(targetImage);
+            if (fetched.ok) {
+              res.statusCode = 200;
+              res.setHeader('Content-Type', fetched.contentType);
+              res.setHeader('Content-Length', String(fetched.bytes.byteLength));
+              res.setHeader('Cache-Control', 'public, max-age=86400');
+              res.setHeader('X-Content-Type-Options', 'nosniff');
+              res.end(Buffer.from(fetched.bytes));
+              return;
+            }
+          }
+
+          const fallbackPath = path.resolve(__dirname, 'public', 'favicon', 'android-chrome-512x512.png');
+          if (fs.existsSync(fallbackPath)) {
+            const buf = fs.readFileSync(fallbackPath);
+            res.statusCode = 200;
+            res.setHeader('Content-Type', 'image/png');
+            res.setHeader('Content-Length', String(buf.byteLength));
+            res.end(buf);
+            return;
+          }
+          res.statusCode = 404;
+          res.end('Not found');
+        } catch {
+          res.statusCode = 500;
+          res.end('OG image error');
+        }
+      });
     },
   };
-}
-
-function escapeHtmlAttr(value: string): string {
-  return String(value || '')
-    .replace(/&/g, '&amp;')
-    .replace(/"/g, '&quot;')
-    .replace(/</g, '&lt;')
-    .replace(/>/g, '&gt;');
-}
-
-function getShowCanonicalSlug(show: any): string {
-  if (show?.slug && typeof show.slug === 'string' && show.slug.trim()) {
-    return show.slug.trim().toLowerCase();
-  }
-  if (show?.title && typeof show.title === 'string' && show.title.trim()) {
-    const derived = show.title
-      .toLowerCase()
-      .replace(/[^a-z0-9]+/g, '-')
-      .replace(/(^-|-$)/g, '');
-    if (derived) return derived;
-  }
-  return String(show?.id || '').toLowerCase();
-}
-
-function injectShowSocialMeta(
-  html: string,
-  show: any,
-  siteName: string,
-  slug: string,
-  originUrl?: string,
-  routePrefix: 'watch' | 'share' = 'watch'
-): string {
-  const title = show.shareTitle?.trim() || `${show.title} - ${siteName}`;
-
-  // Pick best preview image (custom link preview image -> backdrop -> landscape -> vertical)
-  let rawImage =
-    show.shareLinkPreviewImageUrl?.trim() ||
-    show.backdropUrl?.trim() ||
-    show.posterLandscapeUrl?.trim() ||
-    show.posterVerticalUrl?.trim() ||
-    '/favicon/android-chrome-512x512.png';
-  if (rawImage.startsWith('/') && originUrl) {
-    rawImage = `${originUrl.replace(/\/$/, '')}${rawImage}`;
-  }
-
-  const maturity = show.maturityRating || '16+';
-  const year = String(show.releaseYear || '2025').split('-')[0].trim();
-  const totalEpisodes = Array.isArray(show.seasons)
-    ? show.seasons.reduce((acc: number, s: any) => acc + (Array.isArray(s?.episodes) ? s.episodes.length : 0), 0)
-    : 0;
-  const durationOrSeasons =
-    show.type === 'series'
-      ? show.durationOrSeasons ||
-        (show.seasons && show.seasons.length > 1
-          ? `${show.seasons.length} Seasons`
-          : totalEpisodes > 0
-          ? `${totalEpisodes} Episode${totalEpisodes > 1 ? 's' : ''}`
-          : '1 Season')
-      : show.durationOrSeasons || 'Movie';
-  const rawAbout = String(show.shortDescription || show.synopsis || show.description || '')
-    .replace(/\s+/g, ' ')
-    .trim();
-  const aboutTwoLines = rawAbout.length > 145 ? `${rawAbout.slice(0, 142).trimEnd()}...` : rawAbout;
-  const metaLine = [year, durationOrSeasons, maturity].filter(Boolean).join(' • ');
-  const desc =
-    show.shareDescription?.trim() ||
-    (aboutTwoLines ? `${metaLine} — ${aboutTwoLines}` : metaLine);
-
-  const safeTitle = escapeHtmlAttr(title);
-  const safeDesc = escapeHtmlAttr(desc);
-  const safeSiteName = escapeHtmlAttr(siteName);
-  const safeImage = escapeHtmlAttr(rawImage);
-  const shareUrl = originUrl ? `${originUrl.replace(/\/$/, '')}/${routePrefix}/${slug}` : `/${routePrefix}/${slug}`;
-  const safeShareUrl = escapeHtmlAttr(shareUrl);
-
-  let out = html;
-  out = out.replace(/<title>.*?<\/title>/i, `<title>${safeTitle}</title>`);
-  out = out.replace(
-    /<meta\s+name=["']description["'].*?>/i,
-    `<meta name="description" content="${safeDesc}" />`
-  );
-  out = out.replace(
-    /<link\s+rel=["']canonical["'].*?>/i,
-    `<link rel="canonical" href="${safeShareUrl}" />`
-  );
-  out = out.replace(
-    /<meta\s+property=["']og:type["'].*?>/i,
-    `<meta property="og:type" content="${show.type === 'movie' ? 'video.movie' : 'video.tv_show'}" />`
-  );
-  out = out.replace(
-    /<meta\s+property=["']og:title["'].*?>/i,
-    `<meta property="og:title" content="${safeTitle}" />`
-  );
-  out = out.replace(
-    /<meta\s+property=["']og:description["'].*?>/i,
-    `<meta property="og:description" content="${safeDesc}" />`
-  );
-  out = out.replace(
-    /<meta\s+property=["']og:image["'].*?>/i,
-    `<meta property="og:image" content="${safeImage}" />\n    <meta property="og:image:secure_url" content="${safeImage}" />\n    <meta property="og:image:width" content="1280" />\n    <meta property="og:image:height" content="720" />`
-  );
-  out = out.replace(
-    /<meta\s+property=["']og:url["'].*?>/i,
-    `<meta property="og:url" content="${safeShareUrl}" />`
-  );
-  out = out.replace(
-    /<meta\s+property=["']og:site_name["'].*?>/i,
-    `<meta property="og:site_name" content="${safeSiteName}" />`
-  );
-  out = out.replace(
-    /<meta\s+name=["']twitter:title["'].*?>/i,
-    `<meta name="twitter:title" content="${safeTitle}" />`
-  );
-  out = out.replace(
-    /<meta\s+name=["']twitter:description["'].*?>/i,
-    `<meta name="twitter:description" content="${safeDesc}" />`
-  );
-  out = out.replace(
-    /<meta\s+name=["']twitter:image["'].*?>/i,
-    `<meta name="twitter:image" content="${safeImage}" />`
-  );
-
-  return out;
 }
 
 function socialShareCrawlerPlugin(): Plugin {
@@ -244,11 +187,7 @@ function socialShareCrawlerPlugin(): Plugin {
             const raw = fs.readFileSync(fullBackupFilePath, 'utf-8');
             const data = JSON.parse(raw);
             const shows = Array.isArray(data.shows) ? data.shows : [];
-            const show = shows.find((s: any) =>
-              (s.slug && s.slug.toLowerCase() === slug.toLowerCase()) ||
-              (s.id && s.id.toLowerCase() === slug.toLowerCase()) ||
-              (s.title && s.title.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/(^-|-$)/g, '') === slug.toLowerCase())
-            );
+            const show = findShowBySlugOrId(shows, slug);
 
             if (show) {
               const req = (ctx as any)?.req;
@@ -264,7 +203,7 @@ function socialShareCrawlerPlugin(): Plugin {
     },
     closeBundle() {
       // Pre-render static OpenGraph/WhatsApp crawler HTML files into dist/watch/<slug>/index.html & dist/share/<slug>/index.html
-      // so static hosts (Cloudflare Workers/Pages, Vercel, Netlify, etc.) serve show-specific title, metadata, 2-line about, and og:image
+      // as fallback for purely static hosts
       try {
         const distDir = path.resolve(__dirname, 'dist');
         const baseIndexPath = path.join(distDir, 'index.html');
@@ -280,7 +219,7 @@ function socialShareCrawlerPlugin(): Plugin {
             : 'Dizi Urdu';
 
         const siteOrigin =
-          (process.env.VITE_SITE_URL || process.env.SITE_URL || '').trim() || 'https://diziurdu.com';
+          (process.env.VITE_SITE_URL || process.env.SITE_URL || '').trim() || 'https://dizi.dawod.pk';
 
         for (const show of shows) {
           if (!show || !show.title) continue;

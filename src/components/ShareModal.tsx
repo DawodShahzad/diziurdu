@@ -4,7 +4,7 @@ import { Show } from '../types';
 import { X, Link2, Check, MessageCircle, Send, Mail, MoreHorizontal, MoreVertical, ChevronLeft, ChevronRight } from 'lucide-react';
 import { MediaImage } from './MediaImage';
 import { ShowTitleLogo } from './ShowTitleLogo';
-import { resolveShowShareMeta, hexToRgbTuple } from '../utils/shareMeta';
+import { resolveShowShareMeta, formatShareOverLinkText, hexToRgbTuple } from '../utils/shareMeta';
 import { detectIsMobileDevice } from '../utils/deviceLayout';
 import { acquireScrollLock, releaseScrollLock } from '../utils/scrollLock';
 import { useSheetDragDismiss } from '../utils/useSheetDragDismiss';
@@ -17,20 +17,24 @@ interface ShareModalProps {
   shareStyle?: 'classic' | 'minimal';
 }
 
-// Transparent white outline WhatsApp icon matching the 2nd share style reference
+// Hollow white WhatsApp icon matching the exact speech-bubble ring + classic filled handset reference
 const WhatsAppOutlineIcon: React.FC<{ className?: string }> = ({ className = 'w-6 h-6' }) => (
   <svg
     viewBox="0 0 24 24"
     fill="none"
-    stroke="currentColor"
-    strokeWidth="1.7"
-    strokeLinecap="round"
-    strokeLinejoin="round"
     className={className}
     aria-hidden="true"
   >
-    <path d="M3.6 20.4l1.2-4.2A8.5 8.5 0 1 1 8 19.3l-4.4 1.1z" />
-    <path d="M9.3 8.8c.2-.4.4-.4.6-.4h.5c.2 0 .4.1.5.4l.7 1.6c.1.2.1.4 0 .6l-.4.5c-.1.1-.2.3-.1.5.3.6.9 1.4 1.6 1.9.7.5 1.3.7 1.5.8.2.1.4 0 .5-.1l.6-.7c.2-.2.4-.2.6-.1l1.5.7c.3.1.4.3.4.5 0 .4-.2 1.1-.8 1.5-.5.3-1.2.4-2.1.2-1.2-.3-2.6-1-3.9-2.2-1.2-1.1-2-2.4-2.3-3.6-.2-.9 0-1.6.3-2z" />
+    <path
+      d="M12.02 2.25c-5.36 0-9.71 4.34-9.71 9.69 0 1.88.54 3.63 1.47 5.12L2.45 21.7l4.78-1.25c1.43.78 3.06 1.22 4.79 1.22 5.36 0 9.71-4.34 9.71-9.73 0-5.35-4.35-9.69-9.71-9.69z"
+      stroke="currentColor"
+      strokeWidth="2.05"
+      strokeLinejoin="round"
+    />
+    <path
+      fill="currentColor"
+      d="M16.58 14.37c-.25-.13-1.48-.73-1.71-.81-.23-.08-.4-.13-.57.12-.17.25-.65.81-.8.98-.15.17-.29.19-.54.06-.25-.13-1.06-.39-2.01-1.24-.74-.66-1.24-1.48-1.39-1.73-.15-.25-.02-.38.11-.51.11-.11.25-.29.38-.44.13-.15.17-.25.25-.42.08-.17.04-.31-.02-.44-.06-.13-.57-1.36-.78-1.87-.2-.49-.41-.42-.57-.43h-.48c-.17 0-.44.06-.67.31-.23.25-.88.86-.88 2.1s.9 2.44 1.03 2.61c.13.17 1.77 2.71 4.29 3.8.6.26 1.07.41 1.43.53.6.19 1.15.16 1.58.1.48-.07 1.48-.6 1.69-1.19.21-.59.21-1.09.15-1.19-.07-.11-.23-.17-.48-.3z"
+    />
   </svg>
 );
 
@@ -147,6 +151,8 @@ export const ShareModal: React.FC<ShareModalProps> = ({
 
   const { shareTitle, shareDescription, linkPreviewImage, displayBackdrop, ambianceColor } =
     resolveShowShareMeta(show, platformName, isMobileView);
+  const shareOverLinkText = formatShareOverLinkText(show.title, platformName);
+  const ogProxyImage = `${currentOrigin}/api/og-image.jpg?slug=${encodeURIComponent(slug)}`;
   const [ambR, ambG, ambB] = hexToRgbTuple(ambianceColor);
 
   // Sync OpenGraph & Twitter Card meta tags strictly from Admin Panel Link Preview fields
@@ -168,10 +174,13 @@ export const ShareModal: React.FC<ShareModalProps> = ({
 
     setMeta('property', 'og:title', shareTitle);
     setMeta('property', 'og:description', shareDescription);
-    if (linkPreviewImage) {
-      setMeta('property', 'og:image', linkPreviewImage);
-      setMeta('property', 'og:image:secure_url', linkPreviewImage);
-      setMeta('name', 'twitter:image', linkPreviewImage);
+    if (ogProxyImage || linkPreviewImage) {
+      const targetOgImg = ogProxyImage || linkPreviewImage;
+      setMeta('property', 'og:image', targetOgImg);
+      setMeta('property', 'og:image:url', targetOgImg);
+      setMeta('property', 'og:image:secure_url', targetOgImg);
+      setMeta('property', 'og:image:type', 'image/jpeg');
+      setMeta('name', 'twitter:image', targetOgImg);
     }
     setMeta('property', 'og:url', shareUrl);
     setMeta('property', 'og:site_name', platformName || currentHost);
@@ -216,7 +225,7 @@ export const ShareModal: React.FC<ShareModalProps> = ({
       try {
         await navigator.share({
           title: shareTitle,
-          text: shareDescription,
+          text: shareOverLinkText,
           url: shareUrl
         });
         return;
@@ -230,14 +239,14 @@ export const ShareModal: React.FC<ShareModalProps> = ({
   };
 
   const whatsappUrl = `https://api.whatsapp.com/send?text=${encodeURIComponent(
-    `${shareTitle}\n${shareDescription}\n${shareUrl}`
+    `${shareOverLinkText}\n${shareUrl}`
   )}`;
   const facebookUrl = `https://www.facebook.com/sharer/sharer.php?u=${encodeURIComponent(shareUrl)}`;
   const xUrl = `https://twitter.com/intent/tweet?text=${encodeURIComponent(
-    `${shareTitle}\n${shareDescription}`
+    shareOverLinkText
   )}&url=${encodeURIComponent(shareUrl)}`;
-  const emailUrl = `mailto:?subject=${encodeURIComponent(shareTitle)}&body=${encodeURIComponent(
-    `${shareDescription}\n\n${shareUrl}`
+  const emailUrl = `mailto:?subject=${encodeURIComponent(shareOverLinkText)}&body=${encodeURIComponent(
+    `${shareOverLinkText}\n${shareUrl}`
   )}`;
 
   const sharePlatforms = [
@@ -275,7 +284,7 @@ export const ShareModal: React.FC<ShareModalProps> = ({
       icon: Send,
       color: 'bg-[#0088cc] hover:bg-[#0077b5]',
       textColor: 'text-white',
-      url: `https://t.me/share/url?url=${encodeURIComponent(shareUrl)}&text=${encodeURIComponent(`${shareTitle}\n${shareDescription}`)}`
+      url: `https://t.me/share/url?url=${encodeURIComponent(shareUrl)}&text=${encodeURIComponent(shareOverLinkText)}`
     },
     {
       name: 'LinkedIn',
@@ -297,7 +306,7 @@ export const ShareModal: React.FC<ShareModalProps> = ({
       ),
       color: 'bg-[#E60023] hover:bg-[#c9001f]',
       textColor: 'text-white',
-      url: `https://pinterest.com/pin/create/button/?url=${encodeURIComponent(shareUrl)}&media=${encodeURIComponent(linkPreviewImage)}&description=${encodeURIComponent(`${shareTitle} - ${shareDescription}`)}`
+      url: `https://pinterest.com/pin/create/button/?url=${encodeURIComponent(shareUrl)}&media=${encodeURIComponent(ogProxyImage || linkPreviewImage)}&description=${encodeURIComponent(shareOverLinkText)}`
     },
     {
       name: 'Email',
@@ -342,7 +351,7 @@ export const ShareModal: React.FC<ShareModalProps> = ({
             backgroundColor: isVisible ? 'rgba(0, 0, 0, 0.52)' : 'rgba(0, 0, 0, 0)',
             transition: 'background-color 180ms ease-out'
           }}
-          className="fixed inset-0 z-[260] flex items-center justify-center p-4 select-none"
+          className="fixed inset-0 z-[260] flex items-center justify-center p-4 select-none backdrop-blur-none"
         >
           <div
             onClick={(e) => e.stopPropagation()}
@@ -351,7 +360,7 @@ export const ShareModal: React.FC<ShareModalProps> = ({
               transform: isVisible ? 'translate3d(0, 0, 0)' : 'translate3d(0, 12px, 0)',
               transition: 'opacity 180ms cubic-bezier(0.22, 1, 0.36, 1), transform 180ms cubic-bezier(0.22, 1, 0.36, 1)'
             }}
-            className="w-full max-w-[540px] rounded-[18px] bg-[#0e1118]/96 border border-white/[0.12] shadow-[0_24px_70px_rgba(0,0,0,0.88)] overflow-hidden text-white"
+            className="w-full max-w-[540px] rounded-[18px] bg-black border-0 shadow-[0_24px_70px_rgba(0,0,0,0.92)] overflow-hidden text-white"
           >
             {/* Header: Share left, bare X right */}
             <div className="px-6 py-4.5 flex items-center justify-between border-b border-white/[0.12]">

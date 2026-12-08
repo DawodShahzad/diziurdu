@@ -88,12 +88,13 @@ export const isStandalonePwa = (): boolean => {
 };
 
 const requestImmersiveFullscreen = (
-  fullscreenTarget?: HTMLElement | null
+  fullscreenTarget?: HTMLElement | null,
+  forceInPwa = false
 ): Promise<boolean> => {
   if (typeof document === 'undefined') return Promise.resolve(false);
-  // In an installed mobile PWA (standalone/fullscreen display-mode), skip DOM requestFullscreen()
-  // so Android/WebAPK does not show the system "Drag from top and press back" fullscreen toast.
-  if (isStandalonePwa()) {
+  // In an installed mobile PWA (standalone/fullscreen display-mode), only skip requestFullscreen()
+  // when forceInPwa is false (e.g. non-immersive browsing) so player Full Landscape mode can hide status bar cleanly.
+  if (!forceInPwa && isStandalonePwa()) {
     return Promise.resolve(false);
   }
   const doc = document as Document & {
@@ -135,10 +136,11 @@ const requestImmersiveFullscreen = (
  * and locks mobile device screen orientation to landscape directly inside a user tap gesture.
  */
 export const enterMobileImmersiveLandscape = (
-  fullscreenTarget?: HTMLElement | null
+  fullscreenTarget?: HTMLElement | null,
+  forceFullscreenInPwa = true
 ): void => {
   if (typeof window === 'undefined' || !isMobileDevice()) return;
-  const fsPromise = requestImmersiveFullscreen(fullscreenTarget || document.documentElement);
+  const fsPromise = requestImmersiveFullscreen(fullscreenTarget || document.documentElement, forceFullscreenInPwa);
   fsPromise
     .then(() => tryNativeOrientationLock('landscape'))
     .catch(() => tryNativeOrientationLock('landscape'));
@@ -178,7 +180,7 @@ export const lockDeviceLandscape = async (
   if (typeof window === 'undefined' || !isMobileDevice()) return false;
 
   if (allowFullscreenAssist) {
-    await requestImmersiveFullscreen(fullscreenTarget || document.documentElement);
+    await requestImmersiveFullscreen(fullscreenTarget || document.documentElement, true);
   }
 
   return tryNativeOrientationLock('landscape');

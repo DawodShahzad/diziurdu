@@ -2,6 +2,11 @@ import crypto from 'crypto';
 import fs from 'fs';
 import path from 'path';
 import type { VerifiedFirebaseUser } from './firebaseVerify';
+import {
+  d1Query,
+  ensureD1Schema,
+  isLiveCloudflareD1Configured,
+} from './d1Client';
 
 export interface TvPairSession {
   code: string; // 8 digits without hyphen, e.g. "84638895"
@@ -36,8 +41,8 @@ const TV_SESSION_PREFIX = 'tvsess_';
 const TV_SESSION_STORE_PATH = path.resolve(process.cwd(), '.local-tv-sessions.json');
 const TV_PAIR_STORE_PATH = path.resolve(process.cwd(), '.local-tv-pair-sessions.json');
 
-const activePairSessions = new Map<string, TvPairSession>(); // keyed by 8-digit normalized code
-const activeTvTokens = new Map<string, PersistedTvTokenRecord>(); // keyed by sha256(token)
+const activePairSessions = new Map<string, TvPairSession>(); // local non-D1 dev fallback only
+const activeTvTokens = new Map<string, PersistedTvTokenRecord>(); // local non-D1 dev fallback only
 let tokensLoadedFromDisk = false;
 let pairSessionsLoadedFromDisk = false;
 
@@ -52,6 +57,13 @@ function formatPairCode(code8: string): string {
 
 function hashToken(rawToken: string): string {
   return crypto.createHash('sha256').update(rawToken).digest('hex');
+}
+
+function constantTimeStringEqual(a: string, b: string): boolean {
+  const bufA = Buffer.from(a);
+  const bufB = Buffer.from(b);
+  if (bufA.length !== bufB.length) return false;
+  return crypto.timingSafeEqual(bufA, bufB);
 }
 
 function ensurePairSessionsLoaded(): void {
@@ -128,7 +140,7 @@ function persistTokensToDisk(): void {
   }
 }
 
-function pruneExpiredPairs(now = Date.now()): void {
+function pruneExpiredPairsLocal(now = Date.now()): void {
   ensurePairSessionsLoaded();
   let removed = false;
   for (const [k, sess] of activePairSessions.entries()) {
@@ -142,14 +154,60 @@ function pruneExpiredPairs(now = Date.now()): void {
   }
 }
 
-export function createTvPairSession(): {
+export async function createTvPairSession(): Promise<{
   code: string;
   formattedCode: string;
   secret: string;
   expiresAt: number;
-} {
+}> {
   const now = Date.now();
-  pruneExpiredPairs(now);
+
+  if (isLiveCloudflareD1Configured()) {
+    await ensureD1Schema();
+    // Opportunistically clean expired pairing codes
+    await d1Query(`DELETE FROM tv_pair_sessions WHERE expires_at <= ?`, [now]);
+
+    let code = '';
+    for (let attempt = 0; attempt < 15; attempt++) {
+      const candidate = String(crypto.randomInt(10000000, 100000000));
+      const existing = await d1Query<{ code: string }>(
+        `SELECT code FROM tv_pair_sessions WHERE code = ? AND expires_at > ? LIMIT 1`,
+        [candidate, now]
+      );
+      if (existing.length === 0) {
+        code = candidate;
+        break;
+      }
+    }
+    if (!code) {
+      code = String(crypto.randomInt(10000000, 100000000));
+    }
+
+    const secret = crypto.randomUUID();
+    const formattedCode = formatPairCode(code);
+    const expiresAt = now + PAIR_TTL_MS;
+
+    await d1Query(
+      `INSERT INTO tv_pair_sessions (code, secret, status, created_at, expires_at, approved_at, tv_session_token, uid, email, name, picture)
+       VALUES (?, ?, 'pending', ?, ?, NULL, NULL, NULL, NULL, NULL, NULL)
+       ON CONFLICT(code) DO UPDATE SET
+         secret = excluded.secret,
+         status = 'pending',
+         created_at = excluded.created_at,
+         expires_at = excluded.expires_at,
+         approved_at = NULL,
+         tv_session_token = NULL,
+         uid = NULL,
+         email = NULL,
+         name = NULL,
+         picture = NULL`,
+      [code, secret, now, expiresAt]
+    );
+
+    return { code, formattedCode, secret, expiresAt };
+  }
+
+  pruneExpiredPairsLocal(now);
 
   let code = '';
   for (let attempt = 0; attempt < 15; attempt++) {
@@ -180,25 +238,71 @@ export function createTvPairSession(): {
   return { code, formattedCode, secret, expiresAt };
 }
 
-export function getTvPairSessionStatus(
+export async function getTvPairSessionStatus(
   rawCode: string,
   secret: string
-): {
+): Promise<{
   status: 'pending' | 'approved' | 'expired';
   tvSessionToken?: string;
   user?: TvPairSession['user'];
   expiresAt?: number;
-} {
+}> {
   const now = Date.now();
-  pruneExpiredPairs(now);
   const code = normalizePairCode(rawCode);
-  if (!code) return { status: 'expired' };
+  if (!code || !secret) return { status: 'expired' };
 
+  if (isLiveCloudflareD1Configured()) {
+    await ensureD1Schema();
+    const rows = await d1Query<{
+      code: string;
+      secret: string;
+      status: string;
+      expires_at: number;
+      tv_session_token: string | null;
+      uid: string | null;
+      email: string | null;
+      name: string | null;
+      picture: string | null;
+    }>(
+      `SELECT code, secret, status, expires_at, tv_session_token, uid, email, name, picture
+       FROM tv_pair_sessions WHERE code = ? LIMIT 1`,
+      [code]
+    );
+    const sess = rows[0];
+    if (!sess || Number(sess.expires_at) <= now) {
+      if (sess) {
+        await d1Query(`DELETE FROM tv_pair_sessions WHERE code = ?`, [code]);
+      }
+      return { status: 'expired' };
+    }
+    if (!constantTimeStringEqual(String(sess.secret || ''), secret)) {
+      return { status: 'expired' };
+    }
+    if (sess.status === 'approved' && sess.tv_session_token && sess.uid) {
+      return {
+        status: 'approved',
+        tvSessionToken: String(sess.tv_session_token),
+        user: {
+          uid: String(sess.uid),
+          email: String(sess.email || ''),
+          name: sess.name || undefined,
+          picture: sess.picture || undefined,
+        },
+        expiresAt: Number(sess.expires_at),
+      };
+    }
+    return {
+      status: 'pending',
+      expiresAt: Number(sess.expires_at),
+    };
+  }
+
+  pruneExpiredPairsLocal(now);
   const sess = activePairSessions.get(code);
   if (!sess || sess.expiresAt <= now) {
     return { status: 'expired' };
   }
-  if (!secret || sess.secret !== secret) {
+  if (!constantTimeStringEqual(sess.secret, secret)) {
     return { status: 'expired' };
   }
   if (sess.status === 'approved' && sess.tvSessionToken) {
@@ -215,26 +319,76 @@ export function getTvPairSessionStatus(
   };
 }
 
-export function approveTvPairCode(
+export async function approveTvPairCode(
   rawCode: string,
   user: VerifiedFirebaseUser
-): { ok: boolean; formattedCode?: string; error?: string } {
-  ensureTokensLoaded();
+): Promise<{ ok: boolean; formattedCode?: string; error?: string }> {
   const now = Date.now();
-  pruneExpiredPairs(now);
-
   const code = normalizePairCode(rawCode);
   if (code.length !== 8) {
     return { ok: false, error: 'Please enter the full 8-digit code shown on your TV.' };
   }
 
+  const rawSessionToken = `${TV_SESSION_PREFIX}${crypto.randomBytes(32).toString('hex')}`;
+  const tokenHash = hashToken(rawSessionToken);
+  const sessionExpiresAt = now + TV_SESSION_TTL_MS;
+
+  if (isLiveCloudflareD1Configured()) {
+    await ensureD1Schema();
+    const rows = await d1Query<{
+      code: string;
+      status: string;
+      expires_at: number;
+    }>(
+      `SELECT code, status, expires_at FROM tv_pair_sessions WHERE code = ? LIMIT 1`,
+      [code]
+    );
+    const sess = rows[0];
+    if (!sess || Number(sess.expires_at) <= now || sess.status === 'approved') {
+      return { ok: false, error: 'This code is invalid or expired. Check your TV for a new code.' };
+    }
+
+    await d1Query(
+      `INSERT INTO tv_sessions (token_hash, uid, email, name, picture, created_at, expires_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?)`,
+      [tokenHash, user.uid, user.email, user.name ?? null, user.picture ?? null, now, sessionExpiresAt]
+    );
+
+    const shortApprovalExpiry = Math.min(Number(sess.expires_at), now + 2 * 60 * 1000);
+    await d1Query(
+      `UPDATE tv_pair_sessions
+       SET status = 'approved',
+           approved_at = ?,
+           expires_at = ?,
+           tv_session_token = ?,
+           uid = ?,
+           email = ?,
+           name = ?,
+           picture = ?
+       WHERE code = ?`,
+      [
+        now,
+        shortApprovalExpiry,
+        rawSessionToken,
+        user.uid,
+        user.email,
+        user.name ?? null,
+        user.picture ?? null,
+        code,
+      ]
+    );
+
+    return { ok: true, formattedCode: formatPairCode(String(sess.code)) };
+  }
+
+  ensureTokensLoaded();
+  pruneExpiredPairsLocal(now);
+
   const sess = activePairSessions.get(code);
-  if (!sess || sess.expiresAt <= now) {
+  if (!sess || sess.expiresAt <= now || sess.status === 'approved') {
     return { ok: false, error: 'This code is invalid or expired. Check your TV for a new code.' };
   }
 
-  const rawSessionToken = `${TV_SESSION_PREFIX}${crypto.randomBytes(32).toString('hex')}`;
-  const tokenHash = hashToken(rawSessionToken);
   activeTvTokens.set(tokenHash, {
     tokenHash,
     uid: user.uid,
@@ -242,12 +396,13 @@ export function approveTvPairCode(
     name: user.name,
     picture: user.picture,
     createdAt: now,
-    expiresAt: now + TV_SESSION_TTL_MS,
+    expiresAt: sessionExpiresAt,
   });
   persistTokensToDisk();
 
   sess.status = 'approved';
   sess.approvedAt = now;
+  sess.expiresAt = Math.min(sess.expiresAt, now + 2 * 60 * 1000);
   sess.tvSessionToken = rawSessionToken;
   sess.user = {
     uid: user.uid,
@@ -264,11 +419,41 @@ export function isTvSessionTokenString(token: string): boolean {
   return typeof token === 'string' && token.startsWith(TV_SESSION_PREFIX) && token.length > 32;
 }
 
-export function verifyTvSessionToken(token: string): VerifiedFirebaseUser | null {
+export async function verifyTvSessionToken(token: string): Promise<VerifiedFirebaseUser | null> {
   if (!isTvSessionTokenString(token)) return null;
-  ensureTokensLoaded();
+  const tokenHash = hashToken(token);
   const now = Date.now();
-  const rec = activeTvTokens.get(hashToken(token));
+
+  if (isLiveCloudflareD1Configured()) {
+    await ensureD1Schema();
+    const rows = await d1Query<{
+      token_hash: string;
+      uid: string;
+      email: string;
+      name: string | null;
+      picture: string | null;
+      expires_at: number;
+    }>(
+      `SELECT token_hash, uid, email, name, picture, expires_at FROM tv_sessions WHERE token_hash = ? LIMIT 1`,
+      [tokenHash]
+    );
+    const rec = rows[0];
+    if (!rec) return null;
+    if (Number(rec.expires_at) <= now) {
+      await d1Query(`DELETE FROM tv_sessions WHERE token_hash = ?`, [tokenHash]);
+      return null;
+    }
+    return {
+      uid: String(rec.uid),
+      email: String(rec.email || ''),
+      emailVerified: true,
+      name: rec.name || undefined,
+      picture: rec.picture || undefined,
+    };
+  }
+
+  ensureTokensLoaded();
+  const rec = activeTvTokens.get(tokenHash);
   if (!rec) return null;
   if (rec.expiresAt <= now) {
     activeTvTokens.delete(rec.tokenHash);
@@ -284,10 +469,17 @@ export function verifyTvSessionToken(token: string): VerifiedFirebaseUser | null
   };
 }
 
-export function revokeTvSessionToken(token: string): void {
+export async function revokeTvSessionToken(token: string): Promise<void> {
   if (!isTvSessionTokenString(token)) return;
-  ensureTokensLoaded();
   const tokenHash = hashToken(token);
+
+  if (isLiveCloudflareD1Configured()) {
+    await ensureD1Schema();
+    await d1Query(`DELETE FROM tv_sessions WHERE token_hash = ?`, [tokenHash]);
+    return;
+  }
+
+  ensureTokensLoaded();
   if (activeTvTokens.delete(tokenHash)) {
     persistTokensToDisk();
   }

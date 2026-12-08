@@ -12,7 +12,7 @@ export const CATALOG_VERSION_KEY = 'dizi_catalog_version_v1';
 export const LAST_AUTH_UID_KEY = 'dizi_last_auth_uid_v1';
 
 export const LOCAL_PROGRESS_CHECKPOINT_MS = 5_000; // Save playback progress to localStorage every 5 seconds
-export const CLOUD_SYNC_FLUSH_MS = 60_000; // Flush dirty deltas to Cloudflare D1 every 60 seconds
+export const CLOUD_SYNC_FLUSH_MS = 120_000; // Flush dirty deltas to Cloudflare D1 every 2 minutes
 export const TOP10_CLIENT_TTL_MS = 15 * 60 * 1000; // Cache real watch-time Top 10 for 15 minutes
 
 export interface EpisodeProgressDelta {

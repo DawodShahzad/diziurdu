@@ -23,6 +23,7 @@ import {
   reauthenticateCurrentUserWithPassword,
   reauthenticateCurrentUserWithGoogle,
   formatFirebaseAuthError,
+  getStoredTvSessionToken,
 } from '../firebase';
 import {
   setCloudProfilePin,
@@ -40,6 +41,7 @@ interface ProfileLockScreenProps {
   skipGlobalStorageWrite?: boolean;
   postAuthMode?: 'loading' | 'pin' | 'glide_home';
   isAvatarReady?: boolean;
+  onUnlockGlideStart?: () => void;
   onPostAuthGlideComplete?: () => void;
   onUnlockSuccess: () => void;
   onResetLock?: () => void;
@@ -58,6 +60,7 @@ export const ProfileLockScreen: React.FC<ProfileLockScreenProps> = ({
   skipGlobalStorageWrite = false,
   postAuthMode,
   isAvatarReady = true,
+  onUnlockGlideStart,
   onPostAuthGlideComplete,
   onUnlockSuccess,
   onResetLock,
@@ -108,9 +111,11 @@ export const ProfileLockScreen: React.FC<ProfileLockScreenProps> = ({
     dx: number;
     dy: number;
     targetScale: number;
-    active: boolean;
   } | null>(null);
   const avatarBoxRef = useRef<HTMLDivElement>(null);
+  const glideOverlayRef = useRef<HTMLDivElement>(null);
+  const glideFinishCbRef = useRef<(() => void) | null>(null);
+  const glideSilentRef = useRef<boolean>(false);
   const profileBlockRef = useRef<HTMLDivElement>(null);
   const prevPostAuthModeRef = useRef<typeof postAuthMode>(postAuthMode);
   const lastCenteredAvatarRectRef = useRef<DOMRect | null>(null);
@@ -228,7 +233,7 @@ export const ProfileLockScreen: React.FC<ProfileLockScreenProps> = ({
     }
   }, [expectedPin]);
 
-  // Shared Unlock / Post-Auth Glide Sequence: identical reverse-parabola arc glide into navbar avatar slot
+  // Shared Unlock / Post-Auth Glide Sequence: single GPU-composited parabolic flight into navbar avatar slot
   const triggerUnlockSuccessSequence = useCallback(
     (options?: { silent?: boolean; onDone?: () => void }) => {
       const silent = Boolean(options?.silent);
@@ -248,10 +253,19 @@ export const ProfileLockScreen: React.FC<ProfileLockScreenProps> = ({
       if (!silent) {
         setIsSuccess(true);
       }
+
+      onUnlockGlideStart?.();
+
       const avatarEl = avatarBoxRef.current;
-      const targetEl = isMobileDeviceLayout
-        ? (document.querySelector('[data-mobile-nav-avatar="true"]') as HTMLElement | null)
-        : (document.querySelector('[data-desktop-nav-avatar="true"]') as HTMLElement | null);
+      const selector = isMobileDeviceLayout
+        ? '[data-mobile-nav-avatar="true"]'
+        : '[data-desktop-nav-avatar="true"]';
+      const candidates = Array.from(document.querySelectorAll<HTMLElement>(selector));
+      const targetEl =
+        candidates.find((el) => {
+          const r = el.getBoundingClientRect();
+          return r.width > 0 && r.height > 0;
+        }) || null;
 
       if (avatarEl && targetEl) {
         const startRect = avatarEl.getBoundingClientRect();
@@ -260,6 +274,8 @@ export const ProfileLockScreen: React.FC<ProfileLockScreenProps> = ({
         const dy = targetRect.top + targetRect.height / 2 - (startRect.top + startRect.height / 2);
         const targetScale = startRect.width > 0 ? targetRect.width / startRect.width : 0.36;
 
+        glideFinishCbRef.current = finishCallback;
+        glideSilentRef.current = silent;
         setGlideMetrics({
           startLeft: startRect.left,
           startTop: startRect.top,
@@ -267,37 +283,9 @@ export const ProfileLockScreen: React.FC<ProfileLockScreenProps> = ({
           startHeight: startRect.height,
           dx,
           dy,
-          targetScale,
-          active: false
+          targetScale
         });
         setIsUnlockGliding(true);
-
-        requestAnimationFrame(() => {
-          requestAnimationFrame(() => {
-            setGlideMetrics((prev) => (prev ? { ...prev, active: true } : prev));
-          });
-        });
-
-        const installGhostClickShield = () => {
-          const blockClick = (ev: MouseEvent) => {
-            ev.preventDefault();
-            ev.stopPropagation();
-          };
-          window.addEventListener('click', blockClick, true);
-          window.setTimeout(() => {
-            window.removeEventListener('click', blockClick, true);
-          }, 280);
-        };
-
-        setTimeout(() => {
-          if (!silent) {
-            try {
-              sessionStorage.setItem('dizi_profile_unlocked', 'true');
-            } catch {}
-          }
-          installGhostClickShield();
-          finishCallback();
-        }, 760);
       } else {
         setIsUnlockGliding(true);
         setTimeout(() => {
@@ -315,11 +303,67 @@ export const ProfileLockScreen: React.FC<ProfileLockScreenProps> = ({
             window.removeEventListener('click', blockClick, true);
           }, 280);
           finishCallback();
-        }, 480);
+        }, 420);
       }
     },
-    [isMobileDeviceLayout, onUnlockSuccess, showDesktopKeypad]
+    [isMobileDeviceLayout, onUnlockGlideStart, onUnlockSuccess, showDesktopKeypad]
   );
+
+  // Single compositor WAAPI quadratic-arc glide so X, Y, and Scale stay locked on the same clock with zero end jerk
+  useLayoutEffect(() => {
+    if (!glideMetrics) return;
+    const el = glideOverlayRef.current;
+    if (!el) return;
+
+    const { dx, dy, targetScale } = glideMetrics;
+    // Gentle vertical lift when flying downward (portrait bottom bar) or smooth upward curve when flying to top corner
+    const liftY = dy >= 0 ? -Math.min(48, Math.max(24, dy * 0.12)) : -Math.min(28, Math.abs(dy) * 0.08);
+    // Cubic-out progression across evenly spaced WAAPI keyframes guarantees silky deceleration right into the navbar slot
+    const easeOut = (u: number) => 1 - Math.pow(1 - u, 2.75);
+    const steps = [0, 0.14, 0.3, 0.48, 0.66, 0.84, 1];
+    const frames: Keyframe[] = steps.map((t) => {
+      const p = easeOut(t);
+      const x = dx * p;
+      const y = dy * p + 4 * liftY * p * (1 - p);
+      const s = 1 + (targetScale - 1) * p;
+      const shadowAlpha = Math.max(0, 0.7 * (1 - Math.pow(p, 2)));
+      return {
+        offset: t,
+        transform: `translate3d(${x.toFixed(2)}px, ${y.toFixed(2)}px, 0) scale(${s.toFixed(4)})`,
+        boxShadow: `0 12px 32px rgba(0, 0, 0, ${shadowAlpha.toFixed(3)})`
+      };
+    });
+
+    const anim = el.animate(frames, {
+      duration: 640,
+      easing: 'linear',
+      fill: 'forwards'
+    });
+
+    let cancelled = false;
+    anim.onfinish = () => {
+      if (cancelled) return;
+      if (!glideSilentRef.current) {
+        try {
+          sessionStorage.setItem('dizi_profile_unlocked', 'true');
+        } catch {}
+      }
+      const blockClick = (ev: MouseEvent) => {
+        ev.preventDefault();
+        ev.stopPropagation();
+      };
+      window.addEventListener('click', blockClick, true);
+      window.setTimeout(() => {
+        window.removeEventListener('click', blockClick, true);
+      }, 280);
+      glideFinishCbRef.current?.();
+    };
+
+    return () => {
+      cancelled = true;
+      anim.cancel();
+    };
+  }, [glideMetrics]);
 
   // When post-auth hydration finishes with NO active Profile PIN, glide the centered avatar straight into the navbar slot
   useEffect(() => {
@@ -435,7 +479,7 @@ export const ProfileLockScreen: React.FC<ProfileLockScreenProps> = ({
           }
         } else {
           // Verify against Cloudflare D1 backend when logged in (unless a local expectedPin override is passed)
-          if (!expectedPin && auth.currentUser) {
+          if (!expectedPin && (auth.currentUser || getStoredTvSessionToken())) {
             isVerifyingPinRef.current = true;
             void (async () => {
               const cloudCheck = await verifyCloudProfilePin(nextPin);
@@ -463,7 +507,7 @@ export const ProfileLockScreen: React.FC<ProfileLockScreenProps> = ({
           }
 
           const resolvedPin = getStoredPin();
-          const validPin = resolvedPin || '1234';
+          const validPin = resolvedPin || '';
           if (nextPin === validPin) {
             triggerUnlockSuccessSequence();
           } else {
@@ -615,7 +659,7 @@ export const ProfileLockScreen: React.FC<ProfileLockScreenProps> = ({
         }}
         className={`fixed inset-0 z-[250] ${
           isMobileDeviceLayout ? 'bg-black' : 'bg-[#0c0d12]'
-        } text-white select-none overflow-y-auto overflow-x-hidden no-scrollbar overscroll-contain font-sans transition-opacity duration-500 ease-out pointer-events-auto ${
+        } text-white select-none overflow-y-auto overflow-x-hidden no-scrollbar overscroll-contain font-sans transition-opacity duration-[440ms] ease-out pointer-events-auto ${
           isUnlockGliding ? 'opacity-0' : 'opacity-100'
         }`}
       >
@@ -820,8 +864,8 @@ export const ProfileLockScreen: React.FC<ProfileLockScreenProps> = ({
                       : isCompactLandscape
                       ? 'w-14 h-14'
                       : 'w-20 h-20 sm:w-24 sm:h-24 md:w-28 md:h-28'
-                  } rounded-full overflow-hidden shadow-2xl bg-[#16171d] transition-opacity duration-150 ${
-                    glideMetrics ? 'opacity-0' : 'opacity-100'
+                  } rounded-full overflow-hidden shadow-2xl bg-[#16171d] ${
+                    glideMetrics ? 'opacity-0 transition-none' : 'opacity-100 transition-opacity duration-150'
                   }`}
                 >
                   {isPostAuthLoading && !isAvatarReady ? (
@@ -1245,9 +1289,10 @@ export const ProfileLockScreen: React.FC<ProfileLockScreenProps> = ({
       )}
       </div>
 
-      {/* Gliding Avatar Overlay Portal: Reverse-parabola arc flight into navbar avatar slot on unlock */}
+      {/* Gliding Avatar Overlay Portal: Unified GPU WAAPI arc flight straight into navbar avatar slot */}
       {glideMetrics && (
         <div
+          ref={glideOverlayRef}
           style={{
             position: 'fixed',
             left: glideMetrics.startLeft,
@@ -1256,43 +1301,18 @@ export const ProfileLockScreen: React.FC<ProfileLockScreenProps> = ({
             height: glideMetrics.startHeight,
             zIndex: 320,
             pointerEvents: 'none',
-            transform: glideMetrics.active
-              ? `translate3d(${glideMetrics.dx}px, 0, 0)`
-              : 'translate3d(0, 0, 0)',
-            transition: 'transform 760ms cubic-bezier(0.25, 0.46, 0.45, 0.94)'
+            borderRadius: '9999px',
+            overflow: 'hidden',
+            transformOrigin: 'center center',
+            willChange: 'transform, box-shadow'
           }}
         >
-          <div
-            className={glideMetrics.active ? 'w-full h-full pin-avatar-parabola-y' : 'w-full h-full'}
-            style={
-              {
-                '--arc-dy': `${glideMetrics.dy}px`,
-                '--arc-peak': glideMetrics.dy >= 0 ? '-46px' : '28px',
-                '--arc-out-x': glideMetrics.dx >= 0 ? '-26px' : '26px'
-              } as React.CSSProperties
-            }
-          >
-            <div
-              style={{
-                width: '100%',
-                height: '100%',
-                borderRadius: '9999px',
-                overflow: 'hidden',
-                boxShadow: '0 14px 36px rgba(0,0,0,0.75)',
-                transform: glideMetrics.active
-                  ? `scale(${glideMetrics.targetScale})`
-                  : 'scale(1)',
-                transition: 'transform 760ms cubic-bezier(0.22, 1, 0.36, 1)'
-              }}
-            >
-              <FallbackAvatarImg
-                src={userAvatar}
-                isLoggedIn={true}
-                alt={userName}
-                className="w-full h-full object-cover"
-              />
-            </div>
-          </div>
+          <FallbackAvatarImg
+            src={userAvatar}
+            isLoggedIn={true}
+            alt={userName}
+            className="w-full h-full object-cover"
+          />
         </div>
       )}
     </>

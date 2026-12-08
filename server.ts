@@ -20,7 +20,7 @@ import {
   saveCatalogSlice,
   isLiveCloudflareD1Configured,
   setUserProfilePin,
-  verifyUserProfilePin,
+  verifyUserProfilePinWithStatus,
   disableUserProfilePin,
   resetUserProfilePin,
   createAndSendEmailOtp,
@@ -28,6 +28,9 @@ import {
   deleteUserAccountData,
   checkUsernameAvailability,
   updateUserUsername,
+  consumeIpRateLimit,
+  assertSignupOtpVerifiedIfPending,
+  consumeVerifiedPinResetOtp,
   type CatalogSliceName,
   type EpisodeProgressDelta,
   type SyncDeltaPayload,
@@ -44,6 +47,13 @@ import {
   verifyTvSessionToken,
   revokeTvSessionToken,
 } from './server/tvPairing';
+import {
+  fetchOgImageBuffer,
+  findShowBySlugOrId,
+  injectShowSocialMeta,
+  pickShowShareImageUrl,
+  type OgShowCandidate,
+} from './server/ogHelper';
 
 interface AuthenticatedRequest extends Request {
   firebaseUser?: VerifiedFirebaseUser;
@@ -138,7 +148,7 @@ async function requireFirebaseAuth(
   }
   const token = authHeader.slice(7).trim();
   if (isTvSessionTokenString(token)) {
-    const tvUser = verifyTvSessionToken(token);
+    const tvUser = await verifyTvSessionToken(token);
     if (tvUser) {
       req.firebaseUser = tvUser;
       req.isTvSessionAuth = true;
@@ -157,6 +167,17 @@ async function requireFirebaseAuth(
   }
 }
 
+function getClientIpAddress(req: Request): string {
+  const cfIp = req.headers['cf-connecting-ip'];
+  if (typeof cfIp === 'string' && cfIp.trim()) return cfIp.trim();
+  const xff = req.headers['x-forwarded-for'];
+  if (typeof xff === 'string' && xff.trim()) {
+    const first = xff.split(',')[0]?.trim();
+    if (first) return first;
+  }
+  return req.ip || req.socket?.remoteAddress || 'unknown';
+}
+
 async function maybeProxyToWorker(req: Request, res: Response): Promise<boolean> {
   const workerBase = (process.env.CLOUDFLARE_WORKER_URL || '').trim().replace(/\/$/, '');
   if (!workerBase) return false;
@@ -165,6 +186,10 @@ async function maybeProxyToWorker(req: Request, res: Response): Promise<boolean>
   const headers: Record<string, string> = {};
   if (req.headers.authorization) headers['Authorization'] = req.headers.authorization;
   if (req.headers['content-type']) headers['Content-Type'] = String(req.headers['content-type']);
+  const clientIp = getClientIpAddress(req);
+  if (clientIp && clientIp !== 'unknown') {
+    headers['X-Forwarded-For'] = clientIp;
+  }
 
   const hasBody = req.method !== 'GET' && req.method !== 'HEAD';
   const upstream = await fetch(targetUrl, {
@@ -241,6 +266,67 @@ async function startServer() {
     }
   });
 
+  // Same-origin OpenGraph image proxy for WhatsApp & social crawlers (forces JPEG Accept header + Content-Length)
+  app.get(['/api/og-image.jpg', '/api/og-image'], async (req, res) => {
+    try {
+      const slug = typeof req.query.slug === 'string' ? req.query.slug.trim() : '';
+      let targetImage = '';
+
+      if (slug) {
+        const now = Date.now();
+        if (!catalogCache || catalogCache.expiresAt <= now) {
+          if (!catalogInFlight) {
+            catalogInFlight = getCatalogBundle().finally(() => {
+              catalogInFlight = null;
+            });
+          }
+          catalogCache = { data: await catalogInFlight, expiresAt: Date.now() + CATALOG_CACHE_TTL_MS };
+        }
+        const shows = Array.isArray((catalogCache.data.slices as any)?.shows)
+          ? ((catalogCache.data.slices as any).shows as OgShowCandidate[])
+          : [];
+        const matched = findShowBySlugOrId(shows, slug);
+        if (matched) {
+          targetImage = pickShowShareImageUrl(matched);
+        }
+      }
+
+      if (!targetImage && typeof req.query.url === 'string') {
+        targetImage = req.query.url.trim();
+      }
+
+      if (targetImage && !targetImage.startsWith('/')) {
+        const fetched = await fetchOgImageBuffer(targetImage);
+        if (fetched.ok) {
+          res.status(200);
+          res.setHeader('Content-Type', fetched.contentType);
+          res.setHeader('Content-Length', String(fetched.bytes.byteLength));
+          res.setHeader('Cache-Control', 'public, max-age=86400, s-maxage=86400');
+          res.setHeader('X-Content-Type-Options', 'nosniff');
+          res.send(Buffer.from(fetched.bytes));
+          return;
+        }
+      }
+
+      const distFallback = path.resolve(process.cwd(), 'dist', 'favicon', 'android-chrome-512x512.png');
+      const publicFallback = path.resolve(process.cwd(), 'public', 'favicon', 'android-chrome-512x512.png');
+      const fallbackFile = fs.existsSync(distFallback) ? distFallback : publicFallback;
+      if (fs.existsSync(fallbackFile)) {
+        const buf = fs.readFileSync(fallbackFile);
+        res.status(200);
+        res.setHeader('Content-Type', 'image/png');
+        res.setHeader('Content-Length', String(buf.byteLength));
+        res.setHeader('Cache-Control', 'public, max-age=3600');
+        res.send(buf);
+        return;
+      }
+
+      res.status(404).end();
+    } catch {
+      res.status(500).end();
+    }
+  });
+
   // Public real watch-time Top 10 rankings (cached 15 minutes, 0 extra writes)
   app.get('/api/top10', async (req, res) => {
     try {
@@ -287,6 +373,15 @@ async function startServer() {
 
       const user = req.firebaseUser!;
       const body = (req.body || {}) as Record<string, unknown>;
+      const otpCheck = await assertSignupOtpVerifiedIfPending(
+        user.email,
+        user.emailVerified,
+        sanitizeOptionalString(body.otpVerificationToken, 128)
+      );
+      if (!otpCheck.ok) {
+        res.status(403).json({ error: otpCheck.error || 'Email verification required' });
+        return;
+      }
       const profileRaw = body.profilePatch && typeof body.profilePatch === 'object'
         ? (body.profilePatch as Record<string, unknown>)
         : undefined;
@@ -333,6 +428,15 @@ async function startServer() {
 
       const user = req.firebaseUser!;
       const body = (req.body || {}) as Record<string, unknown>;
+      const otpCheck = await assertSignupOtpVerifiedIfPending(
+        user.email,
+        user.emailVerified,
+        sanitizeOptionalString(body.otpVerificationToken, 128)
+      );
+      if (!otpCheck.ok) {
+        res.status(403).json({ error: otpCheck.error || 'Email verification required' });
+        return;
+      }
       const profileRaw = body.profile && typeof body.profile === 'object'
         ? (body.profile as Record<string, unknown>)
         : undefined;
@@ -407,13 +511,21 @@ async function startServer() {
 
   app.get('/api/auth/username-check', async (req: AuthenticatedRequest, res) => {
     try {
+      if (await maybeProxyToWorker(req, res)) return;
+
       const rawUsername = typeof req.query.username === 'string' ? req.query.username : '';
       let excludeUid: string | undefined;
       const authHeader = req.headers.authorization || '';
       if (authHeader.startsWith('Bearer ')) {
+        const bearerToken = authHeader.slice(7).trim();
         try {
-          const verified = await verifyFirebaseIdToken(authHeader.slice(7).trim());
-          excludeUid = verified.uid;
+          if (isTvSessionTokenString(bearerToken)) {
+            const tvUser = await verifyTvSessionToken(bearerToken);
+            excludeUid = tvUser?.uid;
+          } else {
+            const verified = await verifyFirebaseIdToken(bearerToken);
+            excludeUid = verified.uid;
+          }
         } catch {
           // Ignore invalid/expired token on public availability check
         }
@@ -429,6 +541,8 @@ async function startServer() {
 
   app.post('/api/user/username', requireFirebaseAuth, async (req: AuthenticatedRequest, res) => {
     try {
+      if (await maybeProxyToWorker(req, res)) return;
+
       const user = req.firebaseUser!;
       const rawUsername = typeof req.body?.username === 'string' ? req.body.username : '';
       const result = await updateUserUsername(user.uid, rawUsername, user.email, user.name || '');
@@ -450,12 +564,14 @@ async function startServer() {
 
   app.post('/api/auth/otp/send', async (req: AuthenticatedRequest, res) => {
     try {
+      if (await maybeProxyToWorker(req, res)) return;
+
       const body = (req.body || {}) as Record<string, unknown>;
       const purpose = body.purpose === 'pin_reset' ? 'pin_reset' : 'signup';
       const platformName = sanitizeOptionalString(body.platformName, 80) || 'Dizi Urdu';
       let targetEmail = sanitizeOptionalString(body.email, 254) || '';
 
-      // For PIN reset, strictly require valid Firebase auth and send only to the authenticated account email
+      // For PIN reset, strictly require valid direct Firebase auth and send only to the authenticated account email
       if (purpose === 'pin_reset') {
         const authHeader = req.headers.authorization || '';
         if (!authHeader.startsWith('Bearer ')) {
@@ -473,7 +589,12 @@ async function startServer() {
 
       const result = await createAndSendEmailOtp(targetEmail, purpose as OtpPurpose, platformName);
       if (!result.sent) {
-        res.status(result.retryAfterSeconds ? 429 : 400).json(result);
+        const statusCode = result.retryAfterSeconds ? 429 : result.deliveryFailed ? 502 : 400;
+        res.status(statusCode).json({
+          sent: false,
+          ...(result.retryAfterSeconds ? { retryAfterSeconds: result.retryAfterSeconds } : {}),
+          error: result.error,
+        });
         return;
       }
       res.setHeader('Cache-Control', 'no-store');
@@ -486,6 +607,8 @@ async function startServer() {
 
   app.post('/api/auth/otp/verify', async (req, res) => {
     try {
+      if (await maybeProxyToWorker(req, res)) return;
+
       const body = (req.body || {}) as Record<string, unknown>;
       const purpose = body.purpose === 'pin_reset' ? 'pin_reset' : 'signup';
       const email = sanitizeOptionalString(body.email, 254) || '';
@@ -509,6 +632,8 @@ async function startServer() {
 
   app.post('/api/user/pin/set', requireFirebaseAuth, async (req: AuthenticatedRequest, res) => {
     try {
+      if (await maybeProxyToWorker(req, res)) return;
+
       const user = req.firebaseUser!;
       const pin = typeof req.body?.pin === 'string' ? req.body.pin.trim() : '';
       if (!/^\d{4}$/.test(pin)) {
@@ -526,11 +651,23 @@ async function startServer() {
 
   app.post('/api/user/pin/verify', requireFirebaseAuth, async (req: AuthenticatedRequest, res) => {
     try {
+      if (await maybeProxyToWorker(req, res)) return;
+
       const user = req.firebaseUser!;
       const pin = typeof req.body?.pin === 'string' ? req.body.pin.trim() : '';
-      const valid = await verifyUserProfilePin(user.uid, pin);
+      const check = await verifyUserProfilePinWithStatus(user.uid, pin);
       res.setHeader('Cache-Control', 'no-store');
-      res.json({ valid });
+      if (check.locked) {
+        if (check.retryAfterSeconds) {
+          res.setHeader('Retry-After', String(check.retryAfterSeconds));
+        }
+        res.status(429).json({
+          valid: false,
+          error: check.error || 'Too many incorrect PIN attempts. Please try again later.',
+        });
+        return;
+      }
+      res.json({ valid: check.valid });
     } catch (err: any) {
       console.error('[POST /api/user/pin/verify] Error:', err);
       res.status(500).json({ valid: false, error: 'Failed to verify PIN' });
@@ -539,14 +676,23 @@ async function startServer() {
 
   app.post('/api/user/pin/disable', requireFirebaseAuth, async (req: AuthenticatedRequest, res) => {
     try {
+      if (await maybeProxyToWorker(req, res)) return;
+
       const user = req.firebaseUser!;
       const pin = typeof req.body?.pin === 'string' ? req.body.pin.trim() : '';
       const result = await disableUserProfilePin(user.uid, pin);
+      res.setHeader('Cache-Control', 'no-store');
+      if (result.locked) {
+        if (result.retryAfterSeconds) {
+          res.setHeader('Retry-After', String(result.retryAfterSeconds));
+        }
+        res.status(429).json({ disabled: false, error: result.error });
+        return;
+      }
       if (!result.disabled) {
         res.status(400).json(result);
         return;
       }
-      res.setHeader('Cache-Control', 'no-store');
       res.json({ ok: true, disabled: true });
     } catch (err: any) {
       console.error('[POST /api/user/pin/disable] Error:', err);
@@ -556,8 +702,15 @@ async function startServer() {
 
   app.post('/api/user/pin/reset', requireFirebaseAuth, async (req: AuthenticatedRequest, res) => {
     try {
+      if (req.isTvSessionAuth) {
+        res.status(403).json({ error: 'Direct login required to reset profile PIN' });
+        return;
+      }
+      if (await maybeProxyToWorker(req, res)) return;
+
       const user = req.firebaseUser!;
-      const method = req.body?.method === 'google' ? 'google' : 'password';
+      const rawMethod = req.body?.method;
+      const method = rawMethod === undefined ? 'password' : rawMethod;
       const newPin = typeof req.body?.newPin === 'string' ? req.body.newPin.trim() : undefined;
 
       if (newPin !== undefined && newPin !== '' && !/^\d{4}$/.test(newPin)) {
@@ -565,11 +718,29 @@ async function startServer() {
         return;
       }
 
-      // Client has already re-authenticated via Firebase (EmailAuthProvider password or Google popup)
-      // and passed a fresh verified Firebase ID token in Authorization: Bearer <token>.
-      if (method !== 'password' && method !== 'google') {
+      if (method !== 'password' && method !== 'google' && method !== 'otp') {
         res.status(400).json({ error: 'Unsupported verification method' });
         return;
+      }
+
+      if (method === 'otp') {
+        const otpCheck = await consumeVerifiedPinResetOtp(
+          user.email,
+          sanitizeOptionalString(req.body?.otpVerificationToken, 128)
+        );
+        if (!otpCheck.ok) {
+          res.status(403).json({ error: otpCheck.error || 'OTP verification required' });
+          return;
+        }
+      } else {
+        // Require a recent direct Firebase re-authentication (auth_time within 5 minutes)
+        const nowSec = Math.floor(Date.now() / 1000);
+        if (!user.authTime || user.authTime > nowSec + 60 || nowSec - user.authTime > 300) {
+          res.status(403).json({
+            error: 'For security, please re-confirm your password or Google sign-in before resetting your profile PIN.',
+          });
+          return;
+        }
       }
 
       const result = await resetUserProfilePin(user.uid, newPin, user.email, user.name || '');
@@ -585,9 +756,28 @@ async function startServer() {
   // TV Cross-Device QR & 8-Digit Code Pairing (/mytv <-> /tv)
   // =========================================================================
 
-  app.post('/api/tv-pair/create', (_req, res) => {
+  app.post('/api/tv-pair/create', async (req, res) => {
     try {
-      const created = createTvPairSession();
+      if (await maybeProxyToWorker(req, res)) return;
+
+      const rate = await consumeIpRateLimit(
+        'tvpair',
+        getClientIpAddress(req),
+        10,
+        10 * 60 * 1000
+      );
+      if (!rate.allowed) {
+        res.setHeader('Cache-Control', 'no-store');
+        if (rate.retryAfterSeconds) {
+          res.setHeader('Retry-After', String(rate.retryAfterSeconds));
+        }
+        res.status(429).json({
+          error: 'Too many TV pairing requests. Please wait a few minutes and try again.',
+        });
+        return;
+      }
+
+      const created = await createTvPairSession();
       res.setHeader('Cache-Control', 'no-store');
       res.json(created);
     } catch (err: any) {
@@ -598,9 +788,11 @@ async function startServer() {
 
   app.get('/api/tv-pair/status', async (req, res) => {
     try {
+      if (await maybeProxyToWorker(req, res)) return;
+
       const code = typeof req.query.code === 'string' ? req.query.code : '';
       const secret = typeof req.query.secret === 'string' ? req.query.secret : '';
-      const status = getTvPairSessionStatus(code, secret);
+      const status = await getTvPairSessionStatus(code, secret);
       res.setHeader('Cache-Control', 'no-store');
       if (status.status === 'approved' && status.tvSessionToken && status.user) {
         const cloudState = await getUserState(
@@ -632,9 +824,11 @@ async function startServer() {
         res.status(403).json({ error: 'Please sign in on a phone or computer browser to approve TV login.' });
         return;
       }
+      if (await maybeProxyToWorker(req, res)) return;
+
       const user = req.firebaseUser!;
       const rawCode = typeof req.body?.code === 'string' ? req.body.code : '';
-      const result = approveTvPairCode(rawCode, user);
+      const result = await approveTvPairCode(rawCode, user);
       res.setHeader('Cache-Control', 'no-store');
       if (!result.ok) {
         res.status(400).json({ ok: false, error: result.error });
@@ -647,14 +841,16 @@ async function startServer() {
     }
   });
 
-  app.post('/api/tv-pair/logout', (req, res) => {
+  app.post('/api/tv-pair/logout', async (req, res) => {
     try {
+      if (await maybeProxyToWorker(req, res)) return;
+
       const authHeader = req.headers.authorization || '';
       const headerToken = authHeader.startsWith('Bearer ') ? authHeader.slice(7).trim() : '';
       const bodyToken = typeof req.body?.token === 'string' ? req.body.token.trim() : '';
       const targetToken = headerToken || bodyToken;
       if (targetToken) {
-        revokeTvSessionToken(targetToken);
+        await revokeTvSessionToken(targetToken);
       }
       res.setHeader('Cache-Control', 'no-store');
       res.json({ ok: true });
@@ -673,6 +869,8 @@ async function startServer() {
         res.status(403).json({ error: 'Direct login required to delete account' });
         return;
       }
+      if (await maybeProxyToWorker(req, res)) return;
+
       const user = req.firebaseUser!;
       await deleteUserAccountData(user.uid, user.email);
       top10Cache = null;
@@ -799,18 +997,56 @@ export class ErrorOverlay {
   } else {
     const distDir = path.resolve(process.cwd(), 'dist');
     app.use(express.static(distDir, { index: 'index.html' }));
-    app.get('*', (req, res) => {
-      // Preserve pre-rendered OG pages for /watch/<slug> and /share/<slug> if present
+    app.get('*', async (req, res) => {
+      const indexPath = path.join(distDir, 'index.html');
       const cleanPath = req.path.replace(/^\/+|\/+$/g, '');
+      const proto = String(req.headers['x-forwarded-proto'] || req.protocol || 'https').split(',')[0].trim();
+      const host = String(req.headers.host || 'dizi.dawod.pk').trim();
+      const baseOrigin = `${proto}://${host}`;
+
+      // Dynamically inject live show OpenGraph / WhatsApp meta for `/watch/<slug>` and `/share/<slug>`
       if (cleanPath.startsWith('watch/') || cleanPath.startsWith('share/')) {
+        try {
+          const isShare = cleanPath.startsWith('share/');
+          const slug = cleanPath.slice(isShare ? 'share/'.length : 'watch/'.length).split('/')[0] || '';
+          const now = Date.now();
+          if (!catalogCache || catalogCache.expiresAt <= now) {
+            if (!catalogInFlight) {
+              catalogInFlight = getCatalogBundle().finally(() => {
+                catalogInFlight = null;
+              });
+            }
+            catalogCache = { data: await catalogInFlight, expiresAt: Date.now() + CATALOG_CACHE_TTL_MS };
+          }
+          const shows = Array.isArray((catalogCache.data.slices as any)?.shows)
+            ? ((catalogCache.data.slices as any).shows as OgShowCandidate[])
+            : [];
+          const show = findShowBySlugOrId(shows, slug);
+          if (show && fs.existsSync(indexPath)) {
+            const siteName =
+              ((catalogCache.data.slices as any)?.settings?.platformName as string) || 'Dizi Urdu';
+            const baseHtml = fs.readFileSync(indexPath, 'utf-8');
+            const rendered = injectShowSocialMeta(
+              baseHtml,
+              show,
+              siteName,
+              slug,
+              baseOrigin,
+              isShare ? 'share' : 'watch',
+              catalogCache.data.version
+            );
+            res.status(200).setHeader('Content-Type', 'text/html; charset=utf-8').send(rendered);
+            return;
+          }
+        } catch {}
+
         const candidate = path.join(distDir, cleanPath, 'index.html');
-        if (candidate.startsWith(distDir) && fs.existsSync(candidate)) {
+        if (candidate.startsWith(distDir + path.sep) && fs.existsSync(candidate)) {
           res.sendFile(candidate);
           return;
         }
       }
 
-      const indexPath = path.join(distDir, 'index.html');
       const normalized = cleanPath.toLowerCase();
       if (
         normalized === 'privacy-policy' ||

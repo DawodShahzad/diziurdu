@@ -150,6 +150,7 @@ export function getEmbedSourceInfo(
     const params = new URLSearchParams();
     params.set('autoplay', '1');
     params.set('mute', '0');
+    params.set('queue-autoplay-next', '1');
     params.set('api', 'postMessage');
     params.set('playsinline', '1');
     if (effectiveSeekSec > 0) {
@@ -227,6 +228,8 @@ export const EmbedPlayerModal: React.FC<EmbedPlayerModalProps> = ({
   const openedAtMsRef = useRef<number>(Date.now());
   const openedInitialTimeRef = useRef<number>(initialCurrentTime || parseTimeToSeconds(startTime) || 0);
   const ytAutoplayKickTimerRef = useRef<number | null>(null);
+  const dmAutoplayKickTimerRef = useRef<number | null>(null);
+  const hadEnteredNativeFullscreenRef = useRef<boolean>(false);
   const [ytMutedAutoplayNotice, setYtMutedAutoplayNotice] = useState<boolean>(false);
 
   const onProgressUpdateRef = useRef(onProgressUpdate);
@@ -254,6 +257,10 @@ export const EmbedPlayerModal: React.FC<EmbedPlayerModalProps> = ({
       window.clearTimeout(ytAutoplayKickTimerRef.current);
       ytAutoplayKickTimerRef.current = null;
     }
+    if (dmAutoplayKickTimerRef.current) {
+      window.clearTimeout(dmAutoplayKickTimerRef.current);
+      dmAutoplayKickTimerRef.current = null;
+    }
   }, [isOpen, videoUrl, startTime, initialCurrentTime]);
 
   const sendYouTubeWidgetHandshake = useCallback(() => {
@@ -278,6 +285,61 @@ export const EmbedPlayerModal: React.FC<EmbedPlayerModalProps> = ({
       );
     } catch {}
   }, []);
+
+  const kickEmbedAutoplay = useCallback(() => {
+    const win = iframeRef.current?.contentWindow;
+    if (!win) return;
+    const isDmEmbed =
+      videoSourceType === 'dailymotion' ||
+      videoUrl.includes('dailymotion.com') ||
+      videoUrl.includes('dai.ly');
+    if (isDmEmbed) {
+      try {
+        win.postMessage(JSON.stringify({ command: 'play', parameters: [] }), '*');
+        win.postMessage('play', '*');
+      } catch {}
+      if (!dmAutoplayKickTimerRef.current) {
+        dmAutoplayKickTimerRef.current = window.setTimeout(() => {
+          dmAutoplayKickTimerRef.current = null;
+          if (isClosingRef.current || hasConfirmedPlaybackRef.current || lastProviderTimeMsgAtRef.current > 0) {
+            return;
+          }
+          try {
+            const w = iframeRef.current?.contentWindow;
+            if (w) {
+              w.postMessage(JSON.stringify({ command: 'muted', parameters: [true] }), '*');
+              w.postMessage(JSON.stringify({ command: 'play', parameters: [] }), '*');
+              w.postMessage('muted:true', '*');
+              w.postMessage('play', '*');
+              setYtMutedAutoplayNotice(true);
+            }
+          } catch {}
+        }, 750);
+      }
+      return;
+    }
+
+    sendYouTubeWidgetHandshake();
+    if (!ytAutoplayKickTimerRef.current) {
+      ytAutoplayKickTimerRef.current = window.setTimeout(() => {
+        ytAutoplayKickTimerRef.current = null;
+        if (isClosingRef.current) return;
+        const p = ytPlayerRef.current;
+        const st =
+          typeof p?.getPlayerState === 'function' ? p.getPlayerState() : playerStateRef.current;
+        if (st === -1 || st === 5 || !hasConfirmedPlaybackRef.current) {
+          try {
+            p?.mute?.();
+            p?.playVideo?.();
+            const w = iframeRef.current?.contentWindow;
+            w?.postMessage(JSON.stringify({ event: 'command', func: 'mute', args: [] }), '*');
+            w?.postMessage(JSON.stringify({ event: 'command', func: 'playVideo', args: [] }), '*');
+            setYtMutedAutoplayNotice(true);
+          } catch {}
+        }
+      }, 750);
+    }
+  }, [videoSourceType, videoUrl, sendYouTubeWidgetHandshake]);
 
   // Derive episode-relative progress from real video playback position and admin start/end times
   const emitCalculatedProgress = useCallback(
@@ -695,6 +757,10 @@ export const EmbedPlayerModal: React.FC<EmbedPlayerModalProps> = ({
         window.clearTimeout(ytAutoplayKickTimerRef.current);
         ytAutoplayKickTimerRef.current = null;
       }
+      if (dmAutoplayKickTimerRef.current) {
+        window.clearTimeout(dmAutoplayKickTimerRef.current);
+        dmAutoplayKickTimerRef.current = null;
+      }
       window.clearInterval(saveEveryFiveSecondsInterval);
       window.clearInterval(playbackTimer);
       window.removeEventListener('message', handleWindowMessage);
@@ -710,16 +776,24 @@ export const EmbedPlayerModal: React.FC<EmbedPlayerModalProps> = ({
 
   // Real device screen orientation lock & immersive status-bar hiding on mobile episode/movie playback
   useEffect(() => {
-    if (!isOpen) return;
+    if (!isOpen) {
+      hadEnteredNativeFullscreenRef.current = false;
+      return;
+    }
     setMobileOrientationOverride('landscape');
     mobileOrientationOverrideRef.current = 'landscape';
+
+    const doc = document as Document & { webkitFullscreenElement?: Element | null };
+    if (doc.fullscreenElement || doc.webkitFullscreenElement) {
+      hadEnteredNativeFullscreenRef.current = true;
+    }
 
     const shouldLockLandscapeOnOpen = Boolean(
       isMobile && (isEpisodePlayback || episodeNumber !== undefined || autoFullscreenLandscapeOnMobile)
     );
     if (shouldLockLandscapeOnOpen) {
       if (autoFullscreenLandscapeOnMobile) {
-        enterMobileImmersiveLandscape(document.documentElement);
+        enterMobileImmersiveLandscape(document.documentElement, true);
       } else {
         lockDeviceLandscape(modalRootRef.current, false).catch(() => {});
       }
@@ -1060,7 +1134,7 @@ export const EmbedPlayerModal: React.FC<EmbedPlayerModalProps> = ({
     isOpen &&
       autoFullscreenLandscapeOnMobile &&
       (isEpisodePlayback || episodeNumber !== undefined) &&
-      (provider === 'youtube' || provider === 'dailymotion')
+      (provider === 'youtube' || provider === 'dailymotion' || provider === 'web')
   );
 
   // Track viewport size and mobile device state across portrait, landscape & fullscreen transitions
@@ -1085,7 +1159,7 @@ export const EmbedPlayerModal: React.FC<EmbedPlayerModalProps> = ({
     };
   }, []);
 
-  // Track native browser fullscreen state & keep mobile device locked to landscape on YouTube / Dailymotion fullscreen
+  // Track native browser fullscreen state, lock mobile to landscape, and go straight back when user presses Back out of fullscreen
   useEffect(() => {
     if (!isOpen) {
       setIsNativeFullscreen(false);
@@ -1095,17 +1169,25 @@ export const EmbedPlayerModal: React.FC<EmbedPlayerModalProps> = ({
       const doc = document as Document & { webkitFullscreenElement?: Element | null };
       const fsActive = Boolean(doc.fullscreenElement || doc.webkitFullscreenElement);
       setIsNativeFullscreen(fsActive);
+      if (fsActive) {
+        hadEnteredNativeFullscreenRef.current = true;
+      }
       if (isMobile && !isClosingRef.current) {
         if (fsActive) {
-          // Always keep landscape when user fullscreens YouTube or Dailymotion video
+          // Always keep landscape when fullscreen is active
           setMobileOrientationOverride('landscape');
           mobileOrientationOverrideRef.current = 'landscape';
           lockDeviceLandscape(null, false).catch(() => {});
         } else if (
+          hadEnteredNativeFullscreenRef.current &&
+          (isDirectFullscreenEmbed || autoFullscreenLandscapeOnMobile)
+        ) {
+          // Hardware Back gesture exited fullscreen -> immediately return to previous page cleanly
+          triggerAnimatedClose(false);
+        } else if (
           mobileOrientationOverrideRef.current === 'landscape' &&
           (isEpisodePlayback || episodeNumber !== undefined)
         ) {
-          // Stay in landscape until user backs out of episode or switches orientation
           lockDeviceLandscape(null, false).catch(() => {});
         }
       }
@@ -1116,7 +1198,7 @@ export const EmbedPlayerModal: React.FC<EmbedPlayerModalProps> = ({
       document.removeEventListener('fullscreenchange', handleFsChange);
       document.removeEventListener('webkitfullscreenchange', handleFsChange as EventListener);
     };
-  }, [isOpen, isMobile, isEpisodePlayback, episodeNumber]);
+  }, [isOpen, isMobile, isDirectFullscreenEmbed, autoFullscreenLandscapeOnMobile, isEpisodePlayback, episodeNumber, triggerAnimatedClose]);
 
   // Reset inactivity timer & wake cursor immediately
   const wakeCursorActivity = useCallback(() => {
@@ -1219,7 +1301,11 @@ export const EmbedPlayerModal: React.FC<EmbedPlayerModalProps> = ({
   const darknessPercent = backdropDarkness !== undefined ? backdropDarkness : 35;
   const darknessDecimal = Math.max(0, Math.min(100, darknessPercent)) / 100;
   const blurAmountPx = backdropBlur !== undefined ? backdropBlur : 0;
-  // Keep natural device orientation layout (real screen.orientation.lock handles physical landscape/portrait rotation)
+  const isCssRotatedLandscape = Boolean(
+    isMobile && isDirectFullscreenEmbed && viewportDims.h > viewportDims.w
+  );
+
+  // Full landscape presentation: if mobile OS rotation lock prevents native landscape, rotate 90deg full-viewport cleanly
   if (isDirectFullscreenEmbed) {
     return (
       <div
@@ -1232,22 +1318,35 @@ export const EmbedPlayerModal: React.FC<EmbedPlayerModalProps> = ({
         <div
           ref={modalRootRef}
           tabIndex={-1}
-          style={{
-            transform: isClosing ? 'translate3d(100vw, 0, 0)' : 'translate3d(0, 0, 0)',
-            transition: 'transform 260ms cubic-bezier(0.22, 1, 0.36, 1)',
-            cursor: isCursorHidden ? 'none' : undefined
-          }}
-          className={`fixed inset-0 w-full h-full bg-black m-0 p-0 border-0 rounded-none overflow-hidden outline-none select-none flex items-center justify-center animate-in fade-in duration-200 ${
+          style={
+            isCssRotatedLandscape
+              ? {
+                  position: 'fixed',
+                  top: '50%',
+                  left: '50%',
+                  width: `${viewportDims.h}px`,
+                  height: `${viewportDims.w}px`,
+                  transform: isClosing
+                    ? 'translate(-50%, -50%) rotate(90deg) translate3d(100%, 0, 0)'
+                    : 'translate(-50%, -50%) rotate(90deg)',
+                  transition: 'transform 260ms cubic-bezier(0.22, 1, 0.36, 1)',
+                  cursor: isCursorHidden ? 'none' : undefined
+                }
+              : {
+                  transform: isClosing ? 'translate3d(100vw, 0, 0)' : 'translate3d(0, 0, 0)',
+                  transition: 'transform 260ms cubic-bezier(0.22, 1, 0.36, 1)',
+                  cursor: isCursorHidden ? 'none' : undefined
+                }
+          }
+          className={`${
+            isCssRotatedLandscape ? '' : 'fixed inset-0 w-full h-full'
+          } bg-black m-0 p-0 border-0 rounded-none overflow-hidden outline-none select-none flex items-center justify-center animate-in fade-in duration-200 ${
             isCursorHidden ? 'cursor-none [&_*]:!cursor-none' : ''
           }`}
         >
           <div
             ref={playerBoxRef}
-            className={`relative bg-black w-full ${
-              isMobile && viewportDims.h > viewportDims.w
-                ? 'aspect-[16/9] max-h-full'
-                : 'h-full'
-            }`}
+            className="relative bg-black w-full h-full"
           >
             {/* Transparent inactivity cursor-hide shield so OS pointer hides reliably over cross-origin YouTube/Dailymotion iframes */}
             {isCursorHidden && (
@@ -1270,7 +1369,7 @@ export const EmbedPlayerModal: React.FC<EmbedPlayerModalProps> = ({
               data-no-tooltip="true"
               scrolling="no"
               onLoad={() => {
-                sendYouTubeWidgetHandshake();
+                kickEmbedAutoplay();
                 if (!isMobile) {
                   try {
                     modalRootRef.current?.focus({ preventScroll: true });
@@ -1282,18 +1381,30 @@ export const EmbedPlayerModal: React.FC<EmbedPlayerModalProps> = ({
               allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; web-share; fullscreen"
               allowFullScreen
             />
-            {ytMutedAutoplayNotice && provider === 'youtube' && (
+            {ytMutedAutoplayNotice && (provider === 'youtube' || provider === 'dailymotion') && (
               <button
                 type="button"
                 onClick={(e) => {
                   e.stopPropagation();
                   try {
-                    ytPlayerRef.current?.unMute?.();
-                    ytPlayerRef.current?.playVideo?.();
-                    iframeRef.current?.contentWindow?.postMessage(
-                      JSON.stringify({ event: 'command', func: 'unMute', args: [] }),
-                      '*'
-                    );
+                    if (provider === 'dailymotion') {
+                      iframeRef.current?.contentWindow?.postMessage(
+                        JSON.stringify({ command: 'muted', parameters: [false] }),
+                        '*'
+                      );
+                      iframeRef.current?.contentWindow?.postMessage(
+                        JSON.stringify({ command: 'play', parameters: [] }),
+                        '*'
+                      );
+                      iframeRef.current?.contentWindow?.postMessage('muted:false', '*');
+                    } else {
+                      ytPlayerRef.current?.unMute?.();
+                      ytPlayerRef.current?.playVideo?.();
+                      iframeRef.current?.contentWindow?.postMessage(
+                        JSON.stringify({ event: 'command', func: 'unMute', args: [] }),
+                        '*'
+                      );
+                    }
                   } catch {}
                   setYtMutedAutoplayNotice(false);
                 }}

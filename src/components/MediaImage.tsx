@@ -2,6 +2,7 @@ import React, { useEffect, useRef, useState } from 'react';
 
 interface MediaImageProps extends Omit<React.ImgHTMLAttributes<HTMLImageElement>, 'src'> {
   src?: string | null;
+  fallbackSrcs?: (string | undefined | null)[];
   fallbackTitle: string;
   fallbackClassName?: string;
   fallbackTextClassName?: string;
@@ -13,9 +14,11 @@ interface MediaImageProps extends Omit<React.ImgHTMLAttributes<HTMLImageElement>
 }
 
 const loadedImageUrlCache = new Set<string>();
+const failedImageUrlCache = new Set<string>();
 
 export const MediaImage: React.FC<MediaImageProps> = ({
   src,
+  fallbackSrcs,
   fallbackTitle,
   alt,
   className = 'w-full h-full object-cover',
@@ -32,23 +35,54 @@ export const MediaImage: React.FC<MediaImageProps> = ({
   style,
   ...rest
 }) => {
-  const cleanSrc = typeof src === 'string' ? src.trim() : '';
+  const candidates = React.useMemo(() => {
+    const raw = [src, ...(fallbackSrcs || [])];
+    const seen = new Set<string>();
+    const list: string[] = [];
+    for (const item of raw) {
+      const clean = typeof item === 'string' ? item.trim() : '';
+      if (clean && !seen.has(clean) && !failedImageUrlCache.has(clean)) {
+        seen.add(clean);
+        list.push(clean);
+      }
+    }
+    return list;
+  }, [src, fallbackSrcs]);
+
+  const candidatesKey = candidates.join('|');
+  const [candidateIdx, setCandidateIdx] = useState<number>(0);
+  const cleanSrc = candidates[candidateIdx] || '';
   const alreadyCached = Boolean(cleanSrc && loadedImageUrlCache.has(cleanSrc));
   const [hasError, setHasError] = useState(false);
   const [isLoaded, setIsLoaded] = useState(alreadyCached);
   const internalRef = useRef<HTMLImageElement>(null);
 
   useEffect(() => {
+    setCandidateIdx(0);
     setHasError(false);
-    setIsLoaded(Boolean(cleanSrc && loadedImageUrlCache.has(cleanSrc)));
-  }, [cleanSrc, deferLoad]);
+    const first = candidates[0] || '';
+    setIsLoaded(Boolean(first && loadedImageUrlCache.has(first)));
+  }, [candidatesKey, deferLoad]);
+
+  const advanceOrFail = (failedUrl: string, event?: React.SyntheticEvent<HTMLImageElement>) => {
+    if (failedUrl) failedImageUrlCache.add(failedUrl);
+    if (candidateIdx + 1 < candidates.length) {
+      const nextUrl = candidates[candidateIdx + 1];
+      setCandidateIdx((idx) => idx + 1);
+      setIsLoaded(Boolean(nextUrl && loadedImageUrlCache.has(nextUrl)));
+      setHasError(false);
+    } else {
+      setHasError(true);
+      if (event) onError?.(event);
+    }
+  };
 
   useEffect(() => {
     if (deferLoad || !cleanSrc) return;
     const el = internalRef.current;
     if (el && el.complete) {
       if (el.naturalWidth === 0) {
-        setHasError(true);
+        advanceOrFail(cleanSrc);
       } else {
         loadedImageUrlCache.add(cleanSrc);
         setIsLoaded(true);
@@ -98,7 +132,7 @@ export const MediaImage: React.FC<MediaImageProps> = ({
 
   const revealImage = (img: HTMLImageElement, event: React.SyntheticEvent<HTMLImageElement>) => {
     if (img.naturalWidth === 0) {
-      setHasError(true);
+      advanceOrFail(cleanSrc, event);
       return;
     }
     const markReady = () => {
@@ -149,10 +183,7 @@ export const MediaImage: React.FC<MediaImageProps> = ({
           transition: style?.transition ? `${style.transition}, opacity 200ms ease-out` : 'opacity 200ms ease-out'
         }}
         onLoad={(e) => revealImage(e.currentTarget, e)}
-        onError={(e) => {
-          setHasError(true);
-          onError?.(e);
-        }}
+        onError={(e) => advanceOrFail(cleanSrc, e)}
         {...rest}
       />
     </>

@@ -16,6 +16,7 @@ import { ShareArrowIcon } from './ShareArrowIcon';
 import { ShareModal } from './ShareModal';
 import { WatchProgressItem } from '../utils/watchProgress';
 import { MediaImage } from './MediaImage';
+import { getRelatedMoreLikeThisShows } from '../utils/feedEngine';
 import { ShowTitleLogo } from './ShowTitleLogo';
 import { AdTileBanner } from './AdTileBanner';
 import { Footer } from './Footer';
@@ -444,6 +445,7 @@ export const ShareTitleDesktopPage: React.FC<ShareTitleDesktopPageProps> = ({
 
   // Announcement text to show below metadata line
   const announcementText =
+    show.moreInfoAnnouncement?.trim() ||
     show.announcementPill?.trim() ||
     show.shortDescription?.trim() ||
     show.synopsis?.trim() ||
@@ -456,7 +458,7 @@ export const ShareTitleDesktopPage: React.FC<ShareTitleDesktopPageProps> = ({
     pendingResumeTimeRef.current = resumable;
 
     if (!previewVideoUrl || isPreviewEndedRef.current || isPaused || isFullPlayerOpen) return;
-    const delayMs = resumable > 0.25 ? 600 : 4000;
+    const delayMs = resumable > 0.25 ? 500 : 4000;
     const previewTimer = window.setTimeout(() => {
       if (!isPreviewEndedRef.current && !isFullPlayerOpen && !isPausedRef.current && !document.hidden && getScrollTop() <= 4) {
         setShouldStartPreview(true);
@@ -934,36 +936,9 @@ export const ShareTitleDesktopPage: React.FC<ShareTitleDesktopPageProps> = ({
     return baseList;
   }, [show]);
 
-  // Related titles ("More Like This"): scored by matching genres and categories, max 12 titles
+  // Related titles ("More Like This"): mix of genres, categories, and attributes, zero duplicates, reload-only variation
   const similarShows = useMemo(() => {
-    const targetGenres = new Set(show.genres || []);
-    const targetCategories = new Set(show.categories || []);
-    const targetTraits = new Set(show.thisSeriesIs || []);
-
-    const scored = allShows
-      .filter((s) => s.id !== show.id)
-      .map((s) => {
-        let score = 0;
-        (s.genres || []).forEach((g) => {
-          if (targetGenres.has(g)) score += 3;
-        });
-        (s.categories || []).forEach((c) => {
-          if (targetCategories.has(c)) score += 2;
-        });
-        (s.thisSeriesIs || []).forEach((t) => {
-          if (targetTraits.has(t)) score += 1;
-        });
-        if (s.type === show.type) score += 0.5;
-        return { show: s, score };
-      })
-      .filter((item) => item.score >= 1);
-
-    scored.sort((a, b) => {
-      if (b.score !== a.score) return b.score - a.score;
-      return (b.show.points || 0) - (a.show.points || 0);
-    });
-
-    return scored.slice(0, 12).map((item) => item.show);
+    return getRelatedMoreLikeThisShows(show, allShows, 12);
   }, [allShows, show]);
 
   // Rating score calculation

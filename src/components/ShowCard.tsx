@@ -12,7 +12,9 @@ import {
   recordCardPreviewTime,
   notifyPreviewStarted,
   clearCardPreviewTime,
-  getResumableCardPreviewTime
+  getResumableCardPreviewTime,
+  recordMoreInfoPreviewTime,
+  getMoreInfoPreviewKey
 } from '../utils/previewResumeTracker';
 import { useDeviceLayout } from '../utils/deviceLayout';
 import { resolveShowPlaybackState } from '../utils/episodeLabel';
@@ -56,6 +58,7 @@ interface ShowCardProps {
   showOverlayLogoOnCard?: boolean;
   directPlayOnClick?: boolean;
   customPopoutPreviewUrl?: string;
+  onPrimaryImageLoad?: () => void;
 }
 
 // Track scrolling state so pointer changes to arrow cursor and cards don't pop out when scrolling
@@ -235,8 +238,16 @@ export const ShowCard: React.FC<ShowCardProps> = ({
   episodeSublabel,
   showOverlayLogoOnCard = false,
   directPlayOnClick = false,
-  customPopoutPreviewUrl
+  customPopoutPreviewUrl,
+  onPrimaryImageLoad
 }) => {
+  const reportedPrimaryLoadRef = useRef<boolean>(false);
+  const handlePrimaryMediaReady = useCallback(() => {
+    if (!reportedPrimaryLoadRef.current) {
+      reportedPrimaryLoadRef.current = true;
+      onPrimaryImageLoad?.();
+    }
+  }, [onPrimaryImageLoad]);
   const { isMobile: isMobileDevice, isLandscape: isMobileLandscape, height: viewportHeight } = useDeviceLayout();
   const effectiveBiggerCards = Boolean(biggerCards && isMobileDevice && !isMobileLandscape);
   const isCompactLandscapeMobile = Boolean(isMobileDevice && isMobileLandscape);
@@ -385,6 +396,24 @@ export const ShowCard: React.FC<ShowCardProps> = ({
     },
     [previewCardKey]
   );
+
+  const bridgePreviewTimeToMoreInfo = useCallback(() => {
+    const activeVideo = isStretchable ? stretchVideoRef.current : popoutVideoRef.current;
+    const liveTime =
+      activeVideo && Number.isFinite(activeVideo.currentTime) ? activeVideo.currentTime : 0;
+    const savedCardTime = getResumableCardPreviewTime(previewCardKey);
+    const candidateTime = liveTime > 0.25 ? liveTime : savedCardTime;
+    const hasEnded = Boolean(
+      activeVideo &&
+        Number.isFinite(activeVideo.duration) &&
+        activeVideo.duration > 1 &&
+        candidateTime >= activeVideo.duration - 0.5
+    );
+    if (!hasEnded && candidateTime > 0.25) {
+      recordMoreInfoPreviewTime(show.id, candidateTime);
+      notifyPreviewStarted(getMoreInfoPreviewKey(show.id));
+    }
+  }, [isStretchable, previewCardKey, show.id]);
 
   const cancelStretchHover = useCallback(() => {
     if (stretchHoverTimerRef.current) {
@@ -807,7 +836,7 @@ export const ShowCard: React.FC<ShowCardProps> = ({
     const initDy = Math.round(thumbRect.top - viewportTop);
     setPopoutMotionStyle({
       transform: `translate3d(${initDx}px, ${initDy}px, 0) scale(${initScale.toFixed(4)})`,
-      opacity: 0.65,
+      opacity: 1,
       borderRadius: '10px',
       transition: 'none'
     });
@@ -819,7 +848,7 @@ export const ShowCard: React.FC<ShowCardProps> = ({
           opacity: 1,
           borderRadius: '12px',
           transition:
-            'transform 260ms cubic-bezier(0.22, 1, 0.36, 1), opacity 180ms ease-out, border-radius 240ms ease'
+            'transform 360ms cubic-bezier(0.22, 1, 0.36, 1), border-radius 320ms ease'
         });
       });
     });
@@ -838,13 +867,13 @@ export const ShowCard: React.FC<ShowCardProps> = ({
     immersiveLastPointerPosRef.current = null;
     setIsImmersiveCursorHidden(false);
 
-    // When popout view opens, remain showing the poster for 1 second, then show the preview (unless disabled)
+    // When popout view opens, remain showing the poster briefly then start the preview (unless disabled)
     if (popoutPosterTimerRef.current) window.clearTimeout(popoutPosterTimerRef.current);
     if (!disableVideoPreview) {
       popoutPosterTimerRef.current = window.setTimeout(() => {
         setIsPopoutPosterPhase(false);
         setShouldLoadVideo(true);
-      }, 1000);
+      }, 600);
     }
 
     onHoverPreviewStart?.();
@@ -1692,7 +1721,7 @@ export const ShowCard: React.FC<ShowCardProps> = ({
         transform: 'translate3d(0px, 0px, 0) scale(1)',
         opacity: 1,
         borderRadius: '12px',
-        transition: 'transform 220ms cubic-bezier(0.22, 1, 0.36, 1), opacity 160ms ease-out'
+        transition: 'transform 310ms cubic-bezier(0.22, 1, 0.36, 1), opacity 220ms ease-out'
       });
 
       // Re-arm preview timer cleanly without scheduling a duplicate popout emergence
@@ -1704,7 +1733,7 @@ export const ShowCard: React.FC<ShowCardProps> = ({
         popoutPosterTimerRef.current = window.setTimeout(() => {
           setIsPopoutPosterPhase(false);
           setShouldLoadVideo(true);
-        }, 1000);
+        }, 600);
       }
 
       onHoverPreviewStart?.();
@@ -1734,12 +1763,10 @@ export const ShowCard: React.FC<ShowCardProps> = ({
 
       cancelStretchHover();
 
-      // Reduce hover to stretch time to 0.5 second (500ms).
-      // Hover from 1 stretched to left/right title stretch time is 0.3 second (300ms).
       const isSwitchingFromStretched = Boolean(
         globalActiveStretchedCardId && globalActiveStretchedCardId !== cardInstanceId
       );
-      const stretchDelay = isSwitchingFromStretched ? 300 : 500;
+      const stretchDelay = isSwitchingFromStretched ? 240 : 350;
 
       stretchHoverTimerRef.current = window.setTimeout(() => {
         stretchHoverTimerRef.current = null;
@@ -1764,12 +1791,12 @@ export const ShowCard: React.FC<ShowCardProps> = ({
       } catch {}
     }
 
-    // Normal feed card: wait 0.5 second before opening popout view
+    // Normal feed card: responsive ~320ms hover delay before opening popout view
     if (hoverTimer.current) window.clearTimeout(hoverTimer.current);
     hoverTimer.current = window.setTimeout(() => {
       hoverTimer.current = null;
       openPopout();
-    }, 500);
+    }, 320);
   };
 
   const handleMouseLeave = (e: React.MouseEvent) => {
@@ -1901,13 +1928,17 @@ export const ShowCard: React.FC<ShowCardProps> = ({
     cancelStretchHover();
     onIncrementPoints(show.id);
     const meta = buildOriginMeta();
+    const shouldBridgeToMoreInfo = !(isContinueWatching || directPlayOnClick);
+    if (shouldBridgeToMoreInfo) {
+      bridgePreviewTimeToMoreInfo();
+    }
     closePopout(true);
     // Keep Watching & Start from 1st Episode cards directly play on click
     if (isContinueWatching || directPlayOnClick) {
       onPlay(show);
       return;
     }
-    // When the user clicks on the feed card before the popout is shown, open the more info page immediately!
+    // When the user clicks on the feed card or popout view, open More Info (resuming active preview time if any)
     onOpenDetails(show, meta);
   };
 
@@ -1937,6 +1968,7 @@ export const ShowCard: React.FC<ShowCardProps> = ({
     e.stopPropagation();
     onIncrementPoints(show.id);
     const meta = buildOriginMeta();
+    bridgePreviewTimeToMoreInfo();
     closePopout(true);
     onOpenDetails(show, meta);
   };
@@ -1973,6 +2005,8 @@ export const ShowCard: React.FC<ShowCardProps> = ({
           if (isContinueWatching || directPlayOnClick) {
             onPlay(show);
           } else {
+            bridgePreviewTimeToMoreInfo();
+            closePopout(true);
             onOpenDetails(show, buildOriginMeta());
           }
         } else if (e.key === ' ') {
@@ -2065,7 +2099,11 @@ export const ShowCard: React.FC<ShowCardProps> = ({
                   fallbackTitle={show.title}
                   deferLoad={deferImageLoad}
                   skeletonDelayMs={skeletonDelayMs}
-                  onError={() => setImageError(true)}
+                  onLoad={handlePrimaryMediaReady}
+                  onError={() => {
+                    setImageError(true);
+                    handlePrimaryMediaReady();
+                  }}
                   className="w-full h-full object-cover select-none"
                 />
               </div>
@@ -2315,7 +2353,11 @@ export const ShowCard: React.FC<ShowCardProps> = ({
                 fallbackTitle={show.title}
                 deferLoad={deferImageLoad}
                 skeletonDelayMs={skeletonDelayMs}
-                onError={() => setImageError(true)}
+                onLoad={handlePrimaryMediaReady}
+                onError={() => {
+                  setImageError(true);
+                  handlePrimaryMediaReady();
+                }}
                 className="w-full h-full object-cover"
               />
               {showTop10Badge && (
@@ -2347,7 +2389,11 @@ export const ShowCard: React.FC<ShowCardProps> = ({
                 fallbackTitle={show.title}
                 deferLoad={deferImageLoad}
                 skeletonDelayMs={skeletonDelayMs}
-                onError={() => setImageError(true)}
+                onLoad={handlePrimaryMediaReady}
+                onError={() => {
+                  setImageError(true);
+                  handlePrimaryMediaReady();
+                }}
                 className="w-full h-full object-cover"
               />
               {/* No text over feed posters as specified */}
@@ -2369,7 +2415,11 @@ export const ShowCard: React.FC<ShowCardProps> = ({
                   fallbackTitle={show.title}
                   deferLoad={deferImageLoad}
                   skeletonDelayMs={skeletonDelayMs}
-                  onError={() => setImageError(true)}
+                  onLoad={handlePrimaryMediaReady}
+                  onError={() => {
+                    setImageError(true);
+                    handlePrimaryMediaReady();
+                  }}
                   className="w-full h-full object-cover"
                 />
               </div>
@@ -2391,7 +2441,11 @@ export const ShowCard: React.FC<ShowCardProps> = ({
                   fallbackTitle={show.title}
                   deferLoad={deferImageLoad}
                   skeletonDelayMs={skeletonDelayMs}
-                  onError={() => setImageError(true)}
+                  onLoad={handlePrimaryMediaReady}
+                  onError={() => {
+                    setImageError(true);
+                    handlePrimaryMediaReady();
+                  }}
                   className="w-full h-full object-cover"
                 />
                 {/* Progress bar inside card at bottom (0% empty track for Start now / next episode) */}
@@ -2464,7 +2518,11 @@ export const ShowCard: React.FC<ShowCardProps> = ({
                   hideFallback={showOverlayLogoOnCard}
                   deferLoad={deferImageLoad}
                   skeletonDelayMs={skeletonDelayMs}
-                  onError={() => setImageError(true)}
+                  onLoad={handlePrimaryMediaReady}
+                  onError={() => {
+                    setImageError(true);
+                    handlePrimaryMediaReady();
+                  }}
                   className="w-full h-full object-cover"
                 />
 

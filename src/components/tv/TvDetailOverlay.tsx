@@ -7,6 +7,7 @@ import { attachHlsVideo } from '../../utils/hlsHelper';
 import { getActiveArtwork } from '../../utils/artworkRotator';
 import { ShowTitleLogo } from '../ShowTitleLogo';
 import { MediaImage } from '../MediaImage';
+import { getRelatedMoreLikeThisShows } from '../../utils/feedEngine';
 import { isTvBackKey, isTvConfirmKey, TvPreviewContinuity } from './types';
 
 interface TvDetailOverlayProps {
@@ -218,17 +219,8 @@ export const TvDetailOverlay: React.FC<TvDetailOverlayProps> = ({
   }, [seasons, trailers, currentShow, backdropUrl]);
 
   const similarShows = useMemo(() => {
-    const curGenres = new Set((currentShow.genres || []).map((g) => g.toLowerCase()));
-    return allShows
-      .filter((s) => s.id !== currentShow.id && s.isAvailable !== false)
-      .map((s) => {
-        const overlap = (s.genres || []).filter((g) => curGenres.has(g.toLowerCase())).length;
-        const typeBonus = s.type === currentShow.type ? 1 : 0;
-        return { s, score: overlap * 3 + typeBonus };
-      })
-      .sort((a, b) => b.score - a.score)
-      .slice(0, 14)
-      .map((item) => item.s);
+    const available = allShows.filter((s) => s.isAvailable !== false);
+    return getRelatedMoreLikeThisShows(currentShow, available, 14);
   }, [allShows, currentShow]);
 
   const menuOptions = useMemo(() => {

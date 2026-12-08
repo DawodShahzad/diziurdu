@@ -49,7 +49,7 @@ export const SpecialFeedPage: React.FC<SpecialFeedPageProps> = ({
   const darknessPercent = typeof feed.specialBgDarkness === 'number' ? feed.specialBgDarkness : 0;
 
   return (
-    <div className="min-h-screen bg-black lg:bg-[#141414] text-white font-sans selection:bg-red-600 selection:text-white">
+    <div className="min-h-screen overscroll-x-none bg-black lg:bg-[#141414] text-white font-sans selection:bg-red-600 selection:text-white">
       {/* 
         1. Special Feed Hero Section:
         - Mobile and tablet (< lg): 16:9 widescreen on top without cropping, with logo placed in the center
