@@ -1,8 +1,348 @@
 {
-  "exported_at": "2026-11-08T18:12:10.828Z",
+  "exported_at": "2026-12-08T21:06:08.714Z",
   "app": "Dizi Urdu",
   "version": "2.0",
   "shows": [
+    {
+      "id": "series-1796752637136",
+      "title": "Stickman",
+      "turkishTitle": "Çöp Adam",
+      "type": "series",
+      "tmdbId": 215275,
+      "slug": "stickman",
+      "announcementPill": "An extraordinary romance with a dangerous twist",
+      "is_recommended": true,
+      "isAvailable": true,
+      "isSpecialSingleFeedEligible": true,
+      "fullSizeMoreInfoFixedWidthPoster": true,
+      "fullSizeMoreInfoFixedWidthVideo": false,
+      "categories": [],
+      "supportingTitles": [
+        "tamer",
+        "aamir",
+        "pari",
+        "banker",
+        "gamer",
+        "basement"
+      ],
+      "backdropUrl": "https://media.startv.com.tr/star-tv//images/0ec2b2524a18b62ec4f23d0a.jpg",
+      "backdropUrl2": "https://media.startv.com.tr/star-tv//images/063df7874561b9d4748f9743.jpg",
+      "verticalBackdropUrl": "https://m.media-amazon.com/images/M/MV5BN2YzODMyNTAtN2I5My00MmEyLWFlOGEtMGRjNmY2MTJmNTQ0XkEyXkFqcGc@._V1_.jpg",
+      "verticalBackdropUrl2": "",
+      "posterLandscapeUrl": "https://image.tmdb.org/t/p/original/oFCRaNl8a1k8nrUlBj25U4bzWtZ.jpg",
+      "posterLandscapeUrl2": "",
+      "posterVerticalUrl": "https://images.justwatch.com/poster/305702079/s718/cop-adam.jpg",
+      "posterVerticalUrl2": "",
+      "posterVerticalUrls": [],
+      "poster9x16Url": "https://media.startv.com.tr/star-tv//images/94cf290f4128b237ed4cc199.jpg",
+      "poster9x16Urls": [],
+      "poster1x2Url": "",
+      "poster1x2Urls": [],
+      "backdropUrls": [],
+      "verticalBackdropUrls": [],
+      "posterLandscapeUrls": [],
+      "titleLogoUrl": "https://res.cloudinary.com/hxk2tqpu/image/upload/v1795726420/image-Photoroom_11.png",
+      "centralLogoUrl": "",
+      "sourceWatermarkUrl": "",
+      "embedBackdropUrl": "",
+      "embedBackdropDarkness": 35,
+      "embedBackdropBlur": 0,
+      "desktopRecommendationBackdropUrl": "https://media.startv.com.tr/star-tv//images/0ec2b2524a18b62ec4f23d0a.jpg",
+      "desktopRecommendationBackdropAmbiance": "#b45309",
+      "desktopNormalFeed16x9Url": "https://image.tmdb.org/t/p/original/oFCRaNl8a1k8nrUlBj25U4bzWtZ.jpg",
+      "desktopNormalFeed16x9Ambiance": "#b45309",
+      "desktopTop10Image2x3Url": "https://images.justwatch.com/poster/305702079/s718/cop-adam.jpg",
+      "desktopTop10Image2x3Ambiance": "#b45309",
+      "desktopTop10BackdropUrl": "https://image.tmdb.org/t/p/original/oFCRaNl8a1k8nrUlBj25U4bzWtZ.jpg",
+      "desktopTop10BackdropAmbiance": "#b45309",
+      "moreInfoBackdropUrl": "https://media.startv.com.tr/star-tv//images/94cf290f4128b237ed4cc199.jpg",
+      "moreInfoBackdropAmbiance": "#b45309",
+      "stretchableFeedPoster9x16Url": "https://media.startv.com.tr/star-tv//images/94cf290f4128b237ed4cc199.jpg",
+      "stretchableFeedPoster9x16Ambiance": "#b45309",
+      "stretchableFeedBackdropUrl": "https://media.startv.com.tr/star-tv//images/94cf290f4128b237ed4cc199.jpg",
+      "stretchableFeedBackdropAmbiance": "#0d9488",
+      "desktopSpecialSingleFeedUrl": "https://media.startv.com.tr/star-tv//images/063df7874561b9d4748f9743.jpg",
+      "desktopSpecialSingleFeedAmbiance": "#0d9488",
+      "desktopRecAndMoreInfoPairs": [],
+      "activeRecPairIndex": 0,
+      "stretchableFeedPairs": [],
+      "activeStretchPairIndex": 0,
+      "mobileRecommendation9x16BackdropUrl": "https://m.media-amazon.com/images/M/MV5BN2YzODMyNTAtN2I5My00MmEyLWFlOGEtMGRjNmY2MTJmNTQ0XkEyXkFqcGc@._V1_.jpg",
+      "mobileRecommendation9x16BackdropAmbiance": "#0d9488",
+      "mobileRecommendation16x9BackdropUrl": "https://image.tmdb.org/t/p/original/oFCRaNl8a1k8nrUlBj25U4bzWtZ.jpg",
+      "mobileRecommendation16x9BackdropAmbiance": "#b45309",
+      "mobileNormalFeed2x3Url": "https://images.justwatch.com/poster/305702079/s718/cop-adam.jpg",
+      "mobileNormalFeed2x3Ambiance": "#b45309",
+      "mobileSpecialSingleFeedUrl": "https://image.tmdb.org/t/p/original/oFCRaNl8a1k8nrUlBj25U4bzWtZ.jpg",
+      "mobileSpecialSingleFeedAmbiance": "#0d9488",
+      "mobileMoreInfoBackdropUrl": "https://media.startv.com.tr/star-tv//images/063df7874561b9d4748f9743.jpg",
+      "mobileMoreInfoBackdropAmbiance": "#b45309",
+      "mobileTallStretchPosterUrl": "https://media.startv.com.tr/star-tv//images/620ec316415cbaa095e00f5c.jpg",
+      "mobileTallStretchPosterAmbiance": "#b45309",
+      "mobile1x2PosterUrl": "",
+      "mobile1x2PosterAmbiance": "#b45309",
+      "mobileNoPreviewPosterHeroUrl": "https://m.media-amazon.com/images/M/MV5BN2YzODMyNTAtN2I5My00MmEyLWFlOGEtMGRjNmY2MTJmNTQ0XkEyXkFqcGc@._V1_.jpg",
+      "mobileNoPreviewPosterHeroAmbiance": "#0d9488",
+      "mobileNoPreviewCard2x3Url": "https://m.media-amazon.com/images/M/MV5BN2YzODMyNTAtN2I5My00MmEyLWFlOGEtMGRjNmY2MTJmNTQ0XkEyXkFqcGc@._V1_.jpg",
+      "mobileNoPreviewCard2x3Ambiance": "#0d9488",
+      "shareLinkPreviewImage191x100Url": "https://images.unsplash.com/photo-1579783902614-a3fb3927b675?auto=format&fit=crop&w=1200&q=80",
+      "shareLinkPreviewImage1x1Url": "https://images.unsplash.com/photo-1579783902614-a3fb3927b675?auto=format&fit=crop&w=600&q=80",
+      "shareLinkPreviewImage4x3Url": "https://images.unsplash.com/photo-1579783902614-a3fb3927b675?auto=format&fit=crop&w=800&q=80",
+      "preferredSharePreviewAspect": "1.91:1",
+      "shareTitle": "",
+      "shareDescription": "",
+      "category16x9ImageUrl": "https://images.unsplash.com/photo-1579783902614-a3fb3927b675?auto=format&fit=crop&w=1280&q=80",
+      "category16x9Ambiance": "#b45309",
+      "category9x16ImageUrl": "https://images.unsplash.com/photo-1579783902614-a3fb3927b675?auto=format&fit=crop&w=720&q=80",
+      "category9x16Ambiance": "#b45309",
+      "genre1x1ImageUrl": "https://images.unsplash.com/photo-1579783902614-a3fb3927b675?auto=format&fit=crop&w=500&q=80",
+      "genre1x1Ambiance": "#b45309",
+      "trailerUrl": "https://vjs.zencdn.net/v/oceans.mp4",
+      "hoverPreviewUrl": "https://vjs.zencdn.net/v/oceans.mp4",
+      "popoutPreviewUrl": "https://vjs.zencdn.net/v/oceans.mp4",
+      "detailPreviewUrl": "https://vjs.zencdn.net/v/oceans.mp4",
+      "trailersAndMore": [
+        {
+          "id": "clip-1796752637137-1",
+          "title": "Official Teaser Preview",
+          "videoUrl": "https://vjs.zencdn.net/v/oceans.mp4",
+          "duration": "1m 45s"
+        }
+      ],
+      "logoText": "SERIES",
+      "logoSubtext": "",
+      "synopsis": "Tells the love story of game developer Tamer and bankeress Peri, who meets in an extraordinary way and are trapped in a dangerous yet beautiful game.",
+      "shortDescription": "Tells the love story of game developer Tamer and bankeress Peri, who meets in an extraordinary way and are trapped in a dangerous yet beauti...",
+      "ambientColor": "#d97706",
+      "ambientGlowRgb": "217, 119, 6",
+      "releaseYear": "2022",
+      "maturityRating": "16+",
+      "maturityDetails": "violence, historical warfare, tense sequences",
+      "matchScore": 98,
+      "imdbRating": 7.6,
+      "durationOrSeasons": "2 Season",
+      "genres": [
+        "Drama",
+        "Thriller",
+        "Romance"
+      ],
+      "thisSeriesIs": [
+        "Romantic",
+        "Emotional",
+        "Suspenseful",
+        "Mystery",
+        "Intriguing"
+      ],
+      "qualityBadges": [
+        "4K Ultra HD",
+        "HDR10",
+        "Dolby Atmos"
+      ],
+      "points": 1210,
+      "all_time_score": 1210,
+      "play_events": [
+        {
+          "timestamp": 1796753260896
+        },
+        {
+          "timestamp": 1796753260899
+        },
+        {
+          "timestamp": 1796753271836
+        },
+        {
+          "timestamp": 1796753271837
+        },
+        {
+          "timestamp": 1796759733013
+        },
+        {
+          "timestamp": 1796759733014
+        },
+        {
+          "timestamp": 1796759733016
+        },
+        {
+          "timestamp": 1796759733016
+        },
+        {
+          "timestamp": 1796759822975
+        },
+        {
+          "timestamp": 1796759822976
+        }
+      ],
+      "whereToWatchEnabled": true,
+      "whereToWatch": [
+        {
+          "provider": "youtube",
+          "name": "YouTube",
+          "url": "https://youtube.com",
+          "bgColor": "#FF0000",
+          "logoUrl": "https://images.unsplash.com/photo-1611162617213-7d7a39e9b1d7?auto=format&fit=crop&w=120&q=80",
+          "freeOrSub": "Official Channel"
+        },
+        {
+          "provider": "netflix",
+          "name": "Netflix",
+          "url": "https://netflix.com",
+          "bgColor": "#E50914",
+          "logoUrl": "https://images.unsplash.com/photo-1574375927938-d5a98e8ffe85?auto=format&fit=crop&w=120&q=80",
+          "freeOrSub": "Subscription"
+        }
+      ],
+      "hasEpisodicContent": true,
+      "seasons": [
+        {
+          "seasonNumber": 1,
+          "title": "Season 1",
+          "episodes": [
+            {
+              "id": "ep-1796752637137-1",
+              "seasonNumber": 1,
+              "episodeNumber": 1,
+              "title": "Episode 1: The Gathering Storm",
+              "subheading": "",
+              "duration": "48m",
+              "thumbnailUrl": "https://media.startv.com.tr/star-tv//images/aa439c524978b8446cbb0305.jpg",
+              "synopsis": "",
+              "videoUrl": "https://vjs.zencdn.net/v/oceans.mp4"
+            }
+          ]
+        }
+      ],
+      "movieStreamEnabled": false,
+      "movieStreamType": "direct",
+      "cast": [
+        {
+          "id": "cast-120879",
+          "name": "Engin Altan Düzyatan",
+          "character": "Tamer Yılmaz",
+          "order": 0,
+          "profileUrl": "https://image.tmdb.org/t/p/w300/akvHApgSzTvhveVgT00ZvT2aQCu.jpg",
+          "tmdbId": 120879
+        },
+        {
+          "id": "cast-120876",
+          "name": "Sedef Avci",
+          "character": "Berrin",
+          "order": 1,
+          "profileUrl": "https://image.tmdb.org/t/p/w300/AraPNlmJF89lCYLlCHS8bpRiYAA.jpg",
+          "tmdbId": 120876
+        },
+        {
+          "id": "cast-142780",
+          "name": "Füsun Demirel",
+          "character": "Aysel",
+          "order": 2,
+          "profileUrl": "https://image.tmdb.org/t/p/w300/11UmdG7SRY5VWQMru3RangDPByx.jpg",
+          "tmdbId": 142780
+        },
+        {
+          "id": "cast-145344",
+          "name": "Salih Kalyon",
+          "character": "Bülent",
+          "order": 3,
+          "profileUrl": "https://image.tmdb.org/t/p/w300/2yIjjrK8Vnk0Z6moNQnuD242DN8.jpg",
+          "tmdbId": 145344
+        },
+        {
+          "id": "cast-2068347",
+          "name": "Cankat Aydos",
+          "character": "Yavuz",
+          "order": 4,
+          "profileUrl": "https://image.tmdb.org/t/p/w300/z3dJadVdTRAh4vwkZ3Brl1RQysb.jpg",
+          "tmdbId": 2068347
+        },
+        {
+          "id": "cast-2459991",
+          "name": "Hülya Şen",
+          "character": "Character",
+          "order": 5,
+          "profileUrl": "https://image.tmdb.org/t/p/w300/2RiVbdesO4sGpIVy00a4DSAp5CH.jpg",
+          "tmdbId": 2459991
+        },
+        {
+          "id": "cast-2031281",
+          "name": "Büşra Çam",
+          "character": "Character",
+          "order": 6,
+          "profileUrl": "https://image.tmdb.org/t/p/w300/bJ6ztd9YACZWZonE3i5ryFDZrIY.jpg",
+          "tmdbId": 2031281
+        },
+        {
+          "id": "cast-1592121",
+          "name": "Seyda Terzioglu",
+          "character": "Character",
+          "order": 7,
+          "profileUrl": "https://image.tmdb.org/t/p/w300/mpRB1R7SLidsYVBRUPYZpENxnMN.jpg",
+          "tmdbId": 1592121
+        },
+        {
+          "id": "cast-3486305",
+          "name": "Eylül Uğan",
+          "character": "Character",
+          "order": 8,
+          "profileUrl": "https://image.tmdb.org/t/p/w300/ug1ItlswFvtHTe4VygUCqPvM8up.jpg",
+          "tmdbId": 3486305
+        },
+        {
+          "id": "cast-555542",
+          "name": "Sinan Albayrak",
+          "character": "Character",
+          "order": 9,
+          "profileUrl": "https://image.tmdb.org/t/p/w300/7k1EfyJvJSr9mQAlsGzaSCC2BO.jpg",
+          "tmdbId": 555542
+        },
+        {
+          "id": "cast-3395729",
+          "name": "Gülizar Nisa Uray",
+          "character": "Damla",
+          "order": 10,
+          "profileUrl": "https://image.tmdb.org/t/p/w300/gzLGC7afY06DUlAh8EzAFGzIQjp.jpg",
+          "tmdbId": 3395729
+        },
+        {
+          "id": "cast-2256280",
+          "name": "Ali Yoğurtçuoğlu",
+          "character": "Seko",
+          "order": 11,
+          "profileUrl": "https://image.tmdb.org/t/p/w300/jbQJ2vWqJNdT7ybV8GDT88V8BjJ.jpg",
+          "tmdbId": 2256280
+        },
+        {
+          "id": "cast-3246730",
+          "name": "Soner Türker",
+          "character": "Azer",
+          "order": 12,
+          "profileUrl": "https://image.tmdb.org/t/p/w300/fvYNREufdc9sYtUnH38qmyVdYCp.jpg",
+          "tmdbId": 3246730
+        }
+      ],
+      "blog": {
+        "heading": "Behind the Scenes & Production",
+        "publishedDate": "Just Added",
+        "author": "Dizi Editorial Desk",
+        "readTime": "3 min read",
+        "heroImage": "https://images.unsplash.com/photo-1579783902614-a3fb3927b675?auto=format&fit=crop&w=1280&q=80",
+        "slug": "article-series-1796752637137",
+        "sections": [
+          {
+            "title": "Cinematography and Historical Sets",
+            "content": "Filmed on expansive sets crafted with museum-grade accuracy and Turkish artisans."
+          }
+        ],
+        "trivia": [
+          "Authentic medieval armor hand-forged for the actors.",
+          "Original orchestral symphonic scores."
+        ]
+      },
+      "recommendationAnnouncement": "Love becomes a dangerous game",
+      "specialSingleFeedAnnouncement": "An extraordinary romance with a dangerous twist",
+      "moreInfoAnnouncement": "When love and danger collide, every move becomes part of an unforgettable game",
+      "posterUrl": "https://m.media-amazon.com/images/M/MV5BN2YzODMyNTAtN2I5My00MmEyLWFlOGEtMGRjNmY2MTJmNTQ0XkEyXkFqcGc@._V1_.jpg",
+      "logoUrl": "https://res.cloudinary.com/hxk2tqpu/image/upload/v1795726420/image-Photoroom_11.png"
+    },
     {
       "id": "series-1792521481375",
       "title": "Jaan Say Bhi Ziyada",
@@ -68,8 +408,8 @@
         "HDR10",
         "Dolby Atmos"
       ],
-      "points": 1222,
-      "all_time_score": 1222,
+      "points": 317172,
+      "all_time_score": 317531,
       "play_events": [
         {
           "timestamp": 1792521596657
@@ -428,7 +768,8 @@
           "Authentic medieval armor hand-forged for the actors.",
           "Original orchestral symphonic scores."
         ]
-      }
+      },
+      "isSpecialSingleFeedEligible": true
     },
     {
       "id": "movie-1792665922404",
@@ -500,7 +841,7 @@
         "Dolby Atmos"
       ],
       "points": 1218,
-      "all_time_score": 1218,
+      "all_time_score": 317174,
       "play_events": [
         {
           "timestamp": 1792667322711
@@ -577,7 +918,7 @@
         }
       ],
       "hasEpisodicContent": false,
-      "movieStreamEnabled": false,
+      "movieStreamEnabled": true,
       "movieStreamType": "youtube",
       "movieStreamUrl": "https://youtu.be/PnXHFVktS0w?si=IdiR-bRx8KlFR7J0",
       "cast": [
@@ -743,7 +1084,8 @@
           "Authentic medieval armor hand-forged for the actors.",
           "Original orchestral symphonic scores."
         ]
-      }
+      },
+      "isSpecialSingleFeedEligible": true
     },
     {
       "id": "series-1792259059848",
@@ -811,8 +1153,8 @@
         "HDR10",
         "Dolby Atmos"
       ],
-      "points": 1218,
-      "all_time_score": 1218,
+      "points": 1221,
+      "all_time_score": 317476,
       "play_events": [
         {
           "timestamp": 1792259888149
@@ -867,6 +1209,15 @@
         },
         {
           "timestamp": 1793651621566
+        },
+        {
+          "timestamp": 1796632994202
+        },
+        {
+          "timestamp": 1796633646998
+        },
+        {
+          "timestamp": 1796633703309
         }
       ],
       "whereToWatchEnabled": true,
@@ -1034,7 +1385,8 @@
           "Original orchestral symphonic scores."
         ]
       },
-      "recommendationBackdropColor": "#c20000"
+      "recommendationBackdropColor": "#c20000",
+      "isSpecialSingleFeedEligible": true
     },
     {
       "id": "series-1792043680095",
@@ -1097,8 +1449,8 @@
         "HDR10",
         "Dolby Atmos"
       ],
-      "points": 1329,
-      "all_time_score": 1329,
+      "points": 1330,
+      "all_time_score": 317229,
       "play_events": [
         {
           "timestamp": 1792045138283
@@ -1186,6 +1538,9 @@
         },
         {
           "timestamp": 1793010150088
+        },
+        {
+          "timestamp": 1796633486688
         }
       ],
       "whereToWatchEnabled": true,
@@ -1318,7 +1673,8 @@
           "Original orchestral symphonic scores."
         ]
       },
-      "recommendationBackdropColor": "#c8b86a"
+      "recommendationBackdropColor": "#c8b86a",
+      "isSpecialSingleFeedEligible": true
     },
     {
       "id": "series-1791979910788",
@@ -1378,7 +1734,7 @@
         "Dolby Atmos"
       ],
       "points": 1439,
-      "all_time_score": 1439,
+      "all_time_score": 317294,
       "play_events": [
         {
           "timestamp": 1791980481783
@@ -1600,7 +1956,8 @@
           "Original orchestral symphonic scores."
         ]
       },
-      "recommendationBackdropColor": "#b10b0b"
+      "recommendationBackdropColor": "#b10b0b",
+      "isSpecialSingleFeedEligible": true
     },
     {
       "id": "series-1791670205480",
@@ -1656,8 +2013,8 @@
         "HDR10",
         "Dolby Atmos"
       ],
-      "points": 1361,
-      "all_time_score": 1361,
+      "points": 1520,
+      "all_time_score": 318656,
       "play_events": [
         {
           "timestamp": 1791681347224
@@ -1841,6 +2198,39 @@
         },
         {
           "timestamp": 1793014372780
+        },
+        {
+          "timestamp": 1796632528408
+        },
+        {
+          "timestamp": 1796632540648
+        },
+        {
+          "timestamp": 1796632558306
+        },
+        {
+          "timestamp": 1796632928781
+        },
+        {
+          "timestamp": 1796632928782
+        },
+        {
+          "timestamp": 1796632933281
+        },
+        {
+          "timestamp": 1796632933281
+        },
+        {
+          "timestamp": 1796632936853
+        },
+        {
+          "timestamp": 1796632939743
+        },
+        {
+          "timestamp": 1796632942735
+        },
+        {
+          "timestamp": 1796635015098
         }
       ],
       "whereToWatchEnabled": true,
@@ -1854,7 +2244,7 @@
           "freeOrSub": "Official Channel"
         }
       ],
-      "hasEpisodicContent": false,
+      "hasEpisodicContent": true,
       "seasons": [
         {
           "seasonNumber": 1,
@@ -2262,7 +2652,8 @@
       },
       "recommendationBackdropColor": "#ff9924",
       "backdropDarkness": 0,
-      "sourceWatermarkUrl": ""
+      "sourceWatermarkUrl": "",
+      "isSpecialSingleFeedEligible": true
     },
     {
       "id": "series-1791669283849",
@@ -2317,8 +2708,8 @@
         "HDR10",
         "Dolby Atmos"
       ],
-      "points": 1263,
-      "all_time_score": 1263,
+      "points": 317273,
+      "all_time_score": 317279,
       "play_events": [
         {
           "timestamp": 1791669768935
@@ -2508,6 +2899,18 @@
         },
         {
           "timestamp": 1793017485318
+        },
+        {
+          "timestamp": 1796721041239
+        },
+        {
+          "timestamp": 1796721041239
+        },
+        {
+          "timestamp": 1796721041241
+        },
+        {
+          "timestamp": 1796721041241
         }
       ],
       "whereToWatchEnabled": false,
@@ -2707,7 +3110,8 @@
       "embedBackdropUrl": "https://www.formulatv.com/images/articulos/128000/128536_c31gtNF7vqceB02sJ6WRU8aokim9PLxzH-h2.webp",
       "embedBackdropDarkness": 84,
       "poster9x16Url": "https://upload.wikimedia.org/wikipedia/en/3/3d/BraveandBeautiful.png?utm_source=en.wikipedia.org&utm_campaign=imageinfo&utm_content=thumbnail_unscaled",
-      "poster1x2Url": "https://upload.wikimedia.org/wikipedia/en/3/3d/BraveandBeautiful.png?utm_source=en.wikipedia.org&utm_campaign=imageinfo&utm_content=thumbnail_unscaled"
+      "poster1x2Url": "https://upload.wikimedia.org/wikipedia/en/3/3d/BraveandBeautiful.png?utm_source=en.wikipedia.org&utm_campaign=imageinfo&utm_content=thumbnail_unscaled",
+      "isSpecialSingleFeedEligible": true
     },
     {
       "id": "series-1791667832759",
@@ -2762,8 +3166,8 @@
         "HDR10",
         "Dolby Atmos"
       ],
-      "points": 2560,
-      "all_time_score": 2560,
+      "points": 2566,
+      "all_time_score": 2566,
       "play_events": [
         {
           "timestamp": 1791668509577
@@ -2944,6 +3348,24 @@
         },
         {
           "timestamp": 1793016965447
+        },
+        {
+          "timestamp": 1796632562536
+        },
+        {
+          "timestamp": 1796632566143
+        },
+        {
+          "timestamp": 1796632574500
+        },
+        {
+          "timestamp": 1796632604878
+        },
+        {
+          "timestamp": 1796632608154
+        },
+        {
+          "timestamp": 1796633848431
         }
       ],
       "whereToWatchEnabled": true,
@@ -3078,278 +3500,8 @@
       },
       "recommendationBackdropColor": "#94734c",
       "embedBackdropDarkness": 86,
-      "embedBackdropUrl": "https://ayyapim.com/media/images/sayfaici-yapim/1565177853.jpg?v=1791870636"
-    },
-    {
-      "id": "series-1791666621503",
-      "title": "Aseer",
-      "turkishTitle": "Çöp Adam",
-      "type": "series",
-      "tmdbId": 215275,
-      "slug": "new-series-9692",
-      "announcementPill": "Season 1 Streaming Now",
-      "is_recommended": true,
-      "categories": [
-        "Historical Epics",
-        "Action & Combat"
-      ],
-      "backdropUrl": "https://image.tmdb.org/t/p/original/oFCRaNl8a1k8nrUlBj25U4bzWtZ.jpg",
-      "verticalBackdropUrl": "https://images.unsplash.com/photo-1578632767115-351597cf2477?auto=format&fit=crop&w=720&q=80",
-      "posterLandscapeUrl": "https://i.ytimg.com/vi/Ga7SV6n_10k/sddefault.jpg",
-      "posterVerticalUrl": "https://image.tmdb.org/t/p/w780/dwtm8BD77ehylBCyRypzed2Q6cw.jpg",
-      "titleLogoUrl": "https://ik.imagekit.io/dizi/d84e546e-fbe6-413c-b6b8-57d6f72c8793.png?updatedAt=1791916695770",
-      "trailerUrl": "https://vjs.zencdn.net/v/oceans.mp4",
-      "hoverPreviewUrl": "https://vjs.zencdn.net/v/oceans.mp4",
-      "trailersAndMore": [
-        {
-          "id": "clip-1791666621503-1",
-          "title": "Official Teaser Preview",
-          "videoUrl": "https://vjs.zencdn.net/v/oceans.mp4",
-          "duration": "1m 45s"
-        }
-      ],
-      "logoText": "SERIES",
-      "logoSubtext": "",
-      "synopsis": "Tells the love story of game developer Tamer and bankeress Peri, who meets in an extraordinary way and are trapped in a dangerous yet beautiful game.",
-      "shortDescription": "Tells the love story of game developer Tamer and bankeress Peri, who meets in an extraordinary way and are trapped in a dangerous yet beauti...",
-      "ambientColor": "#d97706",
-      "ambientGlowRgb": "217, 119, 6",
-      "releaseYear": "2022",
-      "maturityRating": "16+",
-      "maturityDetails": "violence, historical warfare, tense sequences",
-      "matchScore": 98,
-      "imdbRating": 7.6,
-      "durationOrSeasons": "1 Season",
-      "genres": [
-        "Drama"
-      ],
-      "thisSeriesIs": [
-        "Epic",
-        "Inspiring",
-        "Action-packed"
-      ],
-      "qualityBadges": [
-        "4K Ultra HD",
-        "HDR10",
-        "Dolby Atmos"
-      ],
-      "points": 1728,
-      "all_time_score": 1728,
-      "play_events": [
-        {
-          "timestamp": 1791667068369
-        },
-        {
-          "timestamp": 1791667087499
-        },
-        {
-          "timestamp": 1791667478848
-        },
-        {
-          "timestamp": 1791669153404
-        },
-        {
-          "timestamp": 1791681451356
-        },
-        {
-          "timestamp": 1791727808433
-        },
-        {
-          "timestamp": 1791753613498
-        },
-        {
-          "timestamp": 1791753659470
-        },
-        {
-          "timestamp": 1791781235251
-        },
-        {
-          "timestamp": 1791810117182
-        },
-        {
-          "timestamp": 1791877457785
-        },
-        {
-          "timestamp": 1791977890268
-        },
-        {
-          "timestamp": 1791978089493
-        },
-        {
-          "timestamp": 1791982188391
-        },
-        {
-          "timestamp": 1792003773165
-        },
-        {
-          "timestamp": 1792045356291
-        },
-        {
-          "timestamp": 1792157765582
-        },
-        {
-          "timestamp": 1792157765582
-        },
-        {
-          "timestamp": 1792230539815
-        },
-        {
-          "timestamp": 1792258209059
-        },
-        {
-          "timestamp": 1792258218283
-        },
-        {
-          "timestamp": 1792328183686
-        },
-        {
-          "timestamp": 1792684559961
-        },
-        {
-          "timestamp": 1792842431356
-        },
-        {
-          "timestamp": 1792842432790
-        },
-        {
-          "timestamp": 1792957472261
-        },
-        {
-          "timestamp": 1793013888584
-        },
-        {
-          "timestamp": 1793016985149
-        }
-      ],
-      "whereToWatchEnabled": true,
-      "whereToWatch": [
-        {
-          "provider": "youtube",
-          "name": "YouTube",
-          "url": "https://youtube.com",
-          "bgColor": "#FF0000",
-          "logoUrl": "https://images.unsplash.com/photo-1611162617213-7d7a39e9b1d7?auto=format&fit=crop&w=120&q=80",
-          "freeOrSub": "Official Channel"
-        },
-        {
-          "provider": "netflix",
-          "name": "Netflix",
-          "url": "https://netflix.com",
-          "bgColor": "#E50914",
-          "logoUrl": "https://images.unsplash.com/photo-1574375927938-d5a98e8ffe85?auto=format&fit=crop&w=120&q=80",
-          "freeOrSub": "Subscription"
-        }
-      ],
-      "hasEpisodicContent": true,
-      "seasons": [
-        {
-          "seasonNumber": 1,
-          "title": "Season 1",
-          "episodes": [
-            {
-              "id": "ep-1791666621503-1",
-              "seasonNumber": 1,
-              "episodeNumber": 1,
-              "title": "Episode 1: The Gathering Storm",
-              "duration": "48m",
-              "thumbnailUrl": "https://images.unsplash.com/photo-1579783902614-a3fb3927b675?auto=format&fit=crop&w=640&q=80",
-              "synopsis": "Warriors convene to defend their tribal border against incoming foreign adversaries.",
-              "videoUrl": "https://vjs.zencdn.net/v/oceans.mp4"
-            }
-          ]
-        }
-      ],
-      "movieStreamEnabled": false,
-      "cast": [
-        {
-          "id": "cast-120879",
-          "name": "Engin Altan Düzyatan",
-          "character": "Tamer Yılmaz",
-          "profileUrl": "https://image.tmdb.org/t/p/w300/akvHApgSzTvhveVgT00ZvT2aQCu.jpg",
-          "tmdbId": 120879
-        },
-        {
-          "id": "cast-120876",
-          "name": "Sedef Avci",
-          "character": "Berrin",
-          "profileUrl": "https://image.tmdb.org/t/p/w300/AraPNlmJF89lCYLlCHS8bpRiYAA.jpg",
-          "tmdbId": 120876
-        },
-        {
-          "id": "cast-142780",
-          "name": "Füsun Demirel",
-          "character": "Aysel",
-          "profileUrl": "https://image.tmdb.org/t/p/w300/11UmdG7SRY5VWQMru3RangDPByx.jpg",
-          "tmdbId": 142780
-        },
-        {
-          "id": "cast-145344",
-          "name": "Salih Kalyon",
-          "character": "Bülent",
-          "profileUrl": "https://image.tmdb.org/t/p/w300/2yIjjrK8Vnk0Z6moNQnuD242DN8.jpg",
-          "tmdbId": 145344
-        },
-        {
-          "id": "cast-2068347",
-          "name": "Cankat Aydos",
-          "character": "Yavuz",
-          "profileUrl": "https://image.tmdb.org/t/p/w300/z3dJadVdTRAh4vwkZ3Brl1RQysb.jpg",
-          "tmdbId": 2068347
-        },
-        {
-          "id": "cast-2459991",
-          "name": "Hülya Şen",
-          "character": "Character",
-          "profileUrl": "https://image.tmdb.org/t/p/w300/2RiVbdesO4sGpIVy00a4DSAp5CH.jpg",
-          "tmdbId": 2459991
-        },
-        {
-          "id": "cast-2031281",
-          "name": "Büşra Çam",
-          "character": "Character",
-          "profileUrl": "https://image.tmdb.org/t/p/w300/bJ6ztd9YACZWZonE3i5ryFDZrIY.jpg",
-          "tmdbId": 2031281
-        },
-        {
-          "id": "cast-1592121",
-          "name": "Seyda Terzioglu",
-          "character": "Character",
-          "profileUrl": "https://image.tmdb.org/t/p/w300/mpRB1R7SLidsYVBRUPYZpENxnMN.jpg",
-          "tmdbId": 1592121
-        },
-        {
-          "id": "cast-3486305",
-          "name": "Eylül Uğan",
-          "character": "Character",
-          "profileUrl": "https://image.tmdb.org/t/p/w300/ug1ItlswFvtHTe4VygUCqPvM8up.jpg",
-          "tmdbId": 3486305
-        },
-        {
-          "id": "cast-555542",
-          "name": "Sinan Albayrak",
-          "character": "Character",
-          "profileUrl": "https://image.tmdb.org/t/p/w300/7k1EfyJvJSr9mQAlsGzaSCC2BO.jpg",
-          "tmdbId": 555542
-        }
-      ],
-      "blog": {
-        "heading": "Behind the Scenes & Production",
-        "publishedDate": "Just Added",
-        "author": "Dizi Editorial Desk",
-        "readTime": "3 min read",
-        "heroImage": "https://images.unsplash.com/photo-1579783902614-a3fb3927b675?auto=format&fit=crop&w=1280&q=80",
-        "slug": "article-series-1791666621503",
-        "sections": [
-          {
-            "title": "Cinematography and Historical Sets",
-            "content": "Filmed on expansive sets crafted with museum-grade accuracy and Turkish artisans."
-          }
-        ],
-        "trivia": [
-          "Authentic medieval armor hand-forged for the actors.",
-          "Original orchestral symphonic scores."
-        ]
-      }
+      "embedBackdropUrl": "https://ayyapim.com/media/images/sayfaici-yapim/1565177853.jpg?v=1791870636",
+      "isSpecialSingleFeedEligible": true
     },
     {
       "id": "series-1791662023223",
@@ -3406,7 +3558,7 @@
         "Dolby Atmos"
       ],
       "points": 1231,
-      "all_time_score": 1231,
+      "all_time_score": 317437,
       "play_events": [
         {
           "timestamp": 1791662097261
@@ -3631,7 +3783,8 @@
           "Original orchestral symphonic scores."
         ]
       },
-      "sourceWatermarkUrl": ""
+      "sourceWatermarkUrl": "",
+      "isSpecialSingleFeedEligible": true
     },
     {
       "id": "series-1791657204072",
@@ -3639,18 +3792,15 @@
       "turkishTitle": "Yunus Emre: Aşkın Yolculuğu",
       "type": "series",
       "tmdbId": 67144,
-      "slug": "new-series-2541",
+      "slug": "yunus-emre",
       "announcementPill": "The path to love",
       "is_recommended": true,
-      "categories": [
-        "Historical Epics",
-        "Action & Combat"
-      ],
-      "backdropUrl": "https://media.themoviedb.org/t/p/w1066_and_h600_face/tNUc4apfzASP3cUmqtIngyecMUu.jpg",
-      "verticalBackdropUrl": "",
-      "posterLandscapeUrl": "https://s1.dmcdn.net/v/YkARA1g3LzaEjUM49/x720",
-      "posterVerticalUrl": "https://image.tmdb.org/t/p/w780/l2kTvitWN7tnpZGf4vb5MxK4TGf.jpg",
-      "titleLogoUrl": "https://res.cloudinary.com/hxk2tqpu/image/upload/v1792692313/98byhp.png",
+      "categories": [],
+      "backdropUrl": "https://image.tmdb.org/t/p/original/tNUc4apfzASP3cUmqtIngyecMUu.jpg",
+      "verticalBackdropUrl": "https://imgproxy.byteplus.hilalplay.com/resize::750:1000/plain/https://images.byteplus.hilalplay.com/series/yunus-emre_1631886309302_bEhnJjdq5Pw9SgCe4s62.png@webp",
+      "posterLandscapeUrl": "https://imgproxy.byteplus.hilalplay.com/resize::1920:1080/plain/https://images.byteplus.hilalplay.com/series/yunus-emre_1631886309431_w7wrPZCUV9XYJCc4pHx1.png@webp",
+      "posterVerticalUrl": "https://imgproxy.byteplus.hilalplay.com/resize::750:1000/plain/https://images.byteplus.hilalplay.com/series/yunus-emre_1631886309302_bEhnJjdq5Pw9SgCe4s62.png@webp",
+      "titleLogoUrl": "https://res.cloudinary.com/hxk2tqpu/image/upload/v1796305221/Untitled_-_October_06_2026_at_12.00sdf.20-12.png",
       "trailerUrl": "https://vjs.zencdn.net/v/oceans.mp4",
       "hoverPreviewUrl": "https://vjs.zencdn.net/v/oceans.mp4",
       "trailersAndMore": [
@@ -3672,22 +3822,26 @@
       "maturityDetails": "violence, historical warfare, tense sequences",
       "matchScore": 98,
       "imdbRating": 8.7,
-      "durationOrSeasons": "1 Season",
+      "durationOrSeasons": "2 Season",
       "genres": [
-        "Drama"
+        "Drama",
+        "Historical Epics",
+        "Biography"
       ],
       "thisSeriesIs": [
-        "Epic",
         "Inspiring",
-        "Action-packed"
+        "Psychological",
+        "Spiritual",
+        "Thought-Provoking",
+        "Emotional"
       ],
       "qualityBadges": [
         "4K Ultra HD",
         "HDR10",
         "Dolby Atmos"
       ],
-      "points": 1730,
-      "all_time_score": 1730,
+      "points": 1771,
+      "all_time_score": 1771,
       "play_events": [
         {
           "timestamp": 1791657435805
@@ -3778,6 +3932,129 @@
         },
         {
           "timestamp": 1792872289333
+        },
+        {
+          "timestamp": 1796632547155
+        },
+        {
+          "timestamp": 1796632549753
+        },
+        {
+          "timestamp": 1796632975341
+        },
+        {
+          "timestamp": 1796633001678
+        },
+        {
+          "timestamp": 1796633012213
+        },
+        {
+          "timestamp": 1796633139445
+        },
+        {
+          "timestamp": 1796633142018
+        },
+        {
+          "timestamp": 1796633144527
+        },
+        {
+          "timestamp": 1796633147369
+        },
+        {
+          "timestamp": 1796633150446
+        },
+        {
+          "timestamp": 1796633290695
+        },
+        {
+          "timestamp": 1796633299451
+        },
+        {
+          "timestamp": 1796759706791
+        },
+        {
+          "timestamp": 1796759706792
+        },
+        {
+          "timestamp": 1796760527375
+        },
+        {
+          "timestamp": 1796761279387
+        },
+        {
+          "timestamp": 1796761279389
+        },
+        {
+          "timestamp": 1796762050487
+        },
+        {
+          "timestamp": 1796762055604
+        },
+        {
+          "timestamp": 1796762059790
+        },
+        {
+          "timestamp": 1796762065677
+        },
+        {
+          "timestamp": 1796762071269
+        },
+        {
+          "timestamp": 1796762075190
+        },
+        {
+          "timestamp": 1796762079056
+        },
+        {
+          "timestamp": 1796762082849
+        },
+        {
+          "timestamp": 1796762087305
+        },
+        {
+          "timestamp": 1796762091422
+        },
+        {
+          "timestamp": 1796762095208
+        },
+        {
+          "timestamp": 1796762460606
+        },
+        {
+          "timestamp": 1796762465391
+        },
+        {
+          "timestamp": 1796762469601
+        },
+        {
+          "timestamp": 1796762473210
+        },
+        {
+          "timestamp": 1796762476838
+        },
+        {
+          "timestamp": 1796763076082
+        },
+        {
+          "timestamp": 1796763089589
+        },
+        {
+          "timestamp": 1796763097767
+        },
+        {
+          "timestamp": 1796763103907
+        },
+        {
+          "timestamp": 1796763402462
+        },
+        {
+          "timestamp": 1796763762871
+        },
+        {
+          "timestamp": 1796763770518
+        },
+        {
+          "timestamp": 1796763815491
         }
       ],
       "whereToWatchEnabled": true,
@@ -3809,12 +4086,283 @@
               "id": "ep-1791657204072-1",
               "seasonNumber": 1,
               "episodeNumber": 1,
-              "title": "Episode 1: The Gathering Storm",
+              "title": "Episode 1",
+              "duration": "57m",
+              "thumbnailUrl": "https://cdn-i.pr.trt.com.tr/trt1/webp/w800/h450/q75/ftp-trt1-trt1-public-dm_upload-modul12-9532702b-1019-46c2-9967-4af9d9ae749fpng-21336885.png",
+              "synopsis": "",
+              "videoUrl": "https://youtu.be/6ufrJgsIS70",
+              "playerBgImageUrl": "https://img.youtube.com/vi/EXdtyUnUpGY/maxresdefault.jpg",
+              "videoSourceType": "youtube"
+            },
+            {
+              "id": "ep-1796761409943-2",
+              "seasonNumber": 1,
+              "episodeNumber": 2,
+              "title": "Episode 2",
+              "subheading": "",
               "duration": "48m",
-              "thumbnailUrl": "https://images.unsplash.com/photo-1579783902614-a3fb3927b675?auto=format&fit=crop&w=640&q=80",
-              "synopsis": "Warriors convene to defend their tribal border against incoming foreign adversaries.",
-              "videoUrl": "https://vjs.zencdn.net/v/oceans.mp4",
-              "playerBgImageUrl": "https://img.youtube.com/vi/EXdtyUnUpGY/maxresdefault.jpg"
+              "thumbnailUrl": "https://cdn-i.pr.trt.com.tr/trt1/webp/w800/h450/q75/ftp-trt1-trt1-public-dm_upload-modul12-382f3a2b-884d-4ddb-b701-d824ffbe52bbpng-21336884.png",
+              "synopsis": "",
+              "videoUrl": "https://youtu.be/EyG8sUrerOE?si=ZU2c5mKhP_15EaI2",
+              "videoSourceType": "youtube"
+            },
+            {
+              "id": "ep-1796761455695-3",
+              "seasonNumber": 1,
+              "episodeNumber": 3,
+              "title": "Episode 3",
+              "subheading": "",
+              "duration": "49m",
+              "thumbnailUrl": "https://cdn-i.pr.trt.com.tr/trt1/webp/w800/h450/q75/ftp-trt1-trt1-public-dm_upload-modul12-451df592-88d8-4a44-a050-71038b02bb4ajpg-21336895.jpeg",
+              "synopsis": "",
+              "videoUrl": "https://youtu.be/FXMKHRcoK5I",
+              "videoSourceType": "youtube"
+            },
+            {
+              "id": "ep-1796761524994-4",
+              "seasonNumber": 1,
+              "episodeNumber": 4,
+              "title": "Episode 4",
+              "subheading": "",
+              "duration": "49m",
+              "thumbnailUrl": "https://cdn-i.pr.trt.com.tr/trt1/webp/w800/h450/q75/ftp-trt1-trt1-public-dm_upload-modul12-b8fff88c-31fe-40c7-a753-ce9fb0780cbdjpg-21336891.jpeg",
+              "synopsis": "",
+              "videoUrl": "https://youtu.be/2zGFKeVgOPQ",
+              "videoSourceType": "youtube"
+            },
+            {
+              "id": "ep-1796761592474-5",
+              "seasonNumber": 1,
+              "episodeNumber": 5,
+              "title": "Episode 5",
+              "subheading": "",
+              "duration": "49m",
+              "thumbnailUrl": "https://cdn-i.pr.trt.com.tr/trt1/webp/w800/h450/q75/ftp-trt1-trt1-public-dm_upload-modul12-49087a98-4376-44e2-9cde-92386101ec60jpg-21336906.jpeg",
+              "synopsis": "",
+              "videoUrl": "https://youtu.be/QZMf2zkKoF8?si=wajQ88E3OeMVRabP",
+              "videoSourceType": "youtube"
+            },
+            {
+              "id": "ep-1796761640233-6",
+              "seasonNumber": 1,
+              "episodeNumber": 6,
+              "title": "Episode 6",
+              "subheading": "",
+              "duration": "50m",
+              "thumbnailUrl": "https://cdn-i.pr.trt.com.tr/trt1/webp/w800/h450/q75/ftp-trt1-trt1-public-dm_upload-modul12-ab3c0a35-5b62-44b5-ac3c-db14f65016dcjpg-21336910.jpeg",
+              "synopsis": "",
+              "videoUrl": "https://youtu.be/0UTLeVmwvhI",
+              "videoSourceType": "youtube"
+            },
+            {
+              "id": "ep-1796761696092-7",
+              "seasonNumber": 1,
+              "episodeNumber": 7,
+              "title": "Episode 7",
+              "subheading": "",
+              "duration": "51m",
+              "thumbnailUrl": "https://cdn-i.pr.trt.com.tr/trt1/webp/w800/h450/q75/ftp-trt1-trt1-public-dm_upload-modul12-44d3240a-775d-41ec-b226-61cb1af82e88jpg-21336914.jpeg",
+              "synopsis": "",
+              "videoUrl": "https://youtu.be/oN34-LzJZWk",
+              "videoSourceType": "youtube"
+            },
+            {
+              "id": "ep-1796761764340-8",
+              "seasonNumber": 1,
+              "episodeNumber": 8,
+              "title": "Episode 8",
+              "subheading": "",
+              "duration": "49m",
+              "thumbnailUrl": "https://cdn-i.pr.trt.com.tr/trt1/webp/w800/h450/q75/ftp-trt1-trt1-public-dm_upload-modul12-a1c91338-c8eb-4621-acd7-c896874bca8bjpg-21336920.jpeg",
+              "synopsis": "",
+              "videoUrl": "https://youtu.be/gDhBgYO9aSE?si=Nnhon9GLx5NOo_P1",
+              "videoSourceType": "youtube"
+            },
+            {
+              "id": "ep-1796761808809-9",
+              "seasonNumber": 1,
+              "episodeNumber": 9,
+              "title": "Episode 9",
+              "subheading": "",
+              "duration": "49m",
+              "thumbnailUrl": "https://cdn-i.pr.trt.com.tr/trt1/webp/w800/h450/q75/ftp-trt1-trt1-public-dm_upload-modul12-d8779eb2-19a0-4045-85b6-20b0b69bacffjpg-21336933.jpeg",
+              "synopsis": "",
+              "videoUrl": "https://youtu.be/f-XbkqGuijI",
+              "videoSourceType": "youtube"
+            },
+            {
+              "id": "ep-1796761877469-10",
+              "seasonNumber": 1,
+              "episodeNumber": 10,
+              "title": "Episode 10",
+              "subheading": "",
+              "duration": "53m",
+              "thumbnailUrl": "https://cdn-i.pr.trt.com.tr/trt1/webp/w800/h450/q75/ftp-trt1-trt1-public-dm_upload-modul12-c93420b6-136b-4124-b19e-5ed384410a5bjpg-21336932.jpeg",
+              "synopsis": "",
+              "videoUrl": "https://youtu.be/sOXjmcHXBPA",
+              "videoSourceType": "youtube"
+            },
+            {
+              "id": "ep-1796761944061-11",
+              "seasonNumber": 1,
+              "episodeNumber": 11,
+              "title": "Episode 11",
+              "subheading": "",
+              "duration": "50m",
+              "thumbnailUrl": "https://cdn-i.pr.trt.com.tr/trt1/webp/w800/h450/q75/ftp-trt1-trt1-public-dm_upload-modul12-6295f674-1e73-42d6-8d11-fa93362da1f8jpg-21336941.jpeg",
+              "synopsis": "",
+              "videoUrl": "https://youtu.be/TCTHEszoLQA",
+              "videoSourceType": "youtube"
+            },
+            {
+              "id": "ep-1796761997218-12",
+              "seasonNumber": 1,
+              "episodeNumber": 12,
+              "title": "Episode 12",
+              "subheading": "",
+              "duration": "48m",
+              "thumbnailUrl": "https://cdn-i.pr.trt.com.tr/trt1/webp/w800/h450/q75/ftp-trt1-trt1-public-dm_upload-modul12-4878dd99-07d4-4a8b-be0a-183acb343790jpg-21336942.jpeg",
+              "synopsis": "",
+              "videoUrl": "https://youtu.be/YUHLpa-s_bY",
+              "videoSourceType": "youtube"
+            },
+            {
+              "id": "ep-1796762131103-13",
+              "seasonNumber": 1,
+              "episodeNumber": 13,
+              "title": "Episode 13",
+              "subheading": "",
+              "duration": "48m",
+              "thumbnailUrl": "https://cdn-i.pr.trt.com.tr/trt1/webp/w800/h450/q75/ftp-trt1-trt1-public-dm_upload-modul12-b89d3680-9dde-4a35-855a-c6f2587155edjpg-21336946.jpeg",
+              "synopsis": "",
+              "videoUrl": "https://youtu.be/sf9zY0ahREo",
+              "videoSourceType": "youtube"
+            },
+            {
+              "id": "ep-1796762190597-14",
+              "seasonNumber": 1,
+              "episodeNumber": 14,
+              "title": "Episode 14",
+              "subheading": "",
+              "duration": "50m",
+              "thumbnailUrl": "https://cdn-i.pr.trt.com.tr/trt1/webp/w800/h450/q75/ftp-trt1-trt1-public-dm_upload-modul12-c508dba1-8c6f-4900-a276-9e0ab7144d16jpg-21336944.jpeg",
+              "synopsis": "",
+              "videoUrl": "https://youtu.be/mIUGeZPCOuo",
+              "videoSourceType": "youtube"
+            },
+            {
+              "id": "ep-1796762237271-15",
+              "seasonNumber": 1,
+              "episodeNumber": 15,
+              "title": "Episode 15",
+              "subheading": "",
+              "duration": "51m",
+              "thumbnailUrl": "https://cdn-i.pr.trt.com.tr/trt1/webp/w800/h450/q75/ftp-trt1-trt1-public-dm_upload-modul12-635b5a6a-40bd-4ee1-884a-315ce8f6ae1ajpg-21336948.jpeg",
+              "synopsis": "",
+              "videoUrl": "https://youtu.be/yPwv0qM_RaA",
+              "videoSourceType": "youtube"
+            },
+            {
+              "id": "ep-1796762300883-16",
+              "seasonNumber": 1,
+              "episodeNumber": 16,
+              "title": "Episode 16",
+              "subheading": "",
+              "duration": "47m",
+              "thumbnailUrl": "https://cdn-i.pr.trt.com.tr/trt1/webp/w800/h450/q75/ftp-trt1-trt1-public-dm_upload-modul12-35354e1f-4a81-4f8a-ad4d-a819974317ffjpg-21336949.jpeg",
+              "synopsis": "",
+              "videoUrl": "https://youtu.be/3GOl4DRqKH8",
+              "videoSourceType": "youtube"
+            },
+            {
+              "id": "ep-1796762345058-17",
+              "seasonNumber": 1,
+              "episodeNumber": 17,
+              "title": "Episode 17",
+              "subheading": "",
+              "duration": "46m",
+              "thumbnailUrl": "https://cdn-i.pr.trt.com.tr/trt1/webp/w800/h450/q75/ftp-trt1-trt1-public-dm_upload-modul12-7f6d0ee2-2300-4fc4-b1ed-f942b894295cjpg-21336955.jpeg",
+              "synopsis": "",
+              "videoUrl": "https://youtu.be/xPCLmcxxsO0",
+              "videoSourceType": "youtube"
+            },
+            {
+              "id": "ep-1796762404629-18",
+              "seasonNumber": 1,
+              "episodeNumber": 18,
+              "title": "Episode 18",
+              "subheading": "",
+              "duration": "47m",
+              "thumbnailUrl": "https://cdn-i.pr.trt.com.tr/trt1/webp/w800/h450/q75/ftp-trt1-trt1-public-dm_upload-modul12-3c6eb87f-576e-40f9-943b-be0bebeb6298jpg-21336958.jpeg",
+              "synopsis": "",
+              "videoUrl": "https://youtu.be/bdF1TJqvDXU",
+              "videoSourceType": "youtube"
+            },
+            {
+              "id": "ep-1796762786794-19",
+              "seasonNumber": 1,
+              "episodeNumber": 19,
+              "title": "Episode 19",
+              "subheading": "",
+              "duration": "47m",
+              "thumbnailUrl": "https://cdn-i.pr.trt.com.tr/trt1/webp/w800/h450/q75/ftp-trt1-trt1-public-dm_upload-modul12-2c489009-93e2-4b10-9b8c-03b5e527ac30jpg-21336963.jpeg",
+              "synopsis": "",
+              "videoUrl": "https://youtu.be/Neeeu9ugtAc",
+              "videoSourceType": "youtube"
+            },
+            {
+              "id": "ep-1796762848170-20",
+              "seasonNumber": 1,
+              "episodeNumber": 20,
+              "title": "Episode 20",
+              "subheading": "",
+              "duration": "52m",
+              "thumbnailUrl": "https://cdn-i.pr.trt.com.tr/trt1/webp/w800/h450/q75/ftp-trt1-trt1-public-dm_upload-modul12-db022a65-82cd-4066-af68-e356758f0489jpg-21336960.jpeg",
+              "synopsis": "",
+              "videoUrl": "https://youtu.be/6ZYvbI3c2ow",
+              "videoSourceType": "youtube"
+            },
+            {
+              "id": "ep-1796762889561-21",
+              "seasonNumber": 1,
+              "episodeNumber": 21,
+              "title": "Episode 21",
+              "subheading": "",
+              "duration": "48m",
+              "thumbnailUrl": "https://cdn-i.pr.trt.com.tr/trt1/webp/w800/h450/q75/ftp-trt1-trt1-public-dm_upload-modul12-b44a8573-ccba-46f4-b515-e8465ffa7365jpg-21336968.jpeg",
+              "synopsis": "",
+              "videoUrl": "https://youtu.be/GlJRDz6hD6Q",
+              "videoSourceType": "youtube"
+            },
+            {
+              "id": "ep-1796762957119-22",
+              "seasonNumber": 1,
+              "episodeNumber": 22,
+              "title": "Episode 22",
+              "subheading": "",
+              "duration": "1h 2m",
+              "thumbnailUrl": "https://cdn-i.pr.trt.com.tr/trt1/webp/w800/h450/q75/ftp-trt1-trt1-public-dm_upload-modul12-a0d7d043-8c34-4aac-a973-2557e401c51ejpg-21336966.jpeg",
+              "synopsis": "",
+              "videoUrl": "https://youtu.be/voB8FY7qZ5k",
+              "videoSourceType": "youtube"
+            }
+          ]
+        },
+        {
+          "seasonNumber": 2,
+          "title": "Season 2",
+          "episodes": [
+            {
+              "id": "ep-1796763469397-1",
+              "seasonNumber": 2,
+              "episodeNumber": 1,
+              "title": "Episode 1",
+              "subheading": "",
+              "duration": "43m",
+              "thumbnailUrl": "https://cdn-i.pr.trt.com.tr/trt1/webp/w800/h450/q75/ftp-trt1-trt1-public-dm_upload-modul12-497b45ae-3161-45c2-a4a3-46edae2d833cjpg-21337015.jpeg",
+              "synopsis": "",
+              "videoUrl": "https://youtu.be/kot6O6cvje4",
+              "videoSourceType": "youtube"
             }
           ]
         }
@@ -3918,7 +4466,33 @@
         "erme",
         "younusemre"
       ],
-      "embedBackdropUrl": "https://cms-rotf-api.tabii.com/r/int/webp/w1920/q84/19000.jpeg"
+      "embedBackdropUrl": "https://cms-rotf-api.tabii.com/r/int/webp/w1920/q84/19000.jpeg",
+      "desktopNormalFeed16x9Url": "https://imgproxy.byteplus.hilalplay.com/resize::1920:1080/plain/https://images.byteplus.hilalplay.com/series/yunus-emre_1631886309431_w7wrPZCUV9XYJCc4pHx1.png@webp",
+      "desktopTop10BackdropUrl": "https://imgproxy.byteplus.hilalplay.com/resize::1920:1080/plain/https://images.byteplus.hilalplay.com/series/yunus-emre_1631886309431_w7wrPZCUV9XYJCc4pHx1.png@webp",
+      "moreInfoBackdropUrl": "https://imgproxy.byteplus.hilalplay.com/resize:::1920:1080/plain/https://images.byteplus.hilalplay.com/series/yunus-emre_1689259204350_KjepBdlUXXBiQSNb8tSm.png@webp",
+      "desktopRecommendationBackdropUrl": "https://image.tmdb.org/t/p/original/tNUc4apfzASP3cUmqtIngyecMUu.jpg",
+      "desktopSpecialSingleFeedUrl": "https://cms-tabii-public-image.tabii.com/int/webp/w1920/q84/19000.jpeg",
+      "backdropUrl2": "https://imgproxy.byteplus.hilalplay.com/resize:::1920:1080/plain/https://images.byteplus.hilalplay.com/series/yunus-emre-arabic_1689147978062_W4pNmpGRUb0QDfXZzgsW.png@webp",
+      "stretchableFeedPoster9x16Url": "https://imgproxy.byteplus.hilalplay.com/resize::750:1000/plain/https://images.byteplus.hilalplay.com/series/yunus-emre-arabic_1655378560166_M8jBBOLhLqFCfakVmdMC.png@webp",
+      "poster9x16Url": "https://imgproxy.byteplus.hilalplay.com/resize::750:1000/plain/https://images.byteplus.hilalplay.com/series/yunus-emre-arabic_1655378560166_M8jBBOLhLqFCfakVmdMC.png@webp",
+      "stretchableFeedBackdropUrl": "https://imgproxy.byteplus.hilalplay.com/resize:::1920:1080/plain/https://images.byteplus.hilalplay.com/series/yunus-emre-arabic_1689147978062_W4pNmpGRUb0QDfXZzgsW.png@webp",
+      "desktopSpecialSingleFeedAmbiance": "#dc2626",
+      "desktopTop10Image2x3Url": "https://imgproxy.byteplus.hilalplay.com/resize::750:1000/plain/https://images.byteplus.hilalplay.com/series/yunus-emre_1631886309302_bEhnJjdq5Pw9SgCe4s62.png@webp",
+      "mobileRecommendation16x9BackdropUrl": "https://media.themoviedb.org/t/p/w1066_and_h600_face/tNUc4apfzASP3cUmqtIngyecMUu.jpg",
+      "mobileRecommendation9x16BackdropUrl": "https://imgproxy.byteplus.hilalplay.com/resize::750:1000/plain/https://images.byteplus.hilalplay.com/series/yunus-emre_1631886309302_bEhnJjdq5Pw9SgCe4s62.png@webp",
+      "mobileNoPreviewPosterHeroUrl": "https://imgproxy.byteplus.hilalplay.com/resize::750:1000/plain/https://images.byteplus.hilalplay.com/series/yunus-emre_1631886309302_bEhnJjdq5Pw9SgCe4s62.png@webp",
+      "posterUrl": "https://imgproxy.byteplus.hilalplay.com/resize::750:1000/plain/https://images.byteplus.hilalplay.com/series/yunus-emre_1631886309302_bEhnJjdq5Pw9SgCe4s62.png@webp",
+      "mobileNoPreviewCard2x3Url": "https://imgproxy.byteplus.hilalplay.com/resize::750:1000/plain/https://images.byteplus.hilalplay.com/series/yunus-emre_1631886309302_bEhnJjdq5Pw9SgCe4s62.png@webp",
+      "mobileNormalFeed2x3Url": "https://media.themoviedb.org/t/p/w440_and_h660_face/l2kTvitWN7tnpZGf4vb5MxK4TGf.jpg",
+      "mobileSpecialSingleFeedUrl": "https://cms-tabii-public-image.tabii.com/int/webp/w1920/q84/19000.jpeg",
+      "mobileMoreInfoBackdropUrl": "https://cms-rotf-api.tabii.com/r/int/webp/w1920/q84/19018.jpeg",
+      "mobileTallStretchPosterUrl": "https://media.themoviedb.org/t/p/w440_and_h660_face/l2kTvitWN7tnpZGf4vb5MxK4TGf.jpg",
+      "logoUrl": "https://res.cloudinary.com/hxk2tqpu/image/upload/v1796305221/Untitled_-_October_06_2026_at_12.00sdf.20-12.png",
+      "fullSizeMoreInfoFixedWidthPoster": true,
+      "specialSingleFeedAnnouncement": "A timeless journey of faith, wisdom and devotion",
+      "recommendationAnnouncement": "A journey towards truth and faith",
+      "moreInfoAnnouncement": "Discover the extraordinary journey of a soul searching for truth, wisdom and spiritual enlightenment",
+      "isSpecialSingleFeedEligible": true
     },
     {
       "id": "show-1791644500391",
@@ -3952,7 +4526,7 @@
         "4K Ultra HD",
         "HDR10"
       ],
-      "points": 1561,
+      "points": 1567,
       "cast": [
         {
           "id": "cast-1078769",
@@ -4060,7 +4634,7 @@
       ],
       "titleLogoUrl": "https://res.cloudinary.com/hxk2tqpu/image/upload/v1791662974/Gemini_Generated_Image_eg10dfuoeg10uoeg10-removebg-preview.png",
       "verticalBackdropUrl": "https://occ-0-2219-2218.1.nflxso.net/dnm/api/v6/MgXQGyNr1xbI8tJSYiMWv5kXg5g/AAAABSDHc4yu4FIcBOKNKkO_zoZxmQhlDIPn2mW71fW4BLR-r8RcdR9Pn913FSC7CIpSmJv1DZ7yazx2GX1-fua5_fef7z4h9rZuiY5PEWVf6HV-USxAWOR6ybXzFw.jpg?r=4a6",
-      "all_time_score": 1561,
+      "all_time_score": 317222,
       "play_events": [
         {
           "timestamp": 1791648711859
@@ -4235,6 +4809,24 @@
         },
         {
           "timestamp": 1793017477877
+        },
+        {
+          "timestamp": 1796632909605
+        },
+        {
+          "timestamp": 1796632917068
+        },
+        {
+          "timestamp": 1796633719825
+        },
+        {
+          "timestamp": 1796633722401
+        },
+        {
+          "timestamp": 1796633725572
+        },
+        {
+          "timestamp": 1796633730121
         }
       ],
       "is_recommended": true,
@@ -4271,7 +4863,9 @@
         }
       ],
       "embedBackdropUrl": "https://fr.web.img6.acsta.net/r_1920_1080/pictures/14/01/02/16/52/291727.jpg",
-      "embedBackdropDarkness": 35
+      "embedBackdropDarkness": 35,
+      "isSpecialSingleFeedEligible": true,
+      "movieStreamEnabled": false
     },
     {
       "id": "show-1791634097253",
@@ -4306,7 +4900,7 @@
         "4K Ultra HD",
         "HDR10"
       ],
-      "points": 295616,
+      "points": 295619,
       "cast": [
         {
           "id": "cast-46066",
@@ -4404,7 +4998,7 @@
           "Filmed on location in Istanbul and Cappadocia."
         ]
       },
-      "all_time_score": 295616,
+      "all_time_score": 317186,
       "play_events": [
         {
           "timestamp": 1791648436808
@@ -4747,6 +5341,15 @@
         },
         {
           "timestamp": 1792956856140
+        },
+        {
+          "timestamp": 1796721066952
+        },
+        {
+          "timestamp": 1796721066956
+        },
+        {
+          "timestamp": 1796721068257
         }
       ],
       "titleLogoUrl": "https://res.cloudinary.com/hxk2tqpu/image/upload/v1791833441/PngItem_1265114.png",
@@ -4780,7 +5383,9 @@
       ],
       "hoverPreviewUrl": "https://ik.imagekit.io/dizi/intro.mp4",
       "recommendationBackdropColor": "#a3896c",
-      "backdropDarkness": 0
+      "backdropDarkness": 0,
+      "isSpecialSingleFeedEligible": true,
+      "movieStreamEnabled": false
     },
     {
       "id": "dirilis-ertugrul",
@@ -5828,7 +6433,7 @@
           "Nelson Mandela’s grandson Nkosi Zwelivelile Mandela traveled to Turkey specifically to meet the cast."
         ]
       },
-      "all_time_score": 5079,
+      "all_time_score": 317148,
       "play_events": [
         {
           "timestamp": 1791645737019
@@ -6519,7 +7124,9 @@
       "embedBackdropUrl": "https://mir-s3-cdn-cf.behance.net/project_modules/1400/6416b722266513.5630f6fc1d0ab.jpg",
       "embedBackdropDarkness": 85,
       "embedBackdropBlur": 1,
-      "sourceWatermarkUrl": ""
+      "sourceWatermarkUrl": "",
+      "movieStreamEnabled": false,
+      "isSpecialSingleFeedEligible": true
     },
     {
       "id": "barbaroslar",
@@ -6550,7 +7157,7 @@
         "HDR10",
         "5.1 Audio"
       ],
-      "points": 4631,
+      "points": 4635,
       "cast": [
         {
           "id": "cast-120879",
@@ -6876,7 +7483,7 @@
           "Hollywood stunt coordinator Dusan Hyska directed the sword and boarding choreographies."
         ]
       },
-      "all_time_score": 4631,
+      "all_time_score": 317182,
       "play_events": [
         {
           "timestamp": 1791649029070
@@ -7066,6 +7673,18 @@
         },
         {
           "timestamp": 1793019374246
+        },
+        {
+          "timestamp": 1796725442782
+        },
+        {
+          "timestamp": 1796725442784
+        },
+        {
+          "timestamp": 1796725453001
+        },
+        {
+          "timestamp": 1796725453002
         }
       ],
       "titleLogoUrl": "https://ik.imagekit.io/dizi/61d56190-af4c-4b72-9b2e-c82cd0eb71dd%20(1).png",
@@ -7079,7 +7698,9 @@
       "categories": [
         "Historical Epics",
         "Action & Combat"
-      ]
+      ],
+      "isSpecialSingleFeedEligible": true,
+      "movieStreamEnabled": false
     }
   ],
   "feeds": [
@@ -7254,7 +7875,17 @@
         "dirilis-ertugrul",
         "barbaroslar",
         "show-1791644500391",
-        "series-1791669283849"
+        "series-1791669283849",
+        "movie-1792665922404",
+        "series-1792259059848",
+        "series-1792043680095",
+        "series-1791662023223",
+        "series-1791979910788",
+        "series-1791666621503",
+        "series-1791667832759",
+        "show-1791634097253",
+        "series-1791657204072",
+        "series-1791670205480"
       ],
       "hasSecondSource": false,
       "isSpecialFeed": false,
@@ -7265,7 +7896,17 @@
         "dirilis-ertugrul",
         "barbaroslar",
         "show-1791644500391",
-        "series-1791669283849"
+        "series-1791669283849",
+        "movie-1792665922404",
+        "series-1792259059848",
+        "series-1792043680095",
+        "series-1791662023223",
+        "series-1791979910788",
+        "series-1791666621503",
+        "series-1791667832759",
+        "show-1791634097253",
+        "series-1791657204072",
+        "series-1791670205480"
       ]
     }
   ],
@@ -7323,7 +7964,162 @@
     "showTop10Badges": false,
     "mobileNavbarStyle": "bottom_fixed",
     "mobileNavbarShowLabels": false,
-    "mobileRecommendationStyle": "portrait"
+    "mobileRecommendationStyle": "portrait",
+    "shareStyle": "minimal",
+    "useFullSizeMoreInfoByDefault": true,
+    "desktopNavbarStyle": "floating_glass",
+    "desktopPopoutStyle": "immersive_fade",
+    "managedGenres": [
+      {
+        "id": "action",
+        "name": "Action",
+        "displayName": "ACTION",
+        "imageUrl": "https://images.unsplash.com/photo-1518837695005-2083093ee35b?auto=format&fit=crop&w=600&q=80",
+        "keywords": [
+          "action",
+          "combat",
+          "warrior",
+          "battle",
+          "adventure"
+        ],
+        "enabled": true
+      },
+      {
+        "id": "adult-animation",
+        "name": "Adult Animation",
+        "displayName": "ADULT ANIMATION",
+        "imageUrl": "https://images.unsplash.com/photo-1579783902614-a3fb3927b675?auto=format&fit=crop&w=600&q=80",
+        "keywords": [
+          "animation",
+          "anime",
+          "cartoon",
+          "animated",
+          "adult animation"
+        ],
+        "enabled": true
+      },
+      {
+        "id": "comedy",
+        "name": "Comedy",
+        "displayName": ".",
+        "imageUrl": "https://images.unsplash.com/photo-1517457373958-b7bdd4587205?auto=format&fit=crop&w=600&q=80",
+        "keywords": [
+          "comedy",
+          "humor",
+          "sitcom",
+          "funny",
+          "romantic comedy"
+        ],
+        "enabled": true
+      },
+      {
+        "id": "crime",
+        "name": "Crime",
+        "displayName": "CRIME",
+        "imageUrl": "https://images.unsplash.com/photo-1509198397868-475647b2a1e5?auto=format&fit=crop&w=600&q=80",
+        "keywords": [
+          "crime",
+          "mafia",
+          "detective",
+          "underworld",
+          "police"
+        ],
+        "enabled": true
+      },
+      {
+        "id": "documentaries",
+        "name": "Documentaries",
+        "displayName": "DOCUMENTARIES",
+        "imageUrl": "https://images.unsplash.com/photo-1461360370896-922624d12aa1?auto=format&fit=crop&w=600&q=80",
+        "keywords": [
+          "documentary",
+          "history",
+          "biography",
+          "docuseries",
+          "true story"
+        ],
+        "enabled": true
+      },
+      {
+        "id": "drama",
+        "name": "Drama",
+        "displayName": "DRAMA",
+        "imageUrl": "https://images.unsplash.com/photo-1519501025264-65ba15a82390?auto=format&fit=crop&w=600&q=80",
+        "keywords": [
+          "drama",
+          "emotional",
+          "family saga",
+          "tragedy",
+          "relationships"
+        ],
+        "enabled": true
+      },
+      {
+        "id": "romance",
+        "name": "Romance",
+        "displayName": "ROMANCE",
+        "imageUrl": "https://images.unsplash.com/photo-1518199266791-5375a83190b7?auto=format&fit=crop&w=600&q=80",
+        "keywords": [
+          "romance",
+          "love",
+          "romantic",
+          "passion",
+          "romantic dramas"
+        ],
+        "enabled": true
+      },
+      {
+        "id": "historical",
+        "name": "Historical Epics",
+        "displayName": "HISTORICAL",
+        "imageUrl": "https://images.unsplash.com/photo-1461360370896-922624d12aa1?auto=format&fit=crop&w=600&q=80",
+        "keywords": [
+          "historical",
+          "ottoman",
+          "empire",
+          "ancient",
+          "historical epics"
+        ],
+        "enabled": true
+      },
+      {
+        "id": "thriller",
+        "name": "Thriller",
+        "displayName": "THRILLER",
+        "imageUrl": "https://images.unsplash.com/photo-1478760329108-5c3ed9d495a0?auto=format&fit=crop&w=600&q=80",
+        "keywords": [
+          "thriller",
+          "suspense",
+          "mystery",
+          "psychological",
+          "investigation"
+        ],
+        "enabled": true
+      }
+    ],
+    "mobileAutoFullscreenLandscapeEmbed": true,
+    "managedThisShowIsTags": [
+      "Epic",
+      "Inspiring",
+      "Action-packed",
+      "Emotional",
+      "Suspenseful",
+      "Romantic",
+      "Gritty",
+      "Intense",
+      "Heartwarming",
+      "Mystery",
+      "Psychological",
+      "Dark",
+      "Family Saga",
+      "Historical",
+      "Scandalous",
+      "Intriguing",
+      "Spiritual",
+      "Thought-Provoking"
+    ],
+    "hideNavbarOnFullSizeMoreInfo": true,
+    "hideFullSizeEpisodeTitles": true
   },
   "categoriesList": [
     {
