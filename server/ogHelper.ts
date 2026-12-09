@@ -21,6 +21,7 @@ export interface OgShowCandidate {
   shortDescription?: string;
   synopsis?: string;
   description?: string;
+  genres?: string[];
   seasons?: Array<{ episodes?: unknown[] }>;
 }
 
@@ -224,28 +225,30 @@ export function injectShowSocialMeta(
       ? `${cleanOrigin}/api/og-image.jpg?slug=${encodeURIComponent(canonicalSlug)}${verSuffix}`
       : resolvedDirectImage;
 
-  const maturity = show.maturityRating || '16+';
+  const primaryGenre =
+    Array.isArray(show.genres) && show.genres.length > 0 && show.genres[0]
+      ? String(show.genres[0]).trim()
+      : show.type === 'movie'
+      ? 'Movie'
+      : 'Drama';
   const year = String(show.releaseYear || '2025').split('-')[0].trim();
   const totalEpisodes = Array.isArray(show.seasons)
     ? show.seasons.reduce((acc, s) => acc + (Array.isArray(s?.episodes) ? s.episodes.length : 0), 0)
     : 0;
-  const durationOrSeasons =
+  const seasonOrEpisodeCount =
     show.type === 'series'
-      ? show.durationOrSeasons ||
-        (show.seasons && show.seasons.length > 1
-          ? `${show.seasons.length} Seasons`
-          : totalEpisodes > 0
-          ? `${totalEpisodes} Episode${totalEpisodes > 1 ? 's' : ''}`
-          : '1 Season')
+      ? show.seasons && show.seasons.length > 1
+        ? `${show.seasons.length} Seasons`
+        : totalEpisodes > 0
+        ? `${totalEpisodes} Episode${totalEpisodes > 1 ? 's' : ''}`
+        : show.durationOrSeasons || '1 Season'
       : show.durationOrSeasons || 'Movie';
-  const rawAbout = String(show.shortDescription || show.synopsis || show.description || '')
-    .replace(/\s+/g, ' ')
-    .trim();
-  const aboutTwoLines = rawAbout.length > 145 ? `${rawAbout.slice(0, 142).trimEnd()}...` : rawAbout;
-  const metaLine = [year, durationOrSeasons, maturity].filter(Boolean).join(' • ');
-  const desc =
-    show.shareDescription?.trim() ||
-    (aboutTwoLines ? `${metaLine} — ${aboutTwoLines}` : metaLine);
+  const conciseMetaLine = [primaryGenre, year, seasonOrEpisodeCount].filter(Boolean).join(' • ');
+  const desc = show.shareDescription?.trim() || conciseMetaLine;
+
+  const preferredAspect = show.preferredSharePreviewAspect || '1.91:1';
+  const ogWidth = preferredAspect === '1:1' ? '600' : preferredAspect === '4:3' ? '800' : '1200';
+  const ogHeight = preferredAspect === '1:1' ? '600' : preferredAspect === '4:3' ? '600' : '630';
 
   const safeTitle = escapeHtmlAttr(title);
   const safeDesc = escapeHtmlAttr(desc);
@@ -280,7 +283,7 @@ export function injectShowSocialMeta(
   out = out.replace(/\s*<meta\s+property=["']og:image:(?:secure_url|url|type|width|height|alt)["'][^>]*>/gi, '');
   out = out.replace(
     /<meta\s+property=["']og:image["'][^>]*>/i,
-    `<meta property="og:image" content="${safeImage}" />\n    <meta property="og:image:url" content="${safeImage}" />\n    <meta property="og:image:secure_url" content="${safeImage}" />\n    <meta property="og:image:type" content="image/jpeg" />\n    <meta property="og:image:alt" content="${safeTitle}" />`
+    `<meta property="og:image" content="${safeImage}" />\n    <meta property="og:image:url" content="${safeImage}" />\n    <meta property="og:image:secure_url" content="${safeImage}" />\n    <meta property="og:image:width" content="${ogWidth}" />\n    <meta property="og:image:height" content="${ogHeight}" />\n    <meta property="og:image:alt" content="${safeTitle}" />`
   );
   out = out.replace(
     /<meta\s+property=["']og:url["'][^>]*>/i,
@@ -315,7 +318,7 @@ export async function fetchOgImageBuffer(
   }
 
   const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
-  const timeoutId = controller ? setTimeout(() => controller.abort(), 8000) : null;
+  const timeoutId = controller ? setTimeout(() => controller.abort(), 10000) : null;
 
   try {
     const upstream = await fetch(validated.toString(), {
@@ -338,7 +341,13 @@ export async function fetchOgImageBuffer(
       return { ok: false, status: upstream.status || 502 };
     }
 
-    const rawContentType = (upstream.headers.get('content-type') || '').toLowerCase().split(';')[0].trim();
+    let rawContentType = (upstream.headers.get('content-type') || '').toLowerCase().split(';')[0].trim();
+    if (rawContentType === 'application/octet-stream' || rawContentType === 'binary/octet-stream') {
+      const lowerPath = validated.pathname.toLowerCase();
+      if (lowerPath.endsWith('.png')) rawContentType = 'image/png';
+      else if (lowerPath.endsWith('.webp')) rawContentType = 'image/webp';
+      else if (lowerPath.endsWith('.jpg') || lowerPath.endsWith('.jpeg')) rawContentType = 'image/jpeg';
+    }
     if (!rawContentType.startsWith('image/') || rawContentType === 'image/svg+xml') {
       return { ok: false, status: 415 };
     }

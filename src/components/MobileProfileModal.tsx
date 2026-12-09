@@ -151,6 +151,7 @@ export const MobileProfileModal: React.FC<MobileProfileModalProps> = ({
 
   const [isEditPopoutOpen, setIsEditPopoutOpen] = useState<boolean>(false);
   const [isEditPageScrolled, setIsEditPageScrolled] = useState<boolean>(false);
+  const [failedSelectorAvatars, setFailedSelectorAvatars] = useState<Record<string, boolean>>({});
 
   const resolveMobileGroupLogoUrl = (group: any): string | null => {
     if (group?.logoUrl && typeof group.logoUrl === 'string' && group.logoUrl.trim()) {
@@ -1907,6 +1908,7 @@ export const MobileProfileModal: React.FC<MobileProfileModalProps> = ({
                       <div className="flex items-center gap-3.5 overflow-x-auto no-scrollbar px-4 py-1.5 scroll-smooth">
                         {avatars.map((item, cIdx) => {
                           const isPicked = (selectedAvatarUrl || userAvatar) === item.url;
+                          const isBroken = Boolean(failedSelectorAvatars[item.url]);
                           return (
                             <button
                               key={cIdx}
@@ -1923,18 +1925,25 @@ export const MobileProfileModal: React.FC<MobileProfileModalProps> = ({
                               className={`relative w-[98px] h-[98px] aspect-square shrink-0 rounded-full cursor-pointer active:scale-95 transition-transform focus:outline-none ${
                                 isPicked
                                   ? 'p-[3px] border-[2.5px] border-white bg-black'
-                                  : 'p-0 border-0 bg-black/40'
+                                  : 'p-0 border-0 bg-black'
                               }`}
                               aria-label={`Select ${item.name}`}
                               aria-pressed={isPicked}
                             >
-                              <div className="w-full h-full rounded-full overflow-hidden bg-black/40">
-                                <img
-                                  src={item.url}
-                                  alt={item.name}
-                                  referrerPolicy="no-referrer"
-                                  className="w-full h-full object-cover"
-                                />
+                              <div className="w-full h-full rounded-full overflow-hidden bg-black">
+                                {!isBroken && item.url && (
+                                  <img
+                                    src={item.url}
+                                    alt=""
+                                    referrerPolicy="no-referrer"
+                                    onError={() =>
+                                      setFailedSelectorAvatars((prev) =>
+                                        prev[item.url] ? prev : { ...prev, [item.url]: true }
+                                      )
+                                    }
+                                    className="w-full h-full object-cover"
+                                  />
+                                )}
                               </div>
                             </button>
                           );

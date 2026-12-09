@@ -31,7 +31,11 @@ export function acquireScrollLock(): void {
   }
   docEl.style.overflow = 'hidden';
   body.style.overflow = 'hidden';
-  body.style.overscrollBehavior = 'none';
+  if (window.innerWidth >= 768) {
+    body.style.overscrollBehaviorY = 'none';
+  } else {
+    body.style.overscrollBehavior = 'none';
+  }
 }
 
 export function releaseScrollLock(): void {
@@ -48,6 +52,7 @@ export function releaseScrollLock(): void {
   docEl.style.overflow = '';
   body.style.overflow = '';
   body.style.overscrollBehavior = '';
+  body.style.overscrollBehaviorY = '';
 }
 
 export function forceReleaseScrollLock(): void {
@@ -61,6 +66,7 @@ export function forceReleaseScrollLock(): void {
   docEl.style.overflow = '';
   body.style.overflow = '';
   body.style.overscrollBehavior = '';
+  body.style.overscrollBehaviorY = '';
   if (body.style.position === 'fixed') {
     body.style.position = '';
     body.style.top = '';

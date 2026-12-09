@@ -181,6 +181,10 @@ export interface Show {
   moreInfoBackdropAmbiance?: string; // More info backdrop ambiance
   stretchableFeedPoster9x16Url?: string; // 9:16 Stretchable feed poster with title art (720x1280) - paired with hover backdrop
   stretchableFeedPoster9x16Ambiance?: string; // 9:16 Stretchable feed poster ambiance
+  stretchCollapsedShowLogo?: boolean; // Per-title toggle: show PNG logo strictly over the collapsed 9:16 stretchable card
+  stretchCollapsedLogoAnchor?: 'top' | 'center' | 'bottom'; // Vertical anchor side for collapsed 9:16 stretchable logo
+  stretchCollapsedLogoSideSpacing?: number; // Equal left & right horizontal spacing in px (default 16)
+  stretchCollapsedLogoVerticalSpacing?: number; // Up/down vertical spacing offset in px (default 16)
   stretchableFeedBackdropUrl?: string; // 16:9 Landscape stretchable feed backdrop image on hover (1920x1080 / 1280x720) - paired with poster
   stretchableFeedBackdropAmbiance?: string; // 16:9 Stretchable feed backdrop ambiance
   desktopSpecialSingleFeedUrl?: string; // Image for single special feed in desktop (16:9, 1920x1080)
@@ -232,6 +236,7 @@ export interface Show {
   mobile1x2PosterAmbiance?: string; // Mobile 1:2 poster ambiance
 
   // Online Social Sharing / Link Preview Images (WhatsApp, Twitter, Facebook, iMessage)
+  shareLinkPreviewImageUrl?: string; // Legacy general share preview image fallback
   shareLinkPreviewImage191x100Url?: string; // 1.91:1 Landscape (1200x630) social share card image
   shareLinkPreviewImage1x1Url?: string; // 1:1 Square (600x600) square share preview image
   shareLinkPreviewImage4x3Url?: string; // 4:3 (800x600) preview card image
@@ -412,8 +417,12 @@ export interface AdminSettings {
   backdropDarkness?: number; // 0 to 100 percentage
   enableStretchableCards?: boolean; // Hover expands portrait poster into 16:9 landscape with logo and preview
   profilePictureGroups?: ProfilePictureGroup[];
-  defaultAvatarMode?: 'default_png' | 'custom_url'; // Default & fallback avatar used when signed out, on PIN screen fallback, or when profile image fails to load
-  defaultAvatarCustomUrl?: string; // Admin custom default avatar image link when defaultAvatarMode === 'custom_url'
+  defaultAvatarMode?: 'default_png' | 'custom_url'; // Legacy combined default & fallback avatar setting
+  defaultAvatarCustomUrl?: string; // Legacy custom avatar URL
+  signedOutAvatarMode?: 'default_png' | 'custom_url'; // Separate default avatar shown when signed out
+  signedOutAvatarCustomUrl?: string; // Custom signed-out avatar image link
+  fallbackAvatarMode?: 'default_png' | 'custom_url'; // Separate fallback avatar shown when a signed-in profile image fails to load
+  fallbackAvatarCustomUrl?: string; // Custom fallback avatar image link on image load error
 
   platformIconUrl?: string; // Custom platform icon/logo displayed in header and drawer
   mobileNavbarStyle?: 'floating' | 'bottom_fixed'; // Floating pill island vs full-width fixed bottom dock
@@ -442,6 +451,12 @@ export interface AdminSettings {
   genreCardsShowLabelAndGlareDesktop?: boolean; // Toggle labels and gradient glare on Desktop Genre cards
   genreCardsShowLabelAndGlareMobile?: boolean; // Toggle labels and gradient glare on Mobile Genre cards
   categoryGenreDetailCardStyle?: 'vertical_hover' | 'landscape_popout'; // Card layout inside opened Category & Genre pages: 2:3 Top-10 hover grow vs 16:9 4-column popout cards
+
+  // Optional Centered PNG Title Logo inside Tall Cards (Desktop 9:16 & Mobile 1:2 / 9:16)
+  desktopTallCardShowLogo?: boolean;
+  desktopTallCardLogoPosition?: 'top' | 'top_center' | 'center' | 'bottom_center' | 'bottom';
+  mobileTallCardShowLogo?: boolean;
+  mobileTallCardLogoPosition?: 'top' | 'top_center' | 'center' | 'bottom_center' | 'bottom';
 
   // Promotional Sign-Up Tile Banner (Apple TV style)
   signupTileEnabled?: boolean;

@@ -92,6 +92,7 @@ export const EditProfilePage: React.FC<EditProfilePageProps> = ({
   const [isSavingProfile, setIsSavingProfile] = useState<boolean>(false);
   const [whatsapp, setWhatsapp] = useState<string>(userWhatsapp || '');
   const [isScrolled, setIsScrolled] = useState<boolean>(false);
+  const [failedSelectorAvatars, setFailedSelectorAvatars] = useState<Record<string, boolean>>({});
   const usernameCheckSeqRef = useRef<number>(0);
 
   // Delete Account Modal State
@@ -407,6 +408,7 @@ export const EditProfilePage: React.FC<EditProfilePageProps> = ({
                   <div className="flex-1 grid grid-cols-3 sm:grid-cols-4 md:grid-cols-5 lg:grid-cols-5 gap-6 sm:gap-7">
                     {group.images.map((imgUrl: string, idx: number) => {
                       const isSelected = avatar === imgUrl;
+                      const isBroken = Boolean(failedSelectorAvatars[imgUrl]);
                       return (
                         <button
                           key={`${group.id}-${idx}`}
@@ -415,18 +417,25 @@ export const EditProfilePage: React.FC<EditProfilePageProps> = ({
                           className={`group relative w-full max-w-[144px] aspect-square rounded-full cursor-pointer focus:outline-none transition-colors ${
                             isSelected
                               ? 'p-[3px] border-[2.5px] border-white bg-black'
-                              : 'p-0 border-0 bg-black/40'
+                              : 'p-0 border-0 bg-black'
                           }`}
                           aria-label={`Select ${label} avatar ${idx + 1}`}
                           aria-pressed={isSelected}
                         >
-                          <div className="w-full h-full rounded-full overflow-hidden bg-black/40">
-                            <img
-                              src={imgUrl}
-                              alt=""
-                              referrerPolicy="no-referrer"
-                              className="w-full h-full object-cover transition-[filter,opacity] duration-150 group-hover:brightness-[0.72]"
-                            />
+                          <div className="w-full h-full rounded-full overflow-hidden bg-black">
+                            {!isBroken && imgUrl && (
+                              <img
+                                src={imgUrl}
+                                alt=""
+                                referrerPolicy="no-referrer"
+                                onError={() =>
+                                  setFailedSelectorAvatars((prev) =>
+                                    prev[imgUrl] ? prev : { ...prev, [imgUrl]: true }
+                                  )
+                                }
+                                className="w-full h-full object-cover transition-[filter,opacity] duration-150 group-hover:brightness-[0.72]"
+                              />
+                            )}
                           </div>
                         </button>
                       );

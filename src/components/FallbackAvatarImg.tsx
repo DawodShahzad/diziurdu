@@ -1,7 +1,9 @@
 import React, { useEffect, useRef, useState } from 'react';
 import {
+  DEFAULT_SIGNED_IN_FALLBACK_AVATAR_URL,
   DEFAULT_TRANSPARENT_AVATAR_URL,
   useResolvedDefaultAvatarUrl,
+  useResolvedSignedInFallbackAvatarUrl,
 } from '../utils/profiles';
 
 export interface FallbackAvatarImgProps
@@ -18,10 +20,9 @@ export interface FallbackAvatarImgProps
 }
 
 /**
- * Renders user avatar when signed in & valid; falls back to the Admin-configured
- * default/fallback avatar (current transparent PNG or custom URL) when signed out,
- * missing, or failed to load (including Profile PIN screen & navbars), with a final
- * safety fallback to `/default-avatar.png` if a custom URL fails to load.
+ * Renders separate Signed-Out default avatar when signed out (`!isLoggedIn`)
+ * and user avatar when signed in (`isLoggedIn`), falling back to the separate
+ * Signed-In fallback avatar if the profile image is missing or fails to load.
  */
 export const FallbackAvatarImg: React.FC<FallbackAvatarImgProps> = ({
   src,
@@ -36,8 +37,16 @@ export const FallbackAvatarImg: React.FC<FallbackAvatarImgProps> = ({
   className = '',
   ...imgProps
 }) => {
-  const adminDefaultAvatar = useResolvedDefaultAvatarUrl();
-  const configuredFallback = (fallbackOverride || '').trim() || adminDefaultAvatar;
+  const signedOutDefaultAvatar = useResolvedDefaultAvatarUrl();
+  const signedInErrorFallbackAvatar = useResolvedSignedInFallbackAvatarUrl();
+
+  const builtInTerminalFallback = isLoggedIn
+    ? DEFAULT_SIGNED_IN_FALLBACK_AVATAR_URL
+    : DEFAULT_TRANSPARENT_AVATAR_URL;
+  const configuredFallback = isLoggedIn
+    ? (fallbackOverride || '').trim() || signedInErrorFallbackAvatar
+    : (fallbackOverride || '').trim() || signedOutDefaultAvatar;
+
   const cleanSrc = typeof src === 'string' ? src.trim() : '';
   const primarySrc = isLoggedIn && cleanSrc ? cleanSrc : configuredFallback;
 
@@ -56,9 +65,9 @@ export const FallbackAvatarImg: React.FC<FallbackAvatarImgProps> = ({
     ? primarySrc
     : !fallbackFailed
     ? configuredFallback
-    : DEFAULT_TRANSPARENT_AVATAR_URL;
+    : builtInTerminalFallback;
 
-  const isBuiltInDefault = activeSrc === DEFAULT_TRANSPARENT_AVATAR_URL;
+  const isBuiltInDefault = !isLoggedIn && activeSrc === DEFAULT_TRANSPARENT_AVATAR_URL;
 
   const builtInCallbackRef = useRef(onIsBuiltInDefaultChange);
   builtInCallbackRef.current = onIsBuiltInDefaultChange;
@@ -84,7 +93,7 @@ export const FallbackAvatarImg: React.FC<FallbackAvatarImgProps> = ({
       onError={(e) => {
         if (!primaryFailed && primarySrc !== configuredFallback) {
           setPrimaryFailed(true);
-        } else if (activeSrc !== DEFAULT_TRANSPARENT_AVATAR_URL) {
+        } else if (activeSrc !== builtInTerminalFallback) {
           setPrimaryFailed(true);
           setFallbackFailed(true);
         }

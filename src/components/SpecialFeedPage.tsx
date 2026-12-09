@@ -122,13 +122,14 @@ export const SpecialFeedPage: React.FC<SpecialFeedPageProps> = ({
                 onOpenDetails(show, {
                   element: e.currentTarget,
                   sourceFeedType: 'other',
-                  posterUrl: show.posterVerticalUrl || show.posterUrl || show.posterLandscapeUrl || ''
+                  posterUrl: show.mobileNormalFeed2x3Url || show.posterVerticalUrl || show.posterUrl || show.posterLandscapeUrl || ''
                 })
               }
               className="relative aspect-[2/3] rounded-lg overflow-hidden bg-[#111] shadow-md cursor-pointer border border-white/5 active:scale-95 transition-transform"
             >
               <MediaImage
-                src={show.posterVerticalUrl || show.posterUrl || show.posterLandscapeUrl || ''}
+                src={show.mobileNormalFeed2x3Url || show.posterVerticalUrl || show.posterUrl || show.posterLandscapeUrl || ''}
+                fallbackSrcs={[show.posterVerticalUrl, show.posterUrl, show.posterLandscapeUrl, show.backdropUrl]}
                 fallbackTitle={show.title}
                 fallbackClassName="w-full h-full bg-[#111] flex items-center justify-center p-2.5 text-center select-none"
                 className="w-full h-full object-cover"

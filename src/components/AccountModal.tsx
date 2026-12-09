@@ -177,6 +177,7 @@ export const AccountModal: React.FC<AccountModalProps> = ({
   const [view, setView] = useState<'account' | 'choose-avatar'>('account');
   const [selectedAvatarTemp, setSelectedAvatarTemp] = useState<string>(currentAvatar);
   const [successToast, setSuccessToast] = useState<string | null>(null);
+  const [failedSelectorAvatars, setFailedSelectorAvatars] = useState<Record<string, boolean>>({});
 
   const [adminGroups, setAdminGroups] = useState<any[]>(() => {
     try {
@@ -466,6 +467,7 @@ export const AccountModal: React.FC<AccountModalProps> = ({
                   <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 gap-3.5">
                     {group.images.map((imgUrl: string, idx: number) => {
                       const isSelected = (selectedAvatarTemp || currentAvatar) === imgUrl;
+                      const isBroken = Boolean(failedSelectorAvatars[imgUrl]);
                       return (
                         <button
                           key={idx}
@@ -476,13 +478,20 @@ export const AccountModal: React.FC<AccountModalProps> = ({
                               : 'bg-[#181920] border-white/5 hover:border-white/25 hover:bg-[#1f2029]'
                           }`}
                         >
-                          <div className="relative aspect-square w-full rounded-[4px] overflow-hidden bg-zinc-800">
-                            <img
-                              src={imgUrl}
-                              alt=""
-                              referrerPolicy="no-referrer"
-                              className="w-full h-full object-cover transition-transform duration-300 group-hover/char:scale-105"
-                            />
+                          <div className="relative aspect-square w-full rounded-[4px] overflow-hidden bg-black">
+                            {!isBroken && imgUrl && (
+                              <img
+                                src={imgUrl}
+                                alt=""
+                                referrerPolicy="no-referrer"
+                                onError={() =>
+                                  setFailedSelectorAvatars((prev) =>
+                                    prev[imgUrl] ? prev : { ...prev, [imgUrl]: true }
+                                  )
+                                }
+                                className="w-full h-full object-cover transition-transform duration-300 group-hover/char:scale-105"
+                              />
+                            )}
                             {isSelected && (
                               <div className="absolute top-1.5 right-1.5 w-5 h-5 rounded-full bg-red-600 text-white flex items-center justify-center shadow">
                                 <Check className="w-3 h-3" />
@@ -511,6 +520,7 @@ export const AccountModal: React.FC<AccountModalProps> = ({
                   <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 gap-3.5">
                     {group.characters.map((char) => {
                       const isSelected = currentAvatar === char.avatarUrl;
+                      const isBroken = Boolean(failedSelectorAvatars[char.avatarUrl]);
                       return (
                         <button
                           key={char.name}
@@ -522,13 +532,20 @@ export const AccountModal: React.FC<AccountModalProps> = ({
                           }`}
                         >
                           {/* Avatar Image Frame */}
-                          <div className="relative aspect-square w-full rounded-lg overflow-hidden bg-zinc-800 mb-2">
-                            <img
-                              src={char.avatarUrl}
-                              alt={char.name}
-                              referrerPolicy="no-referrer"
-                              className="w-full h-full object-cover transition-transform duration-300"
-                            />
+                          <div className="relative aspect-square w-full rounded-lg overflow-hidden bg-black mb-2">
+                            {!isBroken && char.avatarUrl && (
+                              <img
+                                src={char.avatarUrl}
+                                alt=""
+                                referrerPolicy="no-referrer"
+                                onError={() =>
+                                  setFailedSelectorAvatars((prev) =>
+                                    prev[char.avatarUrl] ? prev : { ...prev, [char.avatarUrl]: true }
+                                  )
+                                }
+                                className="w-full h-full object-cover transition-transform duration-300"
+                              />
+                            )}
 
                             {isSelected && (
                               <div className="absolute top-1.5 right-1.5 w-5 h-5 rounded-full bg-red-600 text-white flex items-center justify-center shadow">

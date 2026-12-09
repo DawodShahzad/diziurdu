@@ -264,18 +264,19 @@ export const MobileBottomNav: React.FC<MobileBottomNavProps> = ({
   };
 
   if (isBottomFixed) {
+    const effectiveKeyboardOffset = isHiddenBehindLock ? 0 : keyboardOffset;
     return (
       <div
         style={{
           ...(isTransparentBlur ? frostedBottomBarStyle : { border: 'none' }),
           bottom:
-            keyboardOffset > 0
-              ? `${keyboardOffset}px`
+            effectiveKeyboardOffset > 0
+              ? `${effectiveKeyboardOffset}px`
               : isOffline
               ? 'calc(50px + env(safe-area-inset-bottom))'
               : '0px'
         }}
-        className={`fixed left-0 right-0 z-[120] w-full transition-[opacity,bottom] duration-200 border-0 ${
+        className={`fixed left-0 right-0 z-[120] w-full transition-opacity duration-200 border-0 ${
           isHiddenBehindLock ? 'opacity-0 pointer-events-none' : 'opacity-100 pointer-events-auto'
         } ${
           isTransparentBlur
@@ -383,13 +384,14 @@ export const MobileBottomNav: React.FC<MobileBottomNavProps> = ({
     );
   }
 
+  const effectiveFloatingKeyboardOffset = isHiddenBehindLock ? 0 : keyboardOffset;
   return (
     <>
       {/* Broad soft edge-to-edge bottom glare behind floating mobile pill navbar */}
       <div
         aria-hidden="true"
         className={`fixed inset-x-0 h-[116px] pointer-events-none z-[115] transition-opacity duration-200 ${
-          isHiddenBehindLock || keyboardOffset > 0 ? 'opacity-0' : 'opacity-100'
+          isHiddenBehindLock || effectiveFloatingKeyboardOffset > 0 ? 'opacity-0' : 'opacity-100'
         }`}
         style={{
           bottom: isOffline ? 'calc(50px + env(safe-area-inset-bottom))' : '0px',
@@ -400,13 +402,13 @@ export const MobileBottomNav: React.FC<MobileBottomNavProps> = ({
       <div
         style={{
           bottom:
-            keyboardOffset > 0
-              ? `${keyboardOffset + 8}px`
+            effectiveFloatingKeyboardOffset > 0
+              ? `${effectiveFloatingKeyboardOffset + 8}px`
               : isOffline
               ? 'calc(64px + env(safe-area-inset-bottom))'
               : 'max(env(safe-area-inset-bottom), 16px)'
         }}
-        className={`fixed left-1/2 -translate-x-1/2 z-[120] transition-[opacity,bottom] duration-200 ${
+        className={`fixed left-1/2 -translate-x-1/2 z-[120] transition-opacity duration-200 ${
           isHiddenBehindLock ? 'opacity-0 pointer-events-none' : 'opacity-100 pointer-events-auto'
         }`}
       >

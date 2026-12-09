@@ -59,6 +59,10 @@ interface ShowCardProps {
   directPlayOnClick?: boolean;
   customPopoutPreviewUrl?: string;
   onPrimaryImageLoad?: () => void;
+  desktopTallCardShowLogo?: boolean;
+  desktopTallCardLogoPosition?: 'top' | 'top_center' | 'center' | 'bottom_center' | 'bottom';
+  mobileTallCardShowLogo?: boolean;
+  mobileTallCardLogoPosition?: 'top' | 'top_center' | 'center' | 'bottom_center' | 'bottom';
 }
 
 // Track scrolling state so pointer changes to arrow cursor and cards don't pop out when scrolling
@@ -239,7 +243,11 @@ export const ShowCard: React.FC<ShowCardProps> = ({
   showOverlayLogoOnCard = false,
   directPlayOnClick = false,
   customPopoutPreviewUrl,
-  onPrimaryImageLoad
+  onPrimaryImageLoad,
+  desktopTallCardShowLogo = false,
+  desktopTallCardLogoPosition = 'bottom',
+  mobileTallCardShowLogo = false,
+  mobileTallCardLogoPosition = 'bottom'
 }) => {
   const reportedPrimaryLoadRef = useRef<boolean>(false);
   const handlePrimaryMediaReady = useCallback(() => {
@@ -409,7 +417,7 @@ export const ShowCard: React.FC<ShowCardProps> = ({
         activeVideo.duration > 1 &&
         candidateTime >= activeVideo.duration - 0.5
     );
-    if (!hasEnded && candidateTime > 0.25) {
+    if (!hasEnded && candidateTime >= 12) {
       recordMoreInfoPreviewTime(show.id, candidateTime);
       notifyPreviewStarted(getMoreInfoPreviewKey(show.id));
     }
@@ -848,7 +856,7 @@ export const ShowCard: React.FC<ShowCardProps> = ({
           opacity: 1,
           borderRadius: '12px',
           transition:
-            'transform 360ms cubic-bezier(0.22, 1, 0.36, 1), border-radius 320ms ease'
+            'transform 430ms cubic-bezier(0.22, 1, 0.36, 1), border-radius 380ms ease'
         });
       });
     });
@@ -1104,9 +1112,10 @@ export const ShowCard: React.FC<ShowCardProps> = ({
       setExpandedWidth(null);
       if (!isSwitchingToAnother) {
         onHoverPreviewEnd?.();
+        onPopoutViewClose?.();
       }
     },
-    [cancelStretchHover, cardInstanceId, onHoverPreviewEnd, saveCurrentPreviewTime]
+    [cancelStretchHover, cardInstanceId, onHoverPreviewEnd, onPopoutViewClose, saveCurrentPreviewTime]
   );
 
   useEffect(() => {
@@ -1195,6 +1204,7 @@ export const ShowCard: React.FC<ShowCardProps> = ({
     globalActiveStretchedIndex = myIndex;
     globalActiveStretchedFeedEl = feedStrip;
     onHoverPreviewStart?.();
+    onPopoutViewOpen?.();
     isHoveredRef.current = true;
     isCollapsingStretchRef.current = false;
     setIsHovered(true);
@@ -1887,10 +1897,106 @@ export const ShowCard: React.FC<ShowCardProps> = ({
     [show, watchProgress]
   );
 
-  const verticalPosterSrc =
-    (isStretchable || aspectRatio === '9:16')
-      ? show.poster9x16Url || show.poster9x16Urls?.[0] || show.poster1x2Url || show.posterVerticalUrl || show.posterLandscapeUrl || show.backdropUrl
-      : show.posterVerticalUrl || show.posterLandscapeUrl || show.backdropUrl;
+  const verticalPosterSrc = isMobileDevice
+    ? isStretchable || aspectRatio === '9:16'
+      ? customPosterUrl ||
+        show.mobile1x2PosterUrl ||
+        show.mobileTallStretchPosterUrl ||
+        show.poster1x2Url ||
+        show.poster1x2Urls?.[0] ||
+        show.poster9x16Url ||
+        show.poster9x16Urls?.[0] ||
+        show.posterVerticalUrl ||
+        show.posterLandscapeUrl ||
+        show.backdropUrl
+      : customPosterUrl ||
+        show.mobileNormalFeed2x3Url ||
+        show.posterVerticalUrl ||
+        show.posterUrl ||
+        show.posterLandscapeUrl ||
+        show.backdropUrl
+    : isStretchable || aspectRatio === '9:16'
+    ? customPosterUrl ||
+      show.stretchableFeedPoster9x16Url ||
+      show.poster9x16Url ||
+      show.poster9x16Urls?.[0] ||
+      show.poster1x2Url ||
+      show.posterVerticalUrl ||
+      show.posterLandscapeUrl ||
+      show.backdropUrl
+    : customPosterUrl || show.posterVerticalUrl || show.posterLandscapeUrl || show.backdropUrl;
+
+  const showTallCardPngLogo = isMobileDevice ? Boolean(mobileTallCardShowLogo) : Boolean(desktopTallCardShowLogo);
+  const tallCardPngLogoPos = isMobileDevice
+    ? mobileTallCardLogoPosition || 'bottom'
+    : desktopTallCardLogoPosition || 'bottom';
+  const tallCardLogoPosClass =
+    tallCardPngLogoPos === 'top'
+      ? 'top-3'
+      : tallCardPngLogoPos === 'top_center'
+      ? 'top-[22%]'
+      : tallCardPngLogoPos === 'center'
+      ? 'top-1/2 -translate-y-1/2'
+      : tallCardPngLogoPos === 'bottom_center'
+      ? 'bottom-[22%]'
+      : 'bottom-3.5';
+
+  const renderTallCardPngLogoOverlay = () => {
+    if (!showTallCardPngLogo) return null;
+    return (
+      <div
+        className={`absolute inset-x-4 sm:inset-x-5 ${tallCardLogoPosClass} z-20 flex justify-center pointer-events-none select-none`}
+      >
+        <div className="relative w-full aspect-[2.5/1] overflow-hidden">
+          <ShowTitleLogo
+            show={show}
+            fillContainer={true}
+            align="center"
+            isSmall={true}
+            fallbackSize="xs"
+            className="drop-shadow-[0_2px_10px_rgba(0,0,0,0.88)]"
+          />
+        </div>
+      </div>
+    );
+  };
+
+  const renderCollapsedStretchableLogoOverlay = () => {
+    if (show.stretchCollapsedShowLogo) {
+      const sideSpacing = Math.max(0, Number(show.stretchCollapsedLogoSideSpacing ?? 16));
+      const anchor = show.stretchCollapsedLogoAnchor || 'bottom';
+      const vertSpacing = Number(
+        show.stretchCollapsedLogoVerticalSpacing ?? (anchor === 'center' ? 0 : 16)
+      );
+      const posStyle: React.CSSProperties = {
+        left: `${sideSpacing}px`,
+        right: `${sideSpacing}px`,
+        ...(anchor === 'top'
+          ? { top: `${vertSpacing}px` }
+          : anchor === 'center'
+          ? { top: '50%', transform: `translateY(calc(-50% + ${vertSpacing}px))` }
+          : { bottom: `${vertSpacing}px` })
+      };
+      return (
+        <div
+          style={posStyle}
+          className="absolute z-20 flex justify-center pointer-events-none select-none"
+        >
+          <div className="relative w-full aspect-[2.5/1] overflow-hidden">
+            <ShowTitleLogo
+              show={show}
+              fillContainer={true}
+              align="center"
+              isSmall={true}
+              fallbackSize="xs"
+              className="drop-shadow-[0_2px_10px_rgba(0,0,0,0.88)]"
+            />
+          </div>
+        </div>
+      );
+    }
+    return renderTallCardPngLogoOverlay();
+  };
 
   const buildOriginMeta = useCallback((): DetailsOriginMeta => {
     const thumbEl =
@@ -2106,6 +2212,7 @@ export const ShowCard: React.FC<ShowCardProps> = ({
                   }}
                   className="w-full h-full object-cover select-none"
                 />
+                {renderCollapsedStretchableLogoOverlay()}
               </div>
 
               {/* Layer 2: 16:9 Backdrop media container left-pinned at full expanded dimensions (reveals without moving/zooming) */}
@@ -2360,6 +2467,7 @@ export const ShowCard: React.FC<ShowCardProps> = ({
                 }}
                 className="w-full h-full object-cover"
               />
+              {!isShortLandscapeMobile && renderTallCardPngLogoOverlay()}
               {showTop10Badge && (
                 <div className="absolute top-0 left-0 z-10 pointer-events-none">
                   <div className="bg-[#e50914] text-white w-6 pt-0.5 pb-0.5 rounded-br-[4px] shadow-md flex flex-col items-center justify-center leading-none select-none">

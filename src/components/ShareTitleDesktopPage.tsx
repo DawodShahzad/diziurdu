@@ -309,6 +309,7 @@ export const ShareTitleDesktopPage: React.FC<ShareTitleDesktopPageProps> = ({
     setIsInactive(false);
     setIsScrolledDown(false);
     setLogoScrollProgress(0);
+    hasReturnedFromPlayerRef.current = false;
     const scroller = getOverlayScroller();
     if (scroller) {
       scroller.scrollTo({ top: 0, behavior: 'instant' });
@@ -340,6 +341,7 @@ export const ShareTitleDesktopPage: React.FC<ShareTitleDesktopPageProps> = ({
   const pendingResumeTimeRef = useRef<number>(getResumableMoreInfoPreviewTime(show.id));
   const prevFullPlayerOpenRef = useRef<boolean>(isFullPlayerOpen);
   const pausedByFullPlayerRef = useRef<boolean>(false);
+  const hasReturnedFromPlayerRef = useRef<boolean>(false);
 
   const episodesRowRef = useRef<HTMLDivElement>(null);
   const [canScrollLeft, setCanScrollLeft] = useState<boolean>(false);
@@ -457,10 +459,17 @@ export const ShareTitleDesktopPage: React.FC<ShareTitleDesktopPageProps> = ({
     const resumable = getResumableMoreInfoPreviewTime(show.id);
     pendingResumeTimeRef.current = resumable;
 
-    if (!previewVideoUrl || isPreviewEndedRef.current || isPaused || isFullPlayerOpen) return;
+    if (hasReturnedFromPlayerRef.current || !previewVideoUrl || isPreviewEndedRef.current || isPaused || isFullPlayerOpen) return;
     const delayMs = resumable > 0.25 ? 500 : 4000;
     const previewTimer = window.setTimeout(() => {
-      if (!isPreviewEndedRef.current && !isFullPlayerOpen && !isPausedRef.current && !document.hidden && getScrollTop() <= 4) {
+      if (
+        !hasReturnedFromPlayerRef.current &&
+        !isPreviewEndedRef.current &&
+        !isFullPlayerOpen &&
+        !isPausedRef.current &&
+        !document.hidden &&
+        getScrollTop() <= 4
+      ) {
         setShouldStartPreview(true);
       }
     }, delayMs);
@@ -489,6 +498,7 @@ export const ShareTitleDesktopPage: React.FC<ShareTitleDesktopPageProps> = ({
     } else if (pausedByExternalOverlayRef.current && !isFullPlayerOpen && !document.hidden) {
       pausedByExternalOverlayRef.current = false;
       if (
+        !hasReturnedFromPlayerRef.current &&
         shouldStartPreview &&
         !isUserPausedPreviewRef.current &&
         !isPreviewEndedRef.current &&
@@ -511,65 +521,39 @@ export const ShareTitleDesktopPage: React.FC<ShareTitleDesktopPageProps> = ({
     };
   }, [show.id]);
 
-  // Pause preview when user opens episode/movie full player; resume from exact saved time on return
+  // Stop hero preview when opening episode/movie full player; on return keep ONLY top image (no preview play or resume)
   useEffect(() => {
     if (isFullPlayerOpen) {
       const v = videoRef.current;
-      if (v) {
-        if (v.currentTime > 0.25 && !v.ended) {
-          recordMoreInfoPreviewTime(show.id, v.currentTime);
-          pendingResumeTimeRef.current = v.currentTime;
-        }
-        if (!v.paused) {
-          pausedByFullPlayerRef.current = true;
-          v.pause();
-        }
+      if (v && !v.paused) {
+        v.pause();
       }
+      pausedByFullPlayerRef.current = false;
+      pendingResumeTimeRef.current = 0;
+      clearMoreInfoPreviewTime(show.id);
+      setShouldStartPreview(false);
       setIsVideoPlaying(false);
       setIsInactive(false);
     } else if (prevFullPlayerOpenRef.current && !isFullPlayerOpen) {
-      const savedSec = getResumableMoreInfoPreviewTime(show.id);
-      const shouldResume =
-        (pausedByFullPlayerRef.current || savedSec > 0.25) &&
-        !isUserPausedPreviewRef.current &&
-        !isPreviewEndedRef.current &&
-        Boolean(previewVideoUrl);
+      hasReturnedFromPlayerRef.current = true;
       pausedByFullPlayerRef.current = false;
-
-      if (shouldResume) {
-        if (savedSec > 0.25) {
-          pendingResumeTimeRef.current = savedSec;
-        }
-        if (getScrollTop() <= 4) {
-          isPausedByScrollRef.current = false;
-          setIsPausedByScroll(false);
-          if (videoRef.current && shouldStartPreview) {
-            try {
-              if (
-                pendingResumeTimeRef.current > 0.25 &&
-                Math.abs(videoRef.current.currentTime - pendingResumeTimeRef.current) > 0.5
-              ) {
-                const dur = videoRef.current.duration;
-                videoRef.current.currentTime =
-                  Number.isFinite(dur) && dur > 1
-                    ? Math.min(pendingResumeTimeRef.current, Math.max(0, dur - 0.5))
-                    : pendingResumeTimeRef.current;
-              }
-              pendingResumeTimeRef.current = 0;
-            } catch {}
-            videoRef.current.play().catch(() => {});
-          } else {
-            setShouldStartPreview(true);
-          }
-        } else {
-          // User returned while scrolled down: keep paused until scrolled all the way to full top
-          isPausedByScrollRef.current = true;
-          setIsPausedByScroll(true);
-        }
+      pendingResumeTimeRef.current = 0;
+      clearMoreInfoPreviewTime(show.id);
+      isUserPausedPreviewRef.current = false;
+      setIsUserPausedPreview(false);
+      setShowBackdropOverPaused(false);
+      setShouldStartPreview(false);
+      setIsVideoPlaying(false);
+      setIsInactive(false);
+      if (videoRef.current) {
+        try {
+          videoRef.current.pause();
+          videoRef.current.currentTime = 0;
+        } catch {}
       }
     }
     prevFullPlayerOpenRef.current = isFullPlayerOpen;
-  }, [isFullPlayerOpen, show.id, previewVideoUrl, shouldStartPreview]);
+  }, [isFullPlayerOpen, show.id]);
 
   // Handle user activity / cursor pointer movement:
   // Inactivity countdown ONLY runs while preview video is actively playing at top of page!
@@ -695,6 +679,7 @@ export const ShareTitleDesktopPage: React.FC<ShareTitleDesktopPageProps> = ({
           window.clearTimeout(inactivityTimerRef.current);
         }
         if (
+          !hasReturnedFromPlayerRef.current &&
           isPausedByScrollRef.current &&
           !isUserPausedPreviewRef.current &&
           !isFullPlayerOpen &&
@@ -731,6 +716,7 @@ export const ShareTitleDesktopPage: React.FC<ShareTitleDesktopPageProps> = ({
         setIsVideoPlaying(false);
         setIsInactive(false);
       } else if (
+        !hasReturnedFromPlayerRef.current &&
         shouldStartPreview &&
         !isPreviewEndedRef.current &&
         !isPausedByScrollRef.current &&
@@ -1593,11 +1579,11 @@ export const ShareTitleDesktopPage: React.FC<ShareTitleDesktopPageProps> = ({
                       key={ep.id}
                       data-episode-card="true"
                       onClick={() => onPlayShow(show, ep)}
-                      className="group/ep w-[calc((100vw-20px)/2.12)] sm:w-[265px] md:w-[290px] lg:w-[calc((100vw-112px)/4.05)] max-w-[340px] shrink-0 cursor-pointer flex flex-col gap-2 rounded-[6px] md:rounded-[10px] border-0 select-none"
+                      className="group/ep w-[calc((100vw-20px)/2.12)] sm:w-[265px] md:w-[290px] lg:w-[calc((100vw-112px)/4.05)] max-w-[340px] shrink-0 cursor-pointer flex flex-col gap-2 rounded-[6px] md:rounded-[10px] border-0 select-none [transform:translateZ(0)]"
                     >
                       <div
                         data-episode-thumb="true"
-                        className="relative aspect-video w-full rounded-[6px] md:rounded-[10px] overflow-hidden bg-zinc-900 border-0"
+                        className="relative aspect-video w-full rounded-[6px] md:rounded-[10px] overflow-hidden bg-zinc-900 border-0 isolate [transform:translateZ(0)]"
                       >
                         <MediaImage
                           src={ep.thumbnailUrl}
@@ -1606,10 +1592,10 @@ export const ShareTitleDesktopPage: React.FC<ShareTitleDesktopPageProps> = ({
                           className="w-full h-full object-cover"
                         />
 
-                        {/* Centered Transparent Play Icon on Hover */}
-                        <div className="absolute inset-0 z-20 flex items-center justify-center opacity-0 group-hover/ep:opacity-100 transition-opacity duration-200 pointer-events-none">
-                          <div className="w-11 h-11 rounded-full bg-black/45 backdrop-blur-xs flex items-center justify-center text-white shadow-lg">
-                            <svg className="w-5 h-5 fill-current ml-0.5" viewBox="0 0 24 24">
+                        {/* Centered White-Border Play Button & Card Dulling Overlay on Hover (matches Trailer card) */}
+                        <div className="absolute inset-0 z-20 bg-black/25 flex items-center justify-center opacity-0 group-hover/ep:opacity-100 transition-opacity duration-200 pointer-events-none">
+                          <div className="w-11 h-11 rounded-full border-2 border-white bg-black/55 flex items-center justify-center shadow-lg">
+                            <svg className="w-4.5 h-4.5 fill-white text-white ml-0.5" viewBox="0 0 24 24">
                               <polygon points="6,4 20,12 6,20" />
                             </svg>
                           </div>
@@ -1623,11 +1609,11 @@ export const ShareTitleDesktopPage: React.FC<ShareTitleDesktopPageProps> = ({
                                 background: 'linear-gradient(to top, rgba(0,0,0,0.65) 0%, rgba(0,0,0,0.18) 65%, transparent 100%)'
                               }}
                             />
-                            {/* Episode Number bottom-left & Duration bottom-right with tighter bottom padding */}
-                            <span className="absolute bottom-1 left-2.5 z-20 pointer-events-none text-3xl sm:text-[34px] font-semibold text-white leading-none tracking-tight drop-shadow-[0_2px_6px_rgba(0,0,0,0.85)]">
+                            {/* Episode Number bottom-left & Duration bottom-right composited cleanly inside card with zero lag */}
+                            <span className="absolute bottom-1 left-2.5 z-20 pointer-events-none text-3xl sm:text-[34px] font-semibold text-white leading-none tracking-tight [text-shadow:0_2px_6px_rgba(0,0,0,0.85)]">
                               {ep.episodeNumber}
                             </span>
-                            <span className="absolute bottom-1 right-2.5 z-20 pointer-events-none text-sm sm:text-[14.5px] font-medium text-white leading-tight drop-shadow-[0_2px_4px_rgba(0,0,0,0.95)]">
+                            <span className="absolute bottom-1 right-2.5 z-20 pointer-events-none text-sm sm:text-[14.5px] font-medium text-white leading-tight [text-shadow:0_2px_4px_rgba(0,0,0,0.95)]">
                               {ep.duration || '48m'}
                             </span>
                           </>
@@ -1635,13 +1621,13 @@ export const ShareTitleDesktopPage: React.FC<ShareTitleDesktopPageProps> = ({
                           <>
                             <div className="absolute bottom-1.5 left-2.5 z-20 pointer-events-none flex items-center justify-center">
                               <svg
-                                className="w-4 h-4 fill-white text-white drop-shadow-[0_2px_4px_rgba(0,0,0,0.95)]"
+                                className="w-4 h-4 fill-white text-white"
                                 viewBox="0 0 24 24"
                               >
                                 <polygon points="6,4 20,12 6,20" />
                               </svg>
                             </div>
-                            <span className="absolute bottom-1 right-2.5 z-20 pointer-events-none text-sm sm:text-[14.5px] font-medium text-white leading-tight drop-shadow-[0_2px_4px_rgba(0,0,0,0.95)]">
+                            <span className="absolute bottom-1 right-2.5 z-20 pointer-events-none text-sm sm:text-[14.5px] font-medium text-white leading-tight [text-shadow:0_2px_4px_rgba(0,0,0,0.95)]">
                               {ep.duration || '48m'}
                             </span>
                           </>

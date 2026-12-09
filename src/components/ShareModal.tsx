@@ -179,7 +179,6 @@ export const ShareModal: React.FC<ShareModalProps> = ({
       setMeta('property', 'og:image', targetOgImg);
       setMeta('property', 'og:image:url', targetOgImg);
       setMeta('property', 'og:image:secure_url', targetOgImg);
-      setMeta('property', 'og:image:type', 'image/jpeg');
       setMeta('name', 'twitter:image', targetOgImg);
     }
     setMeta('property', 'og:url', shareUrl);

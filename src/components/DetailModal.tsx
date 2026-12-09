@@ -211,9 +211,14 @@ export const DetailModal: React.FC<DetailModalProps> = ({
   const [selectedSeasonNumber, setSelectedSeasonNumber] = useState<number>(defaultSeasonNumber);
   const [selectedEpisode, setSelectedEpisode] = useState<Episode | null>(initialFoundEpisode);
 
+  const lastInitSeasonKeyRef = useRef<string>('');
   useEffect(() => {
-    setSelectedSeasonNumber(defaultSeasonNumber);
-  }, [show.id, defaultSeasonNumber]);
+    const key = `${show.id}:${initialEpisodeId || ''}`;
+    if (lastInitSeasonKeyRef.current !== key) {
+      lastInitSeasonKeyRef.current = key;
+      setSelectedSeasonNumber(defaultSeasonNumber);
+    }
+  }, [show.id, initialEpisodeId, defaultSeasonNumber]);
   const [activePlaybackSource, setActivePlaybackSource] = useState<'trailer' | 'episode' | 'clip'>(
     initialVideoMode === 'episode' && initialFoundEpisode ? 'episode' : 'trailer'
   );
@@ -253,6 +258,35 @@ export const DetailModal: React.FC<DetailModalProps> = ({
   const [customVideoUrl, setCustomVideoUrl] = useState<string | null>(
     initialFoundTrailer ? initialFoundTrailer.videoUrl : null
   );
+
+  // Video URL to play in top hero preview:
+  // Previews MUST NEVER play an episode stream; always play official trailer / preview video only.
+  const currentVideoSrc = useMemo(() => {
+    if (customVideoUrl) return customVideoUrl;
+
+    const isValidDirectVideo = (url?: string) =>
+      Boolean(
+        url &&
+        !url.includes('youtube.com') &&
+        !url.includes('youtu.be') &&
+        !url.includes('dailymotion.com') &&
+        !url.includes('dai.ly')
+      );
+
+    if (isValidDirectVideo(show.detailPreviewUrl)) {
+      return show.detailPreviewUrl;
+    }
+    if (isValidDirectVideo(show.popoutPreviewUrl)) {
+      return show.popoutPreviewUrl;
+    }
+    if (isValidDirectVideo(show.trailerUrl)) {
+      return show.trailerUrl;
+    }
+    if (isValidDirectVideo(show.hoverPreviewUrl)) {
+      return show.hoverPreviewUrl;
+    }
+    return '';
+  }, [customVideoUrl, show.detailPreviewUrl, show.popoutPreviewUrl, show.trailerUrl, show.hoverPreviewUrl]);
 
   // Audio & Like states
   const [localMuted, setLocalMuted] = useState<boolean>(false);
@@ -374,8 +408,20 @@ export const DetailModal: React.FC<DetailModalProps> = ({
   const hasEpisodes =
     show.type === 'series' &&
     show.isAvailable !== false &&
-    seasons.length > 0 &&
-    seasons[0].episodes.length > 0;
+    seasons.some((s) => s.episodes && s.episodes.length > 0);
+  const isAvailableMovie = show.type === 'movie' && show.isAvailable !== false;
+
+  const getDefaultMobileTab = (targetShow: Show): 'episodes' | 'trailers' | 'moreLikeThis' => {
+    const hasAvailEpisodes =
+      targetShow.type === 'series' &&
+      targetShow.isAvailable !== false &&
+      Boolean(targetShow.seasons?.some((s) => s.episodes && s.episodes.length > 0));
+    if (hasAvailEpisodes) return 'episodes';
+    if (targetShow.type === 'movie' && targetShow.isAvailable !== false) {
+      return 'moreLikeThis';
+    }
+    return 'trailers';
+  };
 
   const hasWhereToWatch = Boolean(
     adminSettings.enableWhereToWatch &&
@@ -385,7 +431,7 @@ export const DetailModal: React.FC<DetailModalProps> = ({
   );
 
   const [mobileActiveTab, setMobileActiveTab] = useState<'episodes' | 'trailers' | 'moreLikeThis'>(
-    hasEpisodes ? 'episodes' : 'trailers'
+    () => getDefaultMobileTab(show)
   );
   const [isMobileInfoPageOpen, setIsMobileInfoPageOpen] = useState<boolean>(false);
   const [isMobileSeasonDropdownOpen, setIsMobileSeasonDropdownOpen] = useState<boolean>(false);
@@ -467,6 +513,10 @@ export const DetailModal: React.FC<DetailModalProps> = ({
   const mobileSavedTimeRef = useRef<number>(getResumableMoreInfoPreviewTime(show.id));
   const pendingDesktopResumeTimeRef = useRef<number>(getResumableMoreInfoPreviewTime(show.id));
   const mobilePausedByFullPlayerRef = useRef<boolean>(false);
+  const mobileShouldResumeOnReturnRef = useRef<boolean>(false);
+  const mobilePendingReturnPlayRef = useRef<boolean>(false);
+  const mobileReturnWindowUntilRef = useRef<number>(0);
+  const mobileReturnResumeTimerRef = useRef<number | null>(null);
   const mobilePreviewReadyRef = useRef<boolean>(false);
   const mobileAutoplayCanceledRef = useRef<boolean>(false);
   const mobileAutoplay2sTimerRef = useRef<number | null>(null);
@@ -512,9 +562,17 @@ export const DetailModal: React.FC<DetailModalProps> = ({
     }
   };
 
+  const clearMobileReturnResumeTimer = () => {
+    if (mobileReturnResumeTimerRef.current) {
+      window.clearTimeout(mobileReturnResumeTimerRef.current);
+      mobileReturnResumeTimerRef.current = null;
+    }
+  };
+
   useEffect(() => {
     return () => {
       clearMobileAutoplayTimers();
+      clearMobileReturnResumeTimer();
       clearMobileControlsTimer();
       clearMobilePausePosterTimer();
       if (mobileTapFlashTimerRef.current) {
@@ -1432,26 +1490,39 @@ export const DetailModal: React.FC<DetailModalProps> = ({
     if (v) {
       if (hasMobileVideoFrame && v.readyState < 3) {
         setIsMobileTrailerLoading(true);
+      } else if (v.readyState < 2) {
+        setIsMobileTrailerLoading(true);
       } else {
         setIsMobileTrailerLoading(false);
       }
-      if (mobileSavedTimeRef.current > 0 && Math.abs(v.currentTime - mobileSavedTimeRef.current) > 0.25) {
+      if (v.readyState >= 1 && mobileSavedTimeRef.current > 0.25 && Math.abs(v.currentTime - mobileSavedTimeRef.current) > 0.25) {
         try {
-          v.currentTime = mobileSavedTimeRef.current;
+          const dur = v.duration;
+          v.currentTime =
+            Number.isFinite(dur) && dur > 1
+              ? Math.min(mobileSavedTimeRef.current, Math.max(0, dur - 0.5))
+              : mobileSavedTimeRef.current;
         } catch {}
       }
+      const syncPendingReturnFlag = () => {
+        if (Date.now() >= mobileReturnWindowUntilRef.current) {
+          mobilePendingReturnPlayRef.current = false;
+        }
+      };
       v.muted = isMobileTrailerMuted;
       v.play().then(() => {
+        syncPendingReturnFlag();
         setIsMobileTrailerLoading(false);
         setIsMobileTrailerPlaying(true);
       }).catch(() => {
         v.muted = true;
         setIsMobileTrailerMuted(true);
         v.play().then(() => {
+          syncPendingReturnFlag();
           setIsMobileTrailerLoading(false);
           setIsMobileTrailerPlaying(true);
         }).catch(() => {
-          setIsMobileTrailerLoading(false);
+          setIsMobileTrailerLoading(v.readyState < 2);
           setIsMobileTrailerPlaying(false);
         });
       });
@@ -1496,9 +1567,14 @@ export const DetailModal: React.FC<DetailModalProps> = ({
         setIsMobileTrailerPlaying(false);
       });
     } else {
+      mobilePendingReturnPlayRef.current = false;
+      mobileReturnWindowUntilRef.current = 0;
+      clearMobileReturnResumeTimer();
       clearMobilePausePosterTimer();
       setShowPosterAfterPause(false);
-      mobileSavedTimeRef.current = v.currentTime;
+      if (v.currentTime > 0.25) {
+        mobileSavedTimeRef.current = v.currentTime;
+      }
       v.pause();
       setIsMobileTrailerPlaying(false);
       setIsMobileTrailerLoading(false);
@@ -1571,13 +1647,18 @@ export const DetailModal: React.FC<DetailModalProps> = ({
         { id: 'trailers' as const, label: 'Trailers' },
         { id: 'moreLikeThis' as const, label: 'More Like This' },
       ];
+    } else if (isAvailableMovie) {
+      return [
+        { id: 'moreLikeThis' as const, label: 'More Like This' },
+        { id: 'trailers' as const, label: 'Trailers' },
+      ];
     } else {
       return [
         { id: 'trailers' as const, label: 'Trailers' },
         { id: 'moreLikeThis' as const, label: 'More Like This' },
       ];
     }
-  }, [hasEpisodes]);
+  }, [hasEpisodes, isAvailableMovie]);
 
   // Smooth horizontal touch-swipe switching across mobile tabs (Episodes <-> Trailers <-> More Like This)
   const [mobileTabSwipeOffset, setMobileTabSwipeOffset] = useState<number>(0);
@@ -1783,6 +1864,7 @@ export const DetailModal: React.FC<DetailModalProps> = ({
 
   const prevFullPlayerOpenRef = useRef(isFullPlayerOpen);
   const isPausedByTabRef = useRef<boolean>(false);
+  const hasReturnedFromPlayerRef = useRef<boolean>(false);
 
   // Save current More Info preview timestamp on unmount (e.g., closing modal or navigating back)
   useEffect(() => {
@@ -1818,70 +1900,74 @@ export const DetailModal: React.FC<DetailModalProps> = ({
     }
   }, [isFullPlayerOpen]);
 
-  // When fullscreen player opens, immediately pause video preview and remember exact timestamp.
-  // When coming back from fullscreen player to More Info page, resume the preview from where it left off!
+  // When fullscreen player opens, stop video preview; when returning from episode/player to More Info, keep ONLY top image (no preview play or resume).
   useEffect(() => {
     if (isFullPlayerOpen) {
+      clearMobileAutoplayTimers();
+      clearMobileReturnResumeTimer();
+      clearMobilePausePosterTimer();
+      pausedByExternalOverlayRef.current = false;
+      mobilePausedByFullPlayerRef.current = false;
+      mobileShouldResumeOnReturnRef.current = false;
+      mobilePendingReturnPlayRef.current = false;
+      mobileReturnWindowUntilRef.current = 0;
+      mobileAutoplayCanceledRef.current = true;
+      pendingDesktopResumeTimeRef.current = 0;
+      mobileSavedTimeRef.current = 0;
+      clearMoreInfoPreviewTime(show.id);
       if (videoRef.current) {
-        if (videoRef.current.currentTime > 0.25 && !videoRef.current.ended) {
-          recordMoreInfoPreviewTime(show.id, videoRef.current.currentTime);
-          pendingDesktopResumeTimeRef.current = videoRef.current.currentTime;
-        }
-        videoRef.current.pause();
+        try {
+          videoRef.current.pause();
+        } catch {}
       }
+      setShouldLoadPreview(false);
       setIsVideoPlaying(false);
-
       if (mobileVideoRef.current) {
-        if (mobileVideoRef.current.currentTime > 0.25 && !mobileVideoRef.current.ended) {
-          mobileSavedTimeRef.current = mobileVideoRef.current.currentTime;
-          recordMoreInfoPreviewTime(show.id, mobileVideoRef.current.currentTime);
-        }
-        if (!mobileVideoRef.current.paused) {
-          mobilePausedByFullPlayerRef.current = true;
+        try {
           mobileVideoRef.current.pause();
-          setIsMobileTrailerPlaying(false);
-        }
+        } catch {}
       }
+      setHasStartedTrailer(false);
+      setHasMobileVideoFrame(false);
+      setIsMobileTrailerPlaying(false);
+      setIsMobileTrailerLoading(false);
+      setShowPosterAfterPause(false);
     } else if (prevFullPlayerOpenRef.current && !isFullPlayerOpen) {
-      // User watched episode/movie and returned to More Info: resume preview from saved position
-      const savedSec = getResumableMoreInfoPreviewTime(show.id);
-      if (isMobileLayout) {
-        if (savedSec > 0.25) {
-          mobileSavedTimeRef.current = savedSec;
-        }
-        if ((mobilePausedByFullPlayerRef.current || savedSec > 0.25) && !isMobileTrailerEnded && currentVideoSrc) {
-          mobilePausedByFullPlayerRef.current = false;
-          handleStartMobileTrailer(undefined, true);
-        } else {
-          mobilePausedByFullPlayerRef.current = false;
-        }
-      } else if (!isPreviewEndedRef.current) {
-        if (savedSec > 0.25) {
-          pendingDesktopResumeTimeRef.current = savedSec;
-        }
-        setShouldLoadPreview(true);
-        if (videoRef.current && !isPausedByScrollRef.current) {
-          try {
-            if (
-              pendingDesktopResumeTimeRef.current > 0.25 &&
-              Math.abs(videoRef.current.currentTime - pendingDesktopResumeTimeRef.current) > 0.5
-            ) {
-              const dur = videoRef.current.duration;
-              videoRef.current.currentTime =
-                Number.isFinite(dur) && dur > 1
-                  ? Math.min(pendingDesktopResumeTimeRef.current, Math.max(0, dur - 0.5))
-                  : pendingDesktopResumeTimeRef.current;
-            }
-            pendingDesktopResumeTimeRef.current = 0;
-          } catch {}
-          videoRef.current.play().then(() => {
-            setIsVideoPlaying(true);
-          }).catch(() => {});
-        }
+      hasReturnedFromPlayerRef.current = true;
+      pausedByExternalOverlayRef.current = false;
+      mobilePausedByFullPlayerRef.current = false;
+      mobileShouldResumeOnReturnRef.current = false;
+      mobilePendingReturnPlayRef.current = false;
+      mobileReturnWindowUntilRef.current = 0;
+      mobileAutoplayCanceledRef.current = true;
+      pendingDesktopResumeTimeRef.current = 0;
+      mobileSavedTimeRef.current = 0;
+      clearMoreInfoPreviewTime(show.id);
+      clearMobileAutoplayTimers();
+      clearMobileReturnResumeTimer();
+      clearMobilePausePosterTimer();
+      setShouldLoadPreview(false);
+      setIsVideoPlaying(false);
+      setHasStartedTrailer(false);
+      setHasMobileVideoFrame(false);
+      setIsMobileTrailerPlaying(false);
+      setIsMobileTrailerLoading(false);
+      setShowPosterAfterPause(false);
+      if (videoRef.current) {
+        try {
+          videoRef.current.pause();
+          videoRef.current.currentTime = 0;
+        } catch {}
+      }
+      if (mobileVideoRef.current) {
+        try {
+          mobileVideoRef.current.pause();
+          mobileVideoRef.current.currentTime = 0;
+        } catch {}
       }
     }
     prevFullPlayerOpenRef.current = isFullPlayerOpen;
-  }, [isFullPlayerOpen, isMobileLayout, show.id]);
+  }, [isFullPlayerOpen, show.id]);
 
   // Sync mute state to video element
   useEffect(() => {
@@ -1899,7 +1985,9 @@ export const DetailModal: React.FC<DetailModalProps> = ({
         previewTimerRef.current = null;
       }
       if (videoRef.current && !videoRef.current.paused) {
-        pausedByExternalOverlayRef.current = true;
+        if (!isFullPlayerOpen) {
+          pausedByExternalOverlayRef.current = true;
+        }
         if (videoRef.current.currentTime > 0.25 && !videoRef.current.ended) {
           recordMoreInfoPreviewTime(show.id, videoRef.current.currentTime);
           pendingDesktopResumeTimeRef.current = videoRef.current.currentTime;
@@ -1908,7 +1996,9 @@ export const DetailModal: React.FC<DetailModalProps> = ({
       }
       setIsVideoPlaying(false);
       if (mobileVideoRef.current && !mobileVideoRef.current.paused) {
-        pausedByExternalOverlayRef.current = true;
+        if (!isFullPlayerOpen) {
+          pausedByExternalOverlayRef.current = true;
+        }
         if (mobileVideoRef.current.currentTime > 0.25 && !mobileVideoRef.current.ended) {
           mobileSavedTimeRef.current = mobileVideoRef.current.currentTime;
           recordMoreInfoPreviewTime(show.id, mobileVideoRef.current.currentTime);
@@ -1918,6 +2008,7 @@ export const DetailModal: React.FC<DetailModalProps> = ({
       }
     } else if (pausedByExternalOverlayRef.current && !isFullPlayerOpen && !document.hidden) {
       pausedByExternalOverlayRef.current = false;
+      if (hasReturnedFromPlayerRef.current) return;
       if (isMobileLayout) {
         if (!isMobileTrailerEnded && !isMobileInfoPageOpen && currentVideoSrc) {
           handleStartMobileTrailer(undefined, true);
@@ -1940,6 +2031,7 @@ export const DetailModal: React.FC<DetailModalProps> = ({
         }
       } else {
         if (
+          !hasReturnedFromPlayerRef.current &&
           isPausedByTabRef.current &&
           videoRef.current &&
           !isPreviewEndedRef.current &&
@@ -1991,9 +2083,12 @@ export const DetailModal: React.FC<DetailModalProps> = ({
     if (scrollContainerRef.current) {
       scrollContainerRef.current.scrollTo({ top: 0, behavior: 'instant' });
     }
-    setSelectedSeasonNumber(1);
-    setSelectedEpisode(show.seasons && show.seasons[0]?.episodes[0] ? show.seasons[0].episodes[0] : null);
-    setActivePlaybackSource('trailer');
+    const fallbackEp =
+      initialFoundEpisode ||
+      show.seasons?.find((s) => s.episodes && s.episodes.length > 0)?.episodes[0] ||
+      null;
+    setSelectedEpisode(fallbackEp);
+    setActivePlaybackSource(initialVideoMode === 'episode' && fallbackEp ? 'episode' : 'trailer');
     setCustomVideoUrl(null);
     setIsCastViewOpen(false);
     setIsBlogViewOpen(false);
@@ -2011,6 +2106,10 @@ export const DetailModal: React.FC<DetailModalProps> = ({
     setIsPausedByScroll(false);
     isPausedByScrollRef.current = false;
     clearMobilePausePosterTimer();
+    clearMobileReturnResumeTimer();
+    mobilePausedByFullPlayerRef.current = false;
+    mobileShouldResumeOnReturnRef.current = false;
+    hasReturnedFromPlayerRef.current = false;
     setShowPosterAfterPause(false);
     setHasMobileVideoFrame(false);
     const resumableTime = getResumableMoreInfoPreviewTime(show.id);
@@ -2029,33 +2128,45 @@ export const DetailModal: React.FC<DetailModalProps> = ({
       window.clearTimeout(previewTimerRef.current);
       previewTimerRef.current = null;
     }
+  }, [show.id, initialEpisodeId, initialVideoMode]);
 
-    // On mobile: trailer preloads & autoplays via dedicated mobile preview lifecycle
+  // Schedule desktop hero preview independently so toggling foreground overlays (isPaused) never wipes season or trailer state
+  useEffect(() => {
     if (isMobileLayout) {
       setShouldLoadPreview(false);
       setIsVideoPlaying(false);
       return;
     }
-
-    // Keep backdrop showing briefly before preview video loads on desktop (faster when resuming)
-    setShouldLoadPreview(false);
-    setIsVideoPlaying(false);
-
-    if (isPaused || isFullPlayerOpen) {
+    if (
+      hasReturnedFromPlayerRef.current ||
+      shouldLoadPreview ||
+      isPreviewEndedRef.current ||
+      isPaused ||
+      isFullPlayerOpen ||
+      isCastViewOpen ||
+      isBlogViewOpen
+    ) {
       return;
     }
 
+    const resumableTime = Math.max(
+      pendingDesktopResumeTimeRef.current,
+      getResumableMoreInfoPreviewTime(show.id)
+    );
     previewTimerRef.current = window.setTimeout(() => {
-      if (!isExternalPausedRef.current && !document.hidden) {
+      previewTimerRef.current = null;
+      if (!hasReturnedFromPlayerRef.current && !isExternalPausedRef.current && !document.hidden) {
         setShouldLoadPreview(true);
       }
     }, resumableTime > 0.25 ? 500 : 2000);
 
     return () => {
-      if (shrinkTimerRef.current) window.clearTimeout(shrinkTimerRef.current);
-      if (previewTimerRef.current) window.clearTimeout(previewTimerRef.current);
+      if (previewTimerRef.current) {
+        window.clearTimeout(previewTimerRef.current);
+        previewTimerRef.current = null;
+      }
     };
-  }, [show.id, show.backdropUrl, show.posterLandscapeUrl, initialVideoMode, isMobileLayout, isPaused]);
+  }, [show.id, isMobileLayout, isPaused, isFullPlayerOpen, shouldLoadPreview, isCastViewOpen, isBlogViewOpen]);
 
   // When preview video autoplays: delay 2200ms, then shrink takes 300ms ease in out (only once!)
   const handleAutoplayStarted = () => {
@@ -2116,11 +2227,19 @@ export const DetailModal: React.FC<DetailModalProps> = ({
     if (videoRef.current) {
       videoRef.current.pause();
     }
-    if (mobileVideoRef.current && !mobileVideoRef.current.paused) {
+    mobileShouldResumeOnReturnRef.current = false;
+    mobilePendingReturnPlayRef.current = false;
+    mobileReturnWindowUntilRef.current = 0;
+    mobileSavedTimeRef.current = 0;
+    pendingDesktopResumeTimeRef.current = 0;
+    clearMoreInfoPreviewTime(show.id);
+    if (mobileVideoRef.current) {
+      mobilePausedByFullPlayerRef.current = false;
       mobileVideoRef.current.pause();
     }
     mobileAutoplayCanceledRef.current = true;
     clearMobileAutoplayTimers();
+    clearMobileReturnResumeTimer();
     setIsVideoPlaying(false);
     setIsMobileTrailerPlaying(false);
 
@@ -2195,13 +2314,12 @@ export const DetailModal: React.FC<DetailModalProps> = ({
       return;
     }
 
-    const hasEpisodes =
+    const firstNonEmptySeason = show.seasons?.find((s) => s.episodes && s.episodes.length > 0);
+    const hasEpisodesNow =
       show.type === 'series' &&
       show.isAvailable !== false &&
-      show.seasons &&
-      show.seasons.length > 0 &&
-      show.seasons[0].episodes.length > 0;
-    const epToPlay = hasEpisodes ? (selectedEpisode || show.seasons![0].episodes[0]) : null;
+      Boolean(firstNonEmptySeason);
+    const epToPlay = hasEpisodesNow ? (selectedEpisode || firstNonEmptySeason!.episodes[0]) : null;
 
     if (onWatchInFullPlayer) {
       onWatchInFullPlayer(show, epToPlay);
@@ -2226,18 +2344,32 @@ export const DetailModal: React.FC<DetailModalProps> = ({
   };
 
   const handlePlayEpisode = (ep: Episode) => {
-    onSubViewChange?.('main', { episode: ep });
     if (ep.videoSourceType === 'external') {
+      onSubViewChange?.('main', { episode: ep });
       window.open(ep.videoUrl, '_blank', 'noopener,noreferrer');
       return;
     }
 
     setSelectedEpisode(ep);
-    // Pause background trailer preview immediately
+    // Stop background preview immediately; returning to More Info shows only top image
     if (videoRef.current) {
       videoRef.current.pause();
     }
+    mobileShouldResumeOnReturnRef.current = false;
+    mobilePendingReturnPlayRef.current = false;
+    mobileReturnWindowUntilRef.current = 0;
+    mobileSavedTimeRef.current = 0;
+    pendingDesktopResumeTimeRef.current = 0;
+    clearMoreInfoPreviewTime(show.id);
+    if (mobileVideoRef.current) {
+      mobilePausedByFullPlayerRef.current = false;
+      mobileVideoRef.current.pause();
+    }
+    mobileAutoplayCanceledRef.current = true;
+    clearMobileAutoplayTimers();
+    clearMobileReturnResumeTimer();
     setIsVideoPlaying(false);
+    setIsMobileTrailerPlaying(false);
 
     if (onWatchInFullPlayer) {
       const epKey = ep.id || `s${ep.seasonNumber || 1}e${ep.episodeNumber}`;
@@ -2261,17 +2393,31 @@ export const DetailModal: React.FC<DetailModalProps> = ({
 
   // When clicking on a trailer in "Trailers & More": open directly in full player or popup!
   const handlePlayClip = (trailer: TrailerItem) => {
-    onSubViewChange?.('main', { trailer });
     if (trailer.videoSourceType === 'external') {
+      onSubViewChange?.('main', { trailer });
       window.open(trailer.videoUrl, '_blank', 'noopener,noreferrer');
       return;
     }
 
-    // Pause background trailer preview immediately
+    // Stop background preview immediately; returning to More Info shows only top image
     if (videoRef.current) {
       videoRef.current.pause();
     }
+    mobileShouldResumeOnReturnRef.current = false;
+    mobilePendingReturnPlayRef.current = false;
+    mobileReturnWindowUntilRef.current = 0;
+    mobileSavedTimeRef.current = 0;
+    pendingDesktopResumeTimeRef.current = 0;
+    clearMoreInfoPreviewTime(show.id);
+    if (mobileVideoRef.current) {
+      mobilePausedByFullPlayerRef.current = false;
+      mobileVideoRef.current.pause();
+    }
+    mobileAutoplayCanceledRef.current = true;
+    clearMobileAutoplayTimers();
+    clearMobileReturnResumeTimer();
     setIsVideoPlaying(false);
+    setIsMobileTrailerPlaying(false);
 
     if (onWatchInFullPlayer) {
       onWatchInFullPlayer(show, null, trailer);
@@ -2295,19 +2441,12 @@ export const DetailModal: React.FC<DetailModalProps> = ({
     onToggleWatchlist(targetShowId);
   };
 
-  // When clicking on a card in "More Like This": scroll to top and open with first available section (episodes or trailers)
+  // When clicking on a card in "More Like This": scroll to top and open with first available section
   const handleSelectRelatedShow = (relShow: Show) => {
     if (scrollContainerRef.current) {
       scrollContainerRef.current.scrollTo({ top: 0, behavior: 'instant' });
     }
-    const hasEp =
-      relShow.type === 'series' &&
-      relShow.isAvailable !== false &&
-      relShow.seasons &&
-      relShow.seasons.length > 0 &&
-      relShow.seasons[0].episodes &&
-      relShow.seasons[0].episodes.length > 0;
-    setMobileActiveTab(hasEp ? 'episodes' : 'trailers');
+    setMobileActiveTab(getDefaultMobileTab(relShow));
     setHasStartedTrailer(false);
     setHasMobileVideoFrame(false);
     setIsMobileTrailerPlaying(false);
@@ -2323,15 +2462,9 @@ export const DetailModal: React.FC<DetailModalProps> = ({
 
   // Always reset mobile active tab to first available section when show changes
   useEffect(() => {
-    const hasEp =
-      show.type === 'series' &&
-      show.isAvailable !== false &&
-      show.seasons &&
-      show.seasons.length > 0 &&
-      show.seasons[0].episodes &&
-      show.seasons[0].episodes.length > 0;
-    setMobileActiveTab(hasEp ? 'episodes' : 'trailers');
+    setMobileActiveTab(getDefaultMobileTab(show));
     clearMobileAutoplayTimers();
+    clearMobileReturnResumeTimer();
     mobileAutoplayCanceledRef.current = false;
     mobilePreviewReadyRef.current = false;
     mobileSavedTimeRef.current = getResumableMoreInfoPreviewTime(show.id);
@@ -2343,35 +2476,6 @@ export const DetailModal: React.FC<DetailModalProps> = ({
     setMobileTrailerCurrentTime(mobileSavedTimeRef.current);
     setIsMobileInfoPageOpen(false);
   }, [show.id]);
-
-  // Video URL to play in top hero preview:
-  // Previews MUST NEVER play an episode stream; always play official trailer / preview video only.
-  const currentVideoSrc = useMemo(() => {
-    if (customVideoUrl) return customVideoUrl;
-
-    const isValidDirectVideo = (url?: string) =>
-      Boolean(
-        url &&
-        !url.includes('youtube.com') &&
-        !url.includes('youtu.be') &&
-        !url.includes('dailymotion.com') &&
-        !url.includes('dai.ly')
-      );
-
-    if (isValidDirectVideo(show.detailPreviewUrl)) {
-      return show.detailPreviewUrl;
-    }
-    if (isValidDirectVideo(show.popoutPreviewUrl)) {
-      return show.popoutPreviewUrl;
-    }
-    if (isValidDirectVideo(show.trailerUrl)) {
-      return show.trailerUrl;
-    }
-    if (isValidDirectVideo(show.hoverPreviewUrl)) {
-      return show.hoverPreviewUrl;
-    }
-    return '';
-  }, [customVideoUrl, show.detailPreviewUrl, show.popoutPreviewUrl, show.trailerUrl, show.hoverPreviewUrl]);
 
   // Attach video stream (handles MP4, WebM, and .m3u8 HLS preview seamlessly)
   useEffect(() => {
@@ -2386,9 +2490,34 @@ export const DetailModal: React.FC<DetailModalProps> = ({
       autoPlay: !isExternalPausedRef.current,
       muted: isMuted,
       onLoaded: () => {
-        if (!isExternalPausedRef.current) {
-          setIsVideoPlaying(true);
-          handleAutoplayStarted();
+        if (pendingDesktopResumeTimeRef.current > 0.25) {
+          try {
+            const dur = video.duration;
+            video.currentTime =
+              Number.isFinite(dur) && dur > 1
+                ? Math.min(pendingDesktopResumeTimeRef.current, Math.max(0, dur - 0.5))
+                : pendingDesktopResumeTimeRef.current;
+          } catch {}
+          pendingDesktopResumeTimeRef.current = 0;
+        }
+        if (!isExternalPausedRef.current && !isPausedByScrollRef.current) {
+          video.muted = isMuted;
+          video
+            .play()
+            .then(() => {
+              setIsVideoPlaying(true);
+              handleAutoplayStarted();
+            })
+            .catch(() => {
+              video.muted = true;
+              video
+                .play()
+                .then(() => {
+                  setIsVideoPlaying(true);
+                  handleAutoplayStarted();
+                })
+                .catch(() => {});
+            });
         }
       }
     });
@@ -2399,24 +2528,52 @@ export const DetailModal: React.FC<DetailModalProps> = ({
     };
   }, [shouldLoadPreview, currentVideoSrc, isPreviewEnded, isPaused, isFullPlayerOpen]);
 
-  // Mobile More Info Preview Preload & Autoplay:
-  // Preloads stream cleanly with ZERO initial loading spinner; auto-starts strictly at 5s.
+  // Mobile More Info Preview Stream Attachment:
+  // Keeps stream attached & warm across full-player open/close transitions so return playback is instant.
   useEffect(() => {
-    if (!isMobileLayout || !currentVideoSrc || isPaused || isFullPlayerOpen) {
+    if (!isMobileLayout || !currentVideoSrc) {
       return;
     }
     const video = mobileVideoRef.current;
     if (!video) return;
 
-    clearMobileAutoplayTimers();
-    mobileAutoplayCanceledRef.current = false;
+    let cancelledAttach = false;
     const initiallyReady = video.readyState >= 3;
     mobilePreviewReadyRef.current = initiallyReady;
     setIsMobileTrailerLoading(false);
 
     const markReady = () => {
+      if (cancelledAttach) return;
       mobilePreviewReadyRef.current = true;
       setIsMobileTrailerLoading(false);
+      const withinReturnWindow = Date.now() < mobileReturnWindowUntilRef.current;
+      if (
+        !hasReturnedFromPlayerRef.current &&
+        (mobilePendingReturnPlayRef.current || withinReturnWindow) &&
+        !isExternalPausedRef.current &&
+        !isFullPlayerOpen &&
+        !isMobileInfoPageOpen &&
+        !isClosingMobileRef.current &&
+        !document.hidden &&
+        !isMobileTrailerEnded &&
+        video.paused
+      ) {
+        window.setTimeout(() => {
+          if (
+            !cancelledAttach &&
+            !hasReturnedFromPlayerRef.current &&
+            !isExternalPausedRef.current &&
+            !isFullPlayerOpen &&
+            !isMobileInfoPageOpen &&
+            !isClosingMobileRef.current &&
+            !document.hidden &&
+            !isMobileTrailerEnded &&
+            mobileVideoRef.current?.paused
+          ) {
+            handleStartMobileTrailer(undefined, true);
+          }
+        }, 40);
+      }
     };
 
     const handleCanPlay = () => {
@@ -2441,28 +2598,91 @@ export const DetailModal: React.FC<DetailModalProps> = ({
       }
     });
 
-    const triggerAutoplay = () => {
-      if (mobileAutoplayCanceledRef.current || isClosingMobileRef.current) return;
-      if (isFullPlayerOpen || isExternalPausedRef.current || isMobileInfoPageOpen || document.hidden) return;
-      const v = mobileVideoRef.current;
-      if (!v) return;
-      handleStartMobileTrailer(undefined, true);
-    };
+    if (initiallyReady) {
+      markReady();
+    }
 
-    const mobileAutoplayDelayMs = mobileSavedTimeRef.current > 0.25 ? 500 : 5000;
-    mobileAutoplay5sTimerRef.current = window.setTimeout(() => {
-      mobileAutoplay5sTimerRef.current = null;
-      triggerAutoplay();
-    }, mobileAutoplayDelayMs);
+    // Re-trigger playback cleanly when mobile orientation flips back to portrait after returning from player
+    let orientationRetryTimer: number | null = null;
+    if (
+      !hasReturnedFromPlayerRef.current &&
+      (mobilePendingReturnPlayRef.current || Date.now() < mobileReturnWindowUntilRef.current) &&
+      !isFullPlayerOpen &&
+      !isExternalPausedRef.current &&
+      !isMobileInfoPageOpen &&
+      !isClosingMobileRef.current &&
+      !document.hidden &&
+      !isMobileTrailerEnded &&
+      video.paused
+    ) {
+      orientationRetryTimer = window.setTimeout(() => {
+        if (
+          !cancelledAttach &&
+          !hasReturnedFromPlayerRef.current &&
+          !isFullPlayerOpen &&
+          !isExternalPausedRef.current &&
+          !isMobileInfoPageOpen &&
+          !isClosingMobileRef.current &&
+          !document.hidden &&
+          !isMobileTrailerEnded &&
+          mobileVideoRef.current?.paused
+        ) {
+          handleStartMobileTrailer(undefined, true);
+        }
+      }, 90);
+    }
 
     return () => {
-      clearMobileAutoplayTimers();
+      cancelledAttach = true;
+      if (orientationRetryTimer) window.clearTimeout(orientationRetryTimer);
       video.removeEventListener('canplay', handleCanPlay);
       video.removeEventListener('canplaythrough', handleCanPlay);
       video.removeEventListener('loadeddata', handleCanPlay);
       if (cleanupHls) cleanupHls();
     };
   }, [isMobileLayout, isDetailMobileLandscape, currentVideoSrc, show.id]);
+
+  // Mobile More Info Autoplay Scheduler: triggers cleanly once overlays & full player are closed.
+  useEffect(() => {
+    if (
+      !isMobileLayout ||
+      hasReturnedFromPlayerRef.current ||
+      !currentVideoSrc ||
+      isPaused ||
+      isFullPlayerOpen ||
+      hasStartedTrailer ||
+      isMobileTrailerEnded ||
+      isMobileInfoPageOpen
+    ) {
+      clearMobileAutoplayTimers();
+      return;
+    }
+    if (mobileAutoplayCanceledRef.current || mobileAutoplay5sTimerRef.current) {
+      return;
+    }
+    const mobileAutoplayDelayMs = mobileSavedTimeRef.current > 0.25 ? 500 : 5000;
+    mobileAutoplay5sTimerRef.current = window.setTimeout(() => {
+      mobileAutoplay5sTimerRef.current = null;
+      if (hasReturnedFromPlayerRef.current || mobileAutoplayCanceledRef.current || isClosingMobileRef.current) return;
+      if (isFullPlayerOpen || isExternalPausedRef.current || isMobileInfoPageOpen || document.hidden) return;
+      if (!mobileVideoRef.current) return;
+      handleStartMobileTrailer(undefined, true);
+    }, mobileAutoplayDelayMs);
+
+    return () => {
+      clearMobileAutoplayTimers();
+    };
+  }, [
+    isMobileLayout,
+    isDetailMobileLandscape,
+    currentVideoSrc,
+    show.id,
+    isPaused,
+    isFullPlayerOpen,
+    hasStartedTrailer,
+    isMobileTrailerEnded,
+    isMobileInfoPageOpen
+  ]);
 
   // Is this show in top 10? (Only shows or movies that are ranking in top 10 have top 10 badge)
   const isTop10 = (adminSettings.showTop10Badges !== false) && top10ShowIds.includes(show.id);
@@ -3287,7 +3507,7 @@ export const DetailModal: React.FC<DetailModalProps> = ({
                     <div
                       key={ep.id}
                       onClick={() => handlePlayEpisode(ep)}
-                      className={`p-3.5 sm:p-4 rounded-xl flex items-center gap-4 cursor-pointer transition-all border ${
+                      className={`p-3.5 sm:p-4 rounded-xl flex items-center gap-4 cursor-pointer transition-colors border ${
                         isCurrent
                           ? 'bg-[#2a2a2a] border-white/25 shadow-lg'
                           : 'bg-transparent border-transparent hover:bg-[#222222] hover:border-white/10'
@@ -3299,7 +3519,7 @@ export const DetailModal: React.FC<DetailModalProps> = ({
                       </span>
 
                       {/* Episode Thumbnail */}
-                      <div className="w-28 sm:w-36 md:w-44 aspect-video rounded-md overflow-hidden relative shrink-0 bg-black shadow-md group/thumb">
+                      <div className="w-28 sm:w-36 md:w-44 aspect-video rounded-md overflow-hidden relative shrink-0 bg-black shadow-md group/thumb isolate [transform:translateZ(0)]">
                         <MediaImage
                           src={ep.thumbnailUrl}
                           fallbackTitle={ep.title || `Episode ${ep.episodeNumber}`}
@@ -3307,9 +3527,9 @@ export const DetailModal: React.FC<DetailModalProps> = ({
                           fallbackTextClassName="text-white/95 font-semibold text-xs leading-tight line-clamp-2 break-words font-sans"
                           className="w-full h-full object-cover"
                         />
-                        <div className="absolute inset-0 bg-black/30 flex items-center justify-center opacity-0 group-hover/thumb:opacity-100 transition-opacity">
-                          <div className="w-8 h-8 rounded-full bg-black/70 border border-white/60 flex items-center justify-center">
-                            <svg className="w-4 h-4 fill-white text-white ml-0.5" viewBox="0 0 24 24">
+                        <div className="absolute inset-0 bg-black/25 flex items-center justify-center opacity-0 group-hover/thumb:opacity-100 transition-opacity duration-200 pointer-events-none">
+                          <div className="w-11 h-11 rounded-full border-2 border-white bg-black/60 flex items-center justify-center shadow-lg">
+                            <svg className="w-4.5 h-4.5 fill-white text-white ml-0.5" viewBox="0 0 24 24">
                               <polygon points="6,4 20,12 6,20" />
                             </svg>
                           </div>
@@ -3595,6 +3815,20 @@ export const DetailModal: React.FC<DetailModalProps> = ({
                     onCanPlay={() => {
                       mobilePreviewReadyRef.current = true;
                       setIsMobileTrailerLoading(false);
+                      const v = mobileVideoRef.current;
+                      if (
+                        v &&
+                        (mobilePendingReturnPlayRef.current || Date.now() < mobileReturnWindowUntilRef.current) &&
+                        !isFullPlayerOpen &&
+                        !isExternalPausedRef.current &&
+                        !isMobileInfoPageOpen &&
+                        !isClosingMobileRef.current &&
+                        !document.hidden &&
+                        !isMobileTrailerEnded &&
+                        v.paused
+                      ) {
+                        handleStartMobileTrailer(undefined, true);
+                      }
                     }}
                     onWaiting={() => {
                       if (hasStartedTrailer && hasMobileVideoFrame) {
@@ -3616,8 +3850,8 @@ export const DetailModal: React.FC<DetailModalProps> = ({
                     onSeeked={() => setIsMobileTrailerLoading(false)}
                     onTimeUpdate={() => {
                       if (mobileVideoRef.current) {
-                        mobileSavedTimeRef.current = mobileVideoRef.current.currentTime;
                         if (mobileVideoRef.current.currentTime > 0.25 && !mobileVideoRef.current.ended) {
+                          mobileSavedTimeRef.current = mobileVideoRef.current.currentTime;
                           recordMoreInfoPreviewTime(show.id, mobileVideoRef.current.currentTime);
                         }
                         setMobileTrailerCurrentTime(mobileVideoRef.current.currentTime);
@@ -3627,15 +3861,20 @@ export const DetailModal: React.FC<DetailModalProps> = ({
                       }
                     }}
                     onLoadedMetadata={() => {
-                      if (mobileVideoRef.current) {
-                        setMobileTrailerDuration(mobileVideoRef.current.duration);
-                        if (
-                          mobileVideoRef.current.videoWidth > 0 &&
-                          mobileVideoRef.current.videoHeight > 0
-                        ) {
-                          setMobileTrailerAspect(
-                            mobileVideoRef.current.videoWidth / mobileVideoRef.current.videoHeight
-                          );
+                      const v = mobileVideoRef.current;
+                      if (v) {
+                        setMobileTrailerDuration(v.duration);
+                        if (v.videoWidth > 0 && v.videoHeight > 0) {
+                          setMobileTrailerAspect(v.videoWidth / v.videoHeight);
+                        }
+                        if (mobileSavedTimeRef.current > 0.25 && Math.abs(v.currentTime - mobileSavedTimeRef.current) > 0.5) {
+                          try {
+                            const dur = v.duration;
+                            v.currentTime =
+                              Number.isFinite(dur) && dur > 1
+                                ? Math.min(mobileSavedTimeRef.current, Math.max(0, dur - 0.5))
+                                : mobileSavedTimeRef.current;
+                          } catch {}
                         }
                       }
                     }}
@@ -4106,6 +4345,21 @@ export const DetailModal: React.FC<DetailModalProps> = ({
                         onCanPlay={() => {
                           mobilePreviewReadyRef.current = true;
                           setIsMobileTrailerLoading(false);
+                          const v = mobileVideoRef.current;
+                          if (
+                            v &&
+                            !hasReturnedFromPlayerRef.current &&
+                            (mobilePendingReturnPlayRef.current || Date.now() < mobileReturnWindowUntilRef.current) &&
+                            !isFullPlayerOpen &&
+                            !isExternalPausedRef.current &&
+                            !isMobileInfoPageOpen &&
+                            !isClosingMobileRef.current &&
+                            !document.hidden &&
+                            !isMobileTrailerEnded &&
+                            v.paused
+                          ) {
+                            handleStartMobileTrailer(undefined, true);
+                          }
                         }}
                         onWaiting={() => {
                           if (hasStartedTrailer && hasMobileVideoFrame) {
@@ -4127,8 +4381,8 @@ export const DetailModal: React.FC<DetailModalProps> = ({
                         onSeeked={() => setIsMobileTrailerLoading(false)}
                         onTimeUpdate={() => {
                           if (mobileVideoRef.current) {
-                            mobileSavedTimeRef.current = mobileVideoRef.current.currentTime;
                             if (mobileVideoRef.current.currentTime > 0.25 && !mobileVideoRef.current.ended) {
+                              mobileSavedTimeRef.current = mobileVideoRef.current.currentTime;
                               recordMoreInfoPreviewTime(show.id, mobileVideoRef.current.currentTime);
                             }
                             setMobileTrailerCurrentTime(mobileVideoRef.current.currentTime);
@@ -4138,15 +4392,20 @@ export const DetailModal: React.FC<DetailModalProps> = ({
                           }
                         }}
                         onLoadedMetadata={() => {
-                          if (mobileVideoRef.current) {
-                            setMobileTrailerDuration(mobileVideoRef.current.duration);
-                            if (
-                              mobileVideoRef.current.videoWidth > 0 &&
-                              mobileVideoRef.current.videoHeight > 0
-                            ) {
-                              setMobileTrailerAspect(
-                                mobileVideoRef.current.videoWidth / mobileVideoRef.current.videoHeight
-                              );
+                          const v = mobileVideoRef.current;
+                          if (v) {
+                            setMobileTrailerDuration(v.duration);
+                            if (v.videoWidth > 0 && v.videoHeight > 0) {
+                              setMobileTrailerAspect(v.videoWidth / v.videoHeight);
+                            }
+                            if (mobileSavedTimeRef.current > 0.25 && Math.abs(v.currentTime - mobileSavedTimeRef.current) > 0.5) {
+                              try {
+                                const dur = v.duration;
+                                v.currentTime =
+                                  Number.isFinite(dur) && dur > 1
+                                    ? Math.min(mobileSavedTimeRef.current, Math.max(0, dur - 0.5))
+                                    : mobileSavedTimeRef.current;
+                              } catch {}
                             }
                           }
                         }}
@@ -4537,7 +4796,7 @@ export const DetailModal: React.FC<DetailModalProps> = ({
                               <div
                                 key={ep.id}
                                 onClick={() => handlePlayEpisode(ep)}
-                                className={`p-2.5 rounded-xl flex items-center gap-3 cursor-pointer transition-all border ${
+                                className={`p-2.5 rounded-xl flex items-center gap-3 cursor-pointer transition-colors border ${
                                   isCurrent
                                     ? 'bg-[#252525] border-white/20 shadow-md'
                                     : 'bg-transparent border-transparent hover:bg-white/5'
@@ -4547,7 +4806,7 @@ export const DetailModal: React.FC<DetailModalProps> = ({
                                   {ep.episodeNumber}
                                 </span>
 
-                                <div className="w-[162px] sm:w-[182px] aspect-video rounded-md overflow-hidden relative shrink-0 bg-black shadow-md">
+                                <div className="w-[162px] sm:w-[182px] aspect-video rounded-md overflow-hidden relative shrink-0 bg-black shadow-md isolate [transform:translateZ(0)]">
                                   <MediaImage
                                     src={ep.thumbnailUrl}
                                     fallbackTitle={ep.title || `Episode ${ep.episodeNumber}`}
@@ -4637,7 +4896,8 @@ export const DetailModal: React.FC<DetailModalProps> = ({
                             className="aspect-[2/3] rounded-md overflow-hidden bg-black shadow cursor-pointer group active:scale-95 transition-transform"
                           >
                             <MediaImage
-                              src={relShow.posterVerticalUrl || relShow.posterUrl || relShow.posterLandscapeUrl}
+                              src={relShow.mobileNormalFeed2x3Url || relShow.posterVerticalUrl || relShow.posterUrl || relShow.posterLandscapeUrl}
+                              fallbackSrcs={[relShow.posterVerticalUrl, relShow.posterUrl, relShow.posterLandscapeUrl, relShow.backdropUrl]}
                               fallbackTitle={relShow.title}
                               fallbackClassName="w-full h-full bg-[#111] flex items-center justify-center p-2.5 text-center select-none"
                               className="w-full h-full object-cover group-hover:scale-105 transition-transform"

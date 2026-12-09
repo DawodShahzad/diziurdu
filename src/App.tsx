@@ -174,7 +174,7 @@ import {
   type GuestSnapshot,
   type HydratedCloudState,
 } from './services/backendSync';
-import { resolveDefaultAvatarUrl } from './utils/profiles';
+import { resolveSignedInFallbackAvatarUrl } from './utils/profiles';
 import { FallbackAvatarImg } from './components/FallbackAvatarImg';
 import {
   clearProfilePinUnlock,
@@ -225,12 +225,16 @@ function getPinnedOrRotatingRecommendation(pool: Show[], storageKey: string, for
     if (existing) return existing;
   }
 
-  // Pick a different show on page refresh / manual rotation
-  const differentShows = pool.filter((s) => s.id !== lastId);
-  const candidates = differentShows.length > 0 ? differentShows : pool;
-
-  const chosenIndex = Math.floor(Math.random() * candidates.length);
-  const chosen = candidates[chosenIndex];
+  // Deterministic pin on initial load / reload; randomize only on explicit rotation
+  let chosen: Show;
+  if (!forceRotate) {
+    chosen = pool[0];
+  } else {
+    const differentShows = pool.filter((s) => s.id !== lastId);
+    const candidates = differentShows.length > 0 ? differentShows : pool;
+    const chosenIndex = Math.floor(Math.random() * candidates.length);
+    chosen = candidates[chosenIndex];
+  }
 
   try {
     localStorage.setItem(storageKey, chosen.id);
@@ -543,9 +547,9 @@ export default function App() {
     const poolMovies = eligibleMovies.length > 0 ? eligibleMovies : initialPool.filter((s: Show) => s.type === 'movie');
 
     return {
-      all: getPinnedOrRotatingRecommendation(poolAll, 'dizi_pinned_rec_all', true) || poolAll[0] || null,
-      series: getPinnedOrRotatingRecommendation(poolSeries, 'dizi_pinned_rec_series', true) || poolSeries[0] || poolAll[0] || null,
-      movies: getPinnedOrRotatingRecommendation(poolMovies, 'dizi_pinned_rec_movies', true) || poolMovies[0] || poolAll[0] || null,
+      all: getPinnedOrRotatingRecommendation(poolAll, 'dizi_pinned_rec_all', false) || poolAll[0] || null,
+      series: getPinnedOrRotatingRecommendation(poolSeries, 'dizi_pinned_rec_series', false) || poolSeries[0] || poolAll[0] || null,
+      movies: getPinnedOrRotatingRecommendation(poolMovies, 'dizi_pinned_rec_movies', false) || poolMovies[0] || poolAll[0] || null,
     };
   });
 
@@ -719,7 +723,7 @@ export default function App() {
         return (firstGroup as any).avatars[0]?.url || (firstGroup as any).avatars[0];
       }
     }
-    return resolveDefaultAvatarUrl(adminSettings);
+    return resolveSignedInFallbackAvatarUrl(adminSettings);
   };
 
   // User Profile state: keep empty when signed out so UI uses transparent default avatar PNG
@@ -1164,7 +1168,7 @@ export default function App() {
     playingMediaRef.current = playingMedia;
   }, [playingMedia]);
 
-  const handleCloseFullPlayer = (skipHistoryBack?: boolean) => {
+  const handleCloseFullPlayer = useCallback((skipHistoryBack?: boolean) => {
     playingMediaRef.current = null;
     setPlayingMedia(null);
     if (isLoggedInRef.current) {
@@ -1180,7 +1184,7 @@ export default function App() {
         window.history.back();
       }
     } catch {}
-  };
+  }, []);
 
   // User Watch Progress History in Local Storage with exact position tracking (clean empty state for fresh users)
   const [watchHistory, setWatchHistory] = useState<Record<string, WatchProgressItem>>(() => {
@@ -2232,6 +2236,14 @@ export default function App() {
       unlockLowerHomeRows();
     }
   }, [unlockLowerHomeRows]);
+
+  useEffect(() => {
+    if (hasUpperHomeLoaded || shows.length === 0) return;
+    const safetyTimer = window.setTimeout(() => {
+      unlockLowerHomeRows();
+    }, 2500);
+    return () => window.clearTimeout(safetyTimer);
+  }, [hasUpperHomeLoaded, shows.length, unlockLowerHomeRows]);
 
   const [isNarrowAdBarDismissed, setIsNarrowAdBarDismissed] = useState<boolean>(false);
   const browseScrollYRef = useRef<number>(0);
@@ -3907,13 +3919,12 @@ export default function App() {
         typeof explicitEpisode === 'object' &&
         ('episodeNumber' in explicitEpisode || 'id' in explicitEpisode)
     );
+    const firstNonEmptySeason = show.seasons?.find((s) => s.episodes && s.episodes.length > 0);
     const hasEpisodes =
       show.type === 'series' &&
       show.isAvailable !== false &&
-      show.seasons &&
-      show.seasons.length > 0 &&
-      show.seasons[0].episodes.length > 0;
-    const firstEp = hasEpisodes ? show.seasons![0].episodes[0] : null;
+      Boolean(firstNonEmptySeason);
+    const firstEp = hasEpisodes ? firstNonEmptySeason!.episodes[0] : null;
 
     // Check if user has watch history for this show to resume where left off
     const historyItem = watchHistory[show.id];
@@ -4613,7 +4624,7 @@ export default function App() {
       const catMatches = availableCatMatches.filter((s) => s.is_recommended !== false);
       const pool = catMatches.length > 0 ? catMatches : availableCatMatches;
       if (pool.length > 0) {
-        return pool[sessionRowSeed % pool.length];
+        return getPinnedOrRotatingRecommendation(pool, `dizi_pinned_rec_cat_${selectedCategoryFilter.id}`, false) || pool[0];
       }
       return null;
     }
@@ -4637,7 +4648,7 @@ export default function App() {
       (heroShow && heroShow.isAvailable !== false && heroShow.is_recommended !== false ? heroShow : pool[0]) ||
       null
     );
-  }, [activeFilter, selectedCategoryFilter, categoryMatchingShows, shows, pageRecommendations, heroShow, customHeroShow, categoryRandomHeroShow, sessionRowSeed]);
+  }, [activeFilter, selectedCategoryFilter, categoryMatchingShows, shows, pageRecommendations, heroShow, customHeroShow, categoryRandomHeroShow]);
 
   // 6 available special single feed titles for carousel on desktop and mobile homepage (stable per session; rotates fresh on page reload/refresh)
   const sessionSpecialSingleIdsRef = useRef<string[] | null>(null);
@@ -4911,6 +4922,33 @@ export default function App() {
     isShareOverlayClosing
   ]);
 
+  // Block desktop browser horizontal back/forward gestures ONLY on feed pages (never in Episode Player or More Info pages)
+  const shouldBlockDesktopNavSwipe = Boolean(
+    !isMobile &&
+      !isTablet &&
+      !playingMedia &&
+      !selectedShowForDetail &&
+      !sharedTitleShow &&
+      !isShareOverlayClosing &&
+      !legalAboutPage &&
+      !drawerDedicatedView &&
+      !is404Page &&
+      !isAdminPanelOpen &&
+      !isLoginPageOpen
+  );
+
+  useEffect(() => {
+    if (typeof document === 'undefined') return;
+    if (shouldBlockDesktopNavSwipe) {
+      document.documentElement.setAttribute('data-block-desktop-nav-swipe', 'true');
+    } else {
+      document.documentElement.removeAttribute('data-block-desktop-nav-swipe');
+    }
+    return () => {
+      document.documentElement.removeAttribute('data-block-desktop-nav-swipe');
+    };
+  }, [shouldBlockDesktopNavSwipe]);
+
   // Handle Android / PWA Home Screen Icon Shortcuts: /?action=search and /?action=watchlist
   const pwaShortcutHandledRef = useRef<boolean>(false);
   useEffect(() => {
@@ -5002,11 +5040,14 @@ export default function App() {
       !isTablet &&
       typeof window !== 'undefined' &&
       (window.matchMedia('(display-mode: standalone)').matches ||
+        window.matchMedia('(display-mode: fullscreen)').matches ||
+        window.matchMedia('(display-mode: minimal-ui)').matches ||
         Boolean((window.navigator as unknown as { standalone?: boolean }).standalone))
   );
   const isAtPwaRootHomeRef = useRef<boolean>(false);
   const isPwaExitConfirmOpenRef = useRef<boolean>(false);
   const bypassPwaExitRef = useRef<boolean>(false);
+  const pwaSentinelUserArmedRef = useRef<boolean>(false);
   const isCleanRootHomeForPwaExit = Boolean(
     isStandaloneMobilePwa &&
       !playingMedia &&
@@ -5033,6 +5074,29 @@ export default function App() {
       (window.location.pathname.replace(/\/+$/, '') || '/') === '/'
   );
 
+  const armPwaExitSentinel = useCallback((withUserGesture = false) => {
+    if (typeof window === 'undefined') return;
+    try {
+      const st = window.history.state;
+      if (st?.__diziPwaSentinel === true) {
+        if (withUserGesture && !pwaSentinelUserArmedRef.current) {
+          pwaSentinelUserArmedRef.current = true;
+          // Refresh sentinel inside user gesture so browser history intervention never skips the guard
+          window.history.replaceState({ __diziPwaAnchor: true }, '', '/');
+          window.history.pushState({ __diziPwaSentinel: true }, '', '/');
+        }
+        return;
+      }
+      if (st?.__diziPwaAnchor !== true) {
+        window.history.replaceState({ ...(st || {}), __diziPwaAnchor: true }, '', '/');
+      }
+      window.history.pushState({ __diziPwaSentinel: true }, '', '/');
+      if (withUserGesture) {
+        pwaSentinelUserArmedRef.current = true;
+      }
+    } catch {}
+  }, []);
+
   useEffect(() => {
     isAtPwaRootHomeRef.current = isCleanRootHomeForPwaExit;
     isPwaExitConfirmOpenRef.current = isPwaExitConfirmOpen;
@@ -5044,12 +5108,24 @@ export default function App() {
       window.history.state?.__diziPwaSentinel !== true &&
       window.history.state?.__diziPwaAnchor !== true
     ) {
-      try {
-        window.history.replaceState({ ...(window.history.state || {}), __diziPwaAnchor: true }, '', '/');
-        window.history.pushState({ __diziPwaSentinel: true }, '', '/');
-      } catch {}
+      armPwaExitSentinel(false);
     }
-  }, [isCleanRootHomeForPwaExit, isPwaExitConfirmOpen]);
+  }, [isCleanRootHomeForPwaExit, isPwaExitConfirmOpen, armPwaExitSentinel]);
+
+  useEffect(() => {
+    if (!isCleanRootHomeForPwaExit || isPwaExitConfirmOpen || bypassPwaExitRef.current) return;
+    const onFirstGesture = () => {
+      if (!pwaSentinelUserArmedRef.current && isAtPwaRootHomeRef.current && !isPwaExitConfirmOpenRef.current) {
+        armPwaExitSentinel(true);
+      }
+    };
+    window.addEventListener('pointerdown', onFirstGesture, { passive: true });
+    window.addEventListener('touchstart', onFirstGesture, { passive: true });
+    return () => {
+      window.removeEventListener('pointerdown', onFirstGesture);
+      window.removeEventListener('touchstart', onFirstGesture);
+    };
+  }, [isCleanRootHomeForPwaExit, isPwaExitConfirmOpen, armPwaExitSentinel]);
 
   useEffect(() => {
     if (!isStandaloneMobilePwa) return;
@@ -5060,9 +5136,9 @@ export default function App() {
         isAtPwaRootHomeRef.current &&
         !isPwaExitConfirmOpenRef.current
       ) {
-        try {
-          window.history.pushState({ __diziPwaSentinel: true }, '', '/');
-        } catch {}
+        // Stay on __diziPwaAnchor while confirmation dialog is open so "Leave" can exit in 1 back step
+        // and "Stay" re-pushes __diziPwaSentinel under user gesture.
+        isPwaExitConfirmOpenRef.current = true;
         setIsPwaExitConfirmOpen(true);
       }
     };
@@ -5311,7 +5387,7 @@ export default function App() {
 
   return (
     <div
-      className={`min-h-screen overscroll-x-none text-zinc-100 flex flex-col font-sans selection:bg-red-600 selection:text-white ${
+      className={`min-h-screen ${isMobile || shouldBlockDesktopNavSwipe ? 'overscroll-x-none' : ''} text-zinc-100 flex flex-col font-sans selection:bg-red-600 selection:text-white ${
         sharedTitleShow && !isMobile && !isShareOverlayClosing ? 'bg-[#181818]' : isMobile ? 'bg-black' : 'bg-[#141414]'
       }`}
     >
@@ -7199,6 +7275,8 @@ export default function App() {
                 isUnfilteredHome && !hasUpperHomeLoaded
                   ? orderedRows.slice(0, 6)
                   : orderedRows;
+              const firstFeedIdx = visibleRows.findIndex((e) => e.kind === 'feed');
+              const holdFromIdx = Math.max(2, (firstFeedIdx >= 0 ? firstFeedIdx : 0) + 1);
 
               return (
                 <div
@@ -7209,7 +7287,7 @@ export default function App() {
                   }`}
                 >
                   {visibleRows.map((entry, idx) => {
-                    const holdRowForUpper = isUnfilteredHome && !hasUpperHomeLoaded && idx >= 2;
+                    const holdRowForUpper = isUnfilteredHome && !hasUpperHomeLoaded && idx >= holdFromIdx;
                     if (entry.kind === 'single_special') {
                       return (
                         <SpecialSingleFeed
@@ -7280,7 +7358,7 @@ export default function App() {
                         key={row.id}
                         holdForUpperContent={holdRowForUpper}
                         onStartingCardsLoaded={
-                          isUnfilteredHome && !hasUpperHomeLoaded && idx === 0
+                          isUnfilteredHome && !hasUpperHomeLoaded && idx === firstFeedIdx
                             ? handleUpperRow0Ready
                             : undefined
                         }
@@ -7325,6 +7403,10 @@ export default function App() {
                         showTop10Badges={adminSettings.showTop10Badges !== false}
                         modernTop10RankList={adminSettings.modernTop10RankList}
                         top10RankStyle={adminSettings.top10RankStyle}
+                        desktopTallCardShowLogo={Boolean(adminSettings.desktopTallCardShowLogo)}
+                        desktopTallCardLogoPosition={adminSettings.desktopTallCardLogoPosition || 'bottom'}
+                        mobileTallCardShowLogo={Boolean(adminSettings.mobileTallCardShowLogo)}
+                        mobileTallCardLogoPosition={adminSettings.mobileTallCardLogoPosition || 'bottom'}
                         likedShowIds={likedShowIds}
                         onToggleLike={handleToggleLike}
                         feedIndex={idx}
@@ -8610,7 +8692,11 @@ export default function App() {
           role="dialog"
           aria-modal="true"
           aria-label="Leave App Confirmation"
-          onClick={() => setIsPwaExitConfirmOpen(false)}
+          onClick={() => {
+            isPwaExitConfirmOpenRef.current = false;
+            setIsPwaExitConfirmOpen(false);
+            armPwaExitSentinel(true);
+          }}
           className="fixed inset-0 z-[340] bg-black/75 flex items-center justify-center px-6 select-none animate-in fade-in duration-150"
         >
           <div
@@ -8626,7 +8712,11 @@ export default function App() {
             <div className="mt-5 flex items-center gap-2.5">
               <button
                 type="button"
-                onClick={() => setIsPwaExitConfirmOpen(false)}
+                onClick={() => {
+                  isPwaExitConfirmOpenRef.current = false;
+                  setIsPwaExitConfirmOpen(false);
+                  armPwaExitSentinel(true);
+                }}
                 className="flex-1 h-10 rounded-xl bg-white/10 hover:bg-white/15 text-sm font-semibold text-white active:scale-[0.98] transition-all cursor-pointer"
               >
                 Stay
@@ -8635,13 +8725,31 @@ export default function App() {
                 type="button"
                 onClick={() => {
                   bypassPwaExitRef.current = true;
+                  isPwaExitConfirmOpenRef.current = false;
                   setIsPwaExitConfirmOpen(false);
-                  try {
-                    window.history.go(-2);
-                  } catch {}
                   try {
                     window.close();
                   } catch {}
+                  try {
+                    const nav = (window as unknown as {
+                      navigation?: { currentEntry?: { index?: number } };
+                    }).navigation;
+                    const curIdx = nav?.currentEntry?.index;
+                    if (typeof curIdx === 'number' && curIdx > 0) {
+                      window.history.go(-curIdx);
+                      window.setTimeout(() => {
+                        try {
+                          window.history.back();
+                        } catch {}
+                      }, 40);
+                    } else {
+                      window.history.back();
+                    }
+                  } catch {
+                    try {
+                      window.history.back();
+                    } catch {}
+                  }
                 }}
                 className="flex-1 h-10 rounded-xl bg-white text-black hover:bg-zinc-200 text-sm font-bold active:scale-[0.98] transition-all cursor-pointer"
               >

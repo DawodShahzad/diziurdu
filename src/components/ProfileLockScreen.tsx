@@ -1,4 +1,5 @@
 import React, { useState, useEffect, useLayoutEffect, useRef, useCallback } from 'react';
+import { createPortal } from 'react-dom';
 import {
   Delete,
   Check,
@@ -167,7 +168,7 @@ export const ProfileLockScreen: React.FC<ProfileLockScreenProps> = ({
           raf2 = requestAnimationFrame(() => {
             setAvatarFlipStyle({
               transform: 'translate3d(0, 0, 0)',
-              transition: 'transform 560ms cubic-bezier(0.22, 1, 0.36, 1)',
+              transition: 'transform 780ms cubic-bezier(0.22, 1, 0.36, 1)',
             });
             setPinControlsRevealed(true);
           });
@@ -175,7 +176,7 @@ export const ProfileLockScreen: React.FC<ProfileLockScreenProps> = ({
 
         const clearTimer = window.setTimeout(() => {
           setAvatarFlipStyle(undefined);
-        }, 620);
+        }, 840);
 
         return () => {
           cancelAnimationFrame(raf1);
@@ -233,7 +234,7 @@ export const ProfileLockScreen: React.FC<ProfileLockScreenProps> = ({
     }
   }, [expectedPin]);
 
-  // Shared Unlock / Post-Auth Glide Sequence: single GPU-composited parabolic flight into navbar avatar slot
+  // Shared Unlock / Post-Auth Glide Sequence: single GPU-composited straight flight into navbar avatar slot
   const triggerUnlockSuccessSequence = useCallback(
     (options?: { silent?: boolean; onDone?: () => void }) => {
       const silent = Boolean(options?.silent);
@@ -254,89 +255,129 @@ export const ProfileLockScreen: React.FC<ProfileLockScreenProps> = ({
         setIsSuccess(true);
       }
 
+      if (typeof document !== 'undefined') {
+        const active = document.activeElement as HTMLElement | null;
+        if (active && typeof active.blur === 'function') {
+          active.blur();
+        }
+      }
+
       onUnlockGlideStart?.();
 
-      const avatarEl = avatarBoxRef.current;
-      const selector = isMobileDeviceLayout
-        ? '[data-mobile-nav-avatar="true"]'
-        : '[data-desktop-nav-avatar="true"]';
-      const candidates = Array.from(document.querySelectorAll<HTMLElement>(selector));
-      const targetEl =
-        candidates.find((el) => {
-          const r = el.getBoundingClientRect();
-          return r.width > 0 && r.height > 0;
-        }) || null;
+      const measureAndLaunchGlide = () => {
+        const avatarEl = avatarBoxRef.current;
+        const selector = isMobileDeviceLayout
+          ? '[data-mobile-nav-avatar="true"]'
+          : '[data-desktop-nav-avatar="true"]';
+        const candidates = Array.from(document.querySelectorAll<HTMLElement>(selector));
+        const targetEl =
+          candidates.find((el) => {
+            const r = el.getBoundingClientRect();
+            return r.width > 0 && r.height > 0;
+          }) || null;
 
-      if (avatarEl && targetEl) {
-        const startRect = avatarEl.getBoundingClientRect();
-        const targetRect = targetEl.getBoundingClientRect();
-        const dx = targetRect.left + targetRect.width / 2 - (startRect.left + startRect.width / 2);
-        const dy = targetRect.top + targetRect.height / 2 - (startRect.top + startRect.height / 2);
-        const targetScale = startRect.width > 0 ? targetRect.width / startRect.width : 0.36;
+        if (avatarEl && targetEl) {
+          const startRect = avatarEl.getBoundingClientRect();
+          const targetRect = targetEl.getBoundingClientRect();
+          const dx = targetRect.left + targetRect.width / 2 - (startRect.left + startRect.width / 2);
+          const dy = targetRect.top + targetRect.height / 2 - (startRect.top + startRect.height / 2);
+          const targetScale = startRect.width > 0 ? targetRect.width / startRect.width : 0.36;
 
-        glideFinishCbRef.current = finishCallback;
-        glideSilentRef.current = silent;
-        setGlideMetrics({
-          startLeft: startRect.left,
-          startTop: startRect.top,
-          startWidth: startRect.width,
-          startHeight: startRect.height,
-          dx,
-          dy,
-          targetScale
-        });
-        setIsUnlockGliding(true);
+          glideFinishCbRef.current = finishCallback;
+          glideSilentRef.current = silent;
+          setGlideMetrics({
+            startLeft: startRect.left,
+            startTop: startRect.top,
+            startWidth: startRect.width,
+            startHeight: startRect.height,
+            dx,
+            dy,
+            targetScale
+          });
+          setIsUnlockGliding(true);
+        } else {
+          setIsUnlockGliding(true);
+          setTimeout(() => {
+            if (!silent) {
+              try {
+                sessionStorage.setItem('dizi_profile_unlocked', 'true');
+              } catch {}
+            }
+            const blockClick = (ev: MouseEvent) => {
+              ev.preventDefault();
+              ev.stopPropagation();
+            };
+            window.addEventListener('click', blockClick, true);
+            window.setTimeout(() => {
+              window.removeEventListener('click', blockClick, true);
+            }, 280);
+            finishCallback();
+          }, 420);
+        }
+      };
+
+      const isMobileKeyboardLikelyOpen =
+        isMobileDeviceLayout &&
+        typeof window !== 'undefined' &&
+        Boolean(window.visualViewport) &&
+        window.innerHeight - (window.visualViewport?.height || window.innerHeight) > 90;
+
+      if (isMobileKeyboardLikelyOpen) {
+        window.setTimeout(measureAndLaunchGlide, 180);
       } else {
-        setIsUnlockGliding(true);
-        setTimeout(() => {
-          if (!silent) {
-            try {
-              sessionStorage.setItem('dizi_profile_unlocked', 'true');
-            } catch {}
-          }
-          const blockClick = (ev: MouseEvent) => {
-            ev.preventDefault();
-            ev.stopPropagation();
-          };
-          window.addEventListener('click', blockClick, true);
-          window.setTimeout(() => {
-            window.removeEventListener('click', blockClick, true);
-          }, 280);
-          finishCallback();
-        }, 420);
+        measureAndLaunchGlide();
       }
     },
     [isMobileDeviceLayout, onUnlockGlideStart, onUnlockSuccess, showDesktopKeypad]
   );
 
-  // Single compositor WAAPI quadratic-arc glide so X, Y, and Scale stay locked on the same clock with zero end jerk
+  // Smooth GPU-composited arc glide into the navbar avatar slot:
+  // Mobile nudges very slightly upper-right first then glides down-right; Desktop dips very slightly lower-right first then glides up-right.
   useLayoutEffect(() => {
     if (!glideMetrics) return;
     const el = glideOverlayRef.current;
     if (!el) return;
 
     const { dx, dy, targetScale } = glideMetrics;
-    // Gentle vertical lift when flying downward (portrait bottom bar) or smooth upward curve when flying to top corner
-    const liftY = dy >= 0 ? -Math.min(48, Math.max(24, dy * 0.12)) : -Math.min(28, Math.abs(dy) * 0.08);
-    // Cubic-out progression across evenly spaced WAAPI keyframes guarantees silky deceleration right into the navbar slot
-    const easeOut = (u: number) => 1 - Math.pow(1 - u, 2.75);
-    const steps = [0, 0.14, 0.3, 0.48, 0.66, 0.84, 1];
-    const frames: Keyframe[] = steps.map((t) => {
-      const p = easeOut(t);
-      const x = dx * p;
-      const y = dy * p + 4 * liftY * p * (1 - p);
-      const s = 1 + (targetScale - 1) * p;
-      const shadowAlpha = Math.max(0, 0.7 * (1 - Math.pow(p, 2)));
-      return {
-        offset: t,
-        transform: `translate3d(${x.toFixed(2)}px, ${y.toFixed(2)}px, 0) scale(${s.toFixed(4)})`,
-        boxShadow: `0 12px 32px rgba(0, 0, 0, ${shadowAlpha.toFixed(3)})`
-      };
-    });
+    const oppositeMag = Math.min(82, Math.max(52, Math.abs(dy) * 0.25));
+    const cy = dy >= 0 ? -oppositeMag : oppositeMag;
+    const cx = dx * 0.45;
 
-    const anim = el.animate(frames, {
-      duration: 640,
-      easing: 'linear',
+    // Exact cubic-bezier(0.22, 1, 0.36, 1) time-eased sampling so speed & settling match identically
+    const solveBezierY = (t: number): number => {
+      const p1x = 0.22, p1y = 1.0, p2x = 0.36, p2y = 1.0;
+      let u = t;
+      for (let i = 0; i < 6; i++) {
+        const inv = 1 - u;
+        const x = 3 * inv * inv * u * p1x + 3 * inv * u * u * p2x + u * u * u;
+        const dxdu = 3 * inv * inv * p1x + 6 * inv * u * (p2x - p1x) + 3 * u * u * (1 - p2x);
+        if (Math.abs(dxdu) < 1e-5) break;
+        u = Math.min(1, Math.max(0, u - (x - t) / dxdu));
+      }
+      const inv = 1 - u;
+      return 3 * inv * inv * u * p1y + 3 * inv * u * u * p2y + u * u * u;
+    };
+
+    const STEPS = 20;
+    const keyframes: Keyframe[] = [];
+    for (let i = 0; i <= STEPS; i++) {
+      const t = i / STEPS;
+      const e = i === 0 ? 0 : i === STEPS ? 1 : solveBezierY(t);
+      const invE = 1 - e;
+      const x = 2 * invE * e * cx + e * e * dx;
+      const y = 2 * invE * e * cy + e * e * dy;
+      const scale = 1 + (targetScale - 1) * e;
+      const shadowAlpha = Math.max(0, 0.7 * (1 - e));
+      keyframes.push({
+        offset: t,
+        transform: `translate3d(${x.toFixed(2)}px, ${y.toFixed(2)}px, 0) scale(${scale.toFixed(4)})`,
+        boxShadow: `0 12px 32px rgba(0, 0, 0, ${shadowAlpha.toFixed(3)})`,
+        easing: 'linear'
+      });
+    }
+
+    const anim = el.animate(keyframes, {
+      duration: 920,
       fill: 'forwards'
     });
 
@@ -928,18 +969,22 @@ export const ProfileLockScreen: React.FC<ProfileLockScreenProps> = ({
               </div>
             )}
 
-            {/* Status / Error Message */}
-            {!isSplashCentered && errorMessage ? (
-              <div className="flex items-center gap-1.5 text-[11px] sm:text-xs text-red-400 font-semibold animate-in fade-in">
-                <AlertCircle className="w-3.5 h-3.5 shrink-0" />
-                <span>{errorMessage}</span>
+            {/* Status / Error Message (constant min-height so avatar position never shifts synchronously on unlock) */}
+            {!isSplashCentered && (
+              <div className="min-h-[20px] flex items-center justify-center">
+                {errorMessage ? (
+                  <div className="flex items-center gap-1.5 text-[11px] sm:text-xs text-red-400 font-semibold animate-in fade-in">
+                    <AlertCircle className="w-3.5 h-3.5 shrink-0" />
+                    <span>{errorMessage}</span>
+                  </div>
+                ) : isSuccess ? (
+                  <div className="flex items-center gap-1.5 text-[11px] sm:text-xs text-emerald-400 font-semibold animate-in fade-in">
+                    <Check className="w-3.5 h-3.5 stroke-[3] shrink-0" />
+                    <span>{isSettingUp ? 'PIN Set!' : 'Unlocked!'}</span>
+                  </div>
+                ) : null}
               </div>
-            ) : !isSplashCentered && isSuccess ? (
-              <div className="flex items-center gap-1.5 text-[11px] sm:text-xs text-emerald-400 font-semibold animate-in fade-in">
-                <Check className="w-3.5 h-3.5 stroke-[3] shrink-0" />
-                <span>{isSettingUp ? 'PIN Set!' : 'Unlocked!'}</span>
-              </div>
-            ) : null}
+            )}
           </div>
 
           {/* Custom On-Screen Keypad: hidden during splash; rises up smoothly when PIN pad reveals */}
@@ -1289,32 +1334,35 @@ export const ProfileLockScreen: React.FC<ProfileLockScreenProps> = ({
       )}
       </div>
 
-      {/* Gliding Avatar Overlay Portal: Unified GPU WAAPI arc flight straight into navbar avatar slot */}
-      {glideMetrics && (
-        <div
-          ref={glideOverlayRef}
-          style={{
-            position: 'fixed',
-            left: glideMetrics.startLeft,
-            top: glideMetrics.startTop,
-            width: glideMetrics.startWidth,
-            height: glideMetrics.startHeight,
-            zIndex: 320,
-            pointerEvents: 'none',
-            borderRadius: '9999px',
-            overflow: 'hidden',
-            transformOrigin: 'center center',
-            willChange: 'transform, box-shadow'
-          }}
-        >
-          <FallbackAvatarImg
-            src={userAvatar}
-            isLoggedIn={true}
-            alt={userName}
-            className="w-full h-full object-cover"
-          />
-        </div>
-      )}
+      {/* Gliding Avatar Overlay Portal: Unified GPU WAAPI straight flight straight into navbar avatar slot */}
+      {glideMetrics &&
+        typeof document !== 'undefined' &&
+        createPortal(
+          <div
+            ref={glideOverlayRef}
+            style={{
+              position: 'fixed',
+              left: glideMetrics.startLeft,
+              top: glideMetrics.startTop,
+              width: glideMetrics.startWidth,
+              height: glideMetrics.startHeight,
+              zIndex: 320,
+              pointerEvents: 'none',
+              borderRadius: '9999px',
+              overflow: 'hidden',
+              transformOrigin: 'center center',
+              willChange: 'transform, box-shadow'
+            }}
+          >
+            <FallbackAvatarImg
+              src={userAvatar}
+              isLoggedIn={true}
+              alt={userName}
+              className="w-full h-full object-cover"
+            />
+          </div>,
+          document.body
+        )}
     </>
   );
 };

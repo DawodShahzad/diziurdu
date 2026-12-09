@@ -120,6 +120,7 @@ export function getEmbedSourceInfo(
     }
     const params = new URLSearchParams();
     params.set('autoplay', '1');
+    params.set('mute', '0');
     params.set('rel', '0');
     params.set('modestbranding', '1');
     params.set('playsinline', '1');
@@ -280,6 +281,14 @@ export const EmbedPlayerModal: React.FC<EmbedPlayerModalProps> = ({
         '*'
       );
       win.postMessage(
+        JSON.stringify({ event: 'command', func: 'unMute', args: [] }),
+        '*'
+      );
+      win.postMessage(
+        JSON.stringify({ event: 'command', func: 'setVolume', args: [100] }),
+        '*'
+      );
+      win.postMessage(
         JSON.stringify({ event: 'command', func: 'playVideo', args: [] }),
         '*'
       );
@@ -295,27 +304,10 @@ export const EmbedPlayerModal: React.FC<EmbedPlayerModalProps> = ({
       videoUrl.includes('dai.ly');
     if (isDmEmbed) {
       try {
+        win.postMessage(JSON.stringify({ command: 'muted', parameters: [false] }), '*');
         win.postMessage(JSON.stringify({ command: 'play', parameters: [] }), '*');
         win.postMessage('play', '*');
       } catch {}
-      if (!dmAutoplayKickTimerRef.current) {
-        dmAutoplayKickTimerRef.current = window.setTimeout(() => {
-          dmAutoplayKickTimerRef.current = null;
-          if (isClosingRef.current || hasConfirmedPlaybackRef.current || lastProviderTimeMsgAtRef.current > 0) {
-            return;
-          }
-          try {
-            const w = iframeRef.current?.contentWindow;
-            if (w) {
-              w.postMessage(JSON.stringify({ command: 'muted', parameters: [true] }), '*');
-              w.postMessage(JSON.stringify({ command: 'play', parameters: [] }), '*');
-              w.postMessage('muted:true', '*');
-              w.postMessage('play', '*');
-              setYtMutedAutoplayNotice(true);
-            }
-          } catch {}
-        }, 750);
-      }
       return;
     }
 
@@ -329,15 +321,16 @@ export const EmbedPlayerModal: React.FC<EmbedPlayerModalProps> = ({
           typeof p?.getPlayerState === 'function' ? p.getPlayerState() : playerStateRef.current;
         if (st === -1 || st === 5 || !hasConfirmedPlaybackRef.current) {
           try {
-            p?.mute?.();
+            p?.unMute?.();
+            p?.setVolume?.(100);
             p?.playVideo?.();
             const w = iframeRef.current?.contentWindow;
-            w?.postMessage(JSON.stringify({ event: 'command', func: 'mute', args: [] }), '*');
+            w?.postMessage(JSON.stringify({ event: 'command', func: 'unMute', args: [] }), '*');
+            w?.postMessage(JSON.stringify({ event: 'command', func: 'setVolume', args: [100] }), '*');
             w?.postMessage(JSON.stringify({ event: 'command', func: 'playVideo', args: [] }), '*');
-            setYtMutedAutoplayNotice(true);
           } catch {}
         }
-      }, 750);
+      }, 650);
     }
   }, [videoSourceType, videoUrl, sendYouTubeWidgetHandshake]);
 
@@ -572,6 +565,8 @@ export const EmbedPlayerModal: React.FC<EmbedPlayerModalProps> = ({
               onReady: (ev: any) => {
                 sendYouTubeWidgetHandshake();
                 try {
+                  ev?.target?.unMute?.();
+                  ev?.target?.setVolume?.(100);
                   ev?.target?.playVideo?.();
                 } catch {}
                 if (detectIsMobileDevice() && !ytAutoplayKickTimerRef.current) {
@@ -584,20 +579,24 @@ export const EmbedPlayerModal: React.FC<EmbedPlayerModalProps> = ({
                         : playerStateRef.current;
                     if (st === -1 || st === 5) {
                       try {
-                        ev?.target?.mute?.();
+                        ev?.target?.unMute?.();
+                        ev?.target?.setVolume?.(100);
                         ev?.target?.playVideo?.();
                         iframeRef.current?.contentWindow?.postMessage(
-                          JSON.stringify({ event: 'command', func: 'mute', args: [] }),
+                          JSON.stringify({ event: 'command', func: 'unMute', args: [] }),
+                          '*'
+                        );
+                        iframeRef.current?.contentWindow?.postMessage(
+                          JSON.stringify({ event: 'command', func: 'setVolume', args: [100] }),
                           '*'
                         );
                         iframeRef.current?.contentWindow?.postMessage(
                           JSON.stringify({ event: 'command', func: 'playVideo', args: [] }),
                           '*'
                         );
-                        setYtMutedAutoplayNotice(true);
                       } catch {}
                     }
-                  }, 600);
+                  }, 550);
                 }
               },
               onStateChange: (event: any) => {

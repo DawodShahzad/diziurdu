@@ -910,7 +910,9 @@ export default {
       const edgeCacheKey = new Request(url.toString(), { method: 'GET' });
       const cachedImg = await cache.match(edgeCacheKey);
       if (cachedImg) {
-        return cachedImg;
+        return request.method === 'HEAD'
+          ? new Response(null, { status: cachedImg.status, headers: cachedImg.headers })
+          : cachedImg;
       }
 
       let targetImage = '';

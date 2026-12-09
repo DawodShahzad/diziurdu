@@ -305,8 +305,12 @@ export const CategoriesView: React.FC<CategoriesViewProps> = ({
                     } overflow-hidden border-0 cursor-pointer`}
                   >
                     <MediaImage
-                      src={show.posterVerticalUrl || show.posterUrl || show.posterLandscapeUrl}
-                      fallbackSrcs={[show.posterUrl, show.posterLandscapeUrl, show.backdropUrl]}
+                      src={
+                        isMobile
+                          ? show.mobileNormalFeed2x3Url || show.posterVerticalUrl || show.posterUrl || show.posterLandscapeUrl
+                          : show.posterVerticalUrl || show.posterUrl || show.posterLandscapeUrl
+                      }
+                      fallbackSrcs={[show.posterVerticalUrl, show.posterUrl, show.posterLandscapeUrl, show.backdropUrl]}
                       fallbackTitle={show.title}
                       fallbackClassName={`w-full h-full ${isMobile ? 'bg-[#111]' : 'bg-[#12131a]'} flex items-center justify-center p-2.5 text-center select-none`}
                       className="w-full h-full object-cover"

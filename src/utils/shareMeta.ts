@@ -32,7 +32,7 @@ const optimizeShareImageUrl = (rawUrl: string): string => {
 export const formatShareOverLinkText = (showTitle: string, platformName = 'Dizi Urdu'): string => {
   const safeTitle = (showTitle || 'this title').trim();
   const safePlatform = (platformName || 'Dizi Urdu').trim();
-  return `Watch ${safeTitle} on ${safePlatform} now.`;
+  return `Watch "${safeTitle}" on "${safePlatform}" now.`;
 };
 
 const makeAbsoluteUrl = (rawUrl: string): string => {
@@ -148,28 +148,28 @@ export const resolveShowShareMeta = (
     }
   }
 
-  const maturity = show.maturityRating || '16+';
+  const primaryGenre =
+    Array.isArray(show.genres) && show.genres.length > 0 && show.genres[0]
+      ? String(show.genres[0]).trim()
+      : show.type === 'movie'
+      ? 'Movie'
+      : 'Drama';
   const year = (show.releaseYear || '2025').split('-')[0].trim();
   const totalEpisodes = Array.isArray(show.seasons)
     ? show.seasons.reduce((acc, s) => acc + (Array.isArray(s.episodes) ? s.episodes.length : 0), 0)
     : 0;
-  const durationOrSeasons =
+  const seasonOrEpisodeCount =
     show.type === 'series'
-      ? show.durationOrSeasons ||
-        (show.seasons && show.seasons.length > 1
-          ? `${show.seasons.length} Seasons`
-          : totalEpisodes > 0
-          ? `${totalEpisodes} Episode${totalEpisodes > 1 ? 's' : ''}`
-          : '1 Season')
+      ? show.seasons && show.seasons.length > 1
+        ? `${show.seasons.length} Seasons`
+        : totalEpisodes > 0
+        ? `${totalEpisodes} Episode${totalEpisodes > 1 ? 's' : ''}`
+        : show.durationOrSeasons || '1 Season'
       : show.durationOrSeasons || 'Movie';
-  const rawAbout = (show.shortDescription || show.synopsis || show.description || '').replace(/\s+/g, ' ').trim();
-  const aboutTwoLines = rawAbout.length > 145 ? `${rawAbout.slice(0, 142).trimEnd()}...` : rawAbout;
 
   const shareTitle = show.shareTitle?.trim() || `${show.title} - ${platformName}`;
-  const metaLine = [year, durationOrSeasons, maturity].filter(Boolean).join(' • ');
-  const shareDescription =
-    show.shareDescription?.trim() ||
-    (aboutTwoLines ? `${metaLine} — ${aboutTwoLines}` : metaLine);
+  const conciseMetaLine = [primaryGenre, year, seasonOrEpisodeCount].filter(Boolean).join(' • ');
+  const shareDescription = show.shareDescription?.trim() || conciseMetaLine;
 
   return {
     shareTitle,

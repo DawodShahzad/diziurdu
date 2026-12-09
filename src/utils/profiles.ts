@@ -2,30 +2,37 @@ import { useEffect, useState } from 'react';
 import { WatchProgressItem } from './watchProgress';
 
 export const DEFAULT_TRANSPARENT_AVATAR_URL = '/default-avatar.png';
+export const DEFAULT_SIGNED_IN_FALLBACK_AVATAR_URL =
+  "data:image/svg+xml;utf8,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 120 120'%3E%3Crect width='120' height='120' fill='%23181920'/%3E%3Ccircle cx='60' cy='46' r='20' fill='%23525461'/%3E%3Cpath d='M24 106c4-21 19-33 36-33s32 12 36 33' fill='%23525461'/%3E%3C/svg%3E";
 export type DefaultAvatarMode = 'default_png' | 'custom_url';
 
 export interface DefaultAvatarSettingsLike {
   defaultAvatarMode?: DefaultAvatarMode;
   defaultAvatarCustomUrl?: string;
+  signedOutAvatarMode?: DefaultAvatarMode;
+  signedOutAvatarCustomUrl?: string;
+  fallbackAvatarMode?: DefaultAvatarMode;
+  fallbackAvatarCustomUrl?: string;
 }
 
-export function resolveDefaultAvatarUrl(settings?: DefaultAvatarSettingsLike | null): string {
-  let mode = settings?.defaultAvatarMode;
-  let customUrl = settings?.defaultAvatarCustomUrl;
-
-  if (!settings && typeof window !== 'undefined') {
-    try {
-      const raw = localStorage.getItem('cineflix_settings');
-      if (raw) {
-        const parsed = JSON.parse(raw);
-        if (parsed && typeof parsed === 'object') {
-          mode = parsed.defaultAvatarMode;
-          customUrl = parsed.defaultAvatarCustomUrl;
-        }
+function readStoredAvatarSettings(): DefaultAvatarSettingsLike | null {
+  if (typeof window === 'undefined') return null;
+  try {
+    const raw = localStorage.getItem('cineflix_settings');
+    if (raw) {
+      const parsed = JSON.parse(raw);
+      if (parsed && typeof parsed === 'object') {
+        return parsed as DefaultAvatarSettingsLike;
       }
-    } catch {}
-  }
+    }
+  } catch {}
+  return null;
+}
 
+export function resolveSignedOutAvatarUrl(settings?: DefaultAvatarSettingsLike | null): string {
+  const effective = settings || readStoredAvatarSettings();
+  const mode = effective?.signedOutAvatarMode ?? effective?.defaultAvatarMode;
+  const customUrl = effective?.signedOutAvatarCustomUrl ?? effective?.defaultAvatarCustomUrl;
   const cleanCustom = typeof customUrl === 'string' ? customUrl.trim() : '';
   if (mode === 'custom_url' && cleanCustom) {
     return cleanCustom;
@@ -33,20 +40,66 @@ export function resolveDefaultAvatarUrl(settings?: DefaultAvatarSettingsLike | n
   return DEFAULT_TRANSPARENT_AVATAR_URL;
 }
 
+export function resolveSignedInFallbackAvatarUrl(settings?: DefaultAvatarSettingsLike | null): string {
+  const effective = settings || readStoredAvatarSettings();
+  const mode = effective?.fallbackAvatarMode;
+  const customUrl = effective?.fallbackAvatarCustomUrl;
+  const cleanCustom = typeof customUrl === 'string' ? customUrl.trim() : '';
+  if (mode === 'custom_url' && cleanCustom) {
+    return cleanCustom;
+  }
+  return DEFAULT_SIGNED_IN_FALLBACK_AVATAR_URL;
+}
+
+export function resolveDefaultAvatarUrl(settings?: DefaultAvatarSettingsLike | null): string {
+  return resolveSignedOutAvatarUrl(settings);
+}
+
 export function useResolvedDefaultAvatarUrl(
   explicitSettings?: DefaultAvatarSettingsLike | null
 ): string {
   const [resolvedUrl, setResolvedUrl] = useState<string>(() =>
-    resolveDefaultAvatarUrl(explicitSettings)
+    resolveSignedOutAvatarUrl(explicitSettings)
   );
 
   useEffect(() => {
-    setResolvedUrl(resolveDefaultAvatarUrl(explicitSettings));
-  }, [explicitSettings?.defaultAvatarMode, explicitSettings?.defaultAvatarCustomUrl]);
+    setResolvedUrl(resolveSignedOutAvatarUrl(explicitSettings));
+  }, [
+    explicitSettings?.signedOutAvatarMode,
+    explicitSettings?.signedOutAvatarCustomUrl,
+    explicitSettings?.defaultAvatarMode,
+    explicitSettings?.defaultAvatarCustomUrl,
+  ]);
 
   useEffect(() => {
     const syncFromStorage = () => {
-      setResolvedUrl(resolveDefaultAvatarUrl(explicitSettings));
+      setResolvedUrl(resolveSignedOutAvatarUrl(explicitSettings));
+    };
+    window.addEventListener('cineflix_branding_change', syncFromStorage);
+    window.addEventListener('storage', syncFromStorage);
+    return () => {
+      window.removeEventListener('cineflix_branding_change', syncFromStorage);
+      window.removeEventListener('storage', syncFromStorage);
+    };
+  }, [explicitSettings]);
+
+  return resolvedUrl;
+}
+
+export function useResolvedSignedInFallbackAvatarUrl(
+  explicitSettings?: DefaultAvatarSettingsLike | null
+): string {
+  const [resolvedUrl, setResolvedUrl] = useState<string>(() =>
+    resolveSignedInFallbackAvatarUrl(explicitSettings)
+  );
+
+  useEffect(() => {
+    setResolvedUrl(resolveSignedInFallbackAvatarUrl(explicitSettings));
+  }, [explicitSettings?.fallbackAvatarMode, explicitSettings?.fallbackAvatarCustomUrl]);
+
+  useEffect(() => {
+    const syncFromStorage = () => {
+      setResolvedUrl(resolveSignedInFallbackAvatarUrl(explicitSettings));
     };
     window.addEventListener('cineflix_branding_change', syncFromStorage);
     window.addEventListener('storage', syncFromStorage);

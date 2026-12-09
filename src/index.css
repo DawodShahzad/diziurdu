@@ -5,7 +5,12 @@
     font-size: 17px;
     background-color: #141414;
     -webkit-tap-highlight-color: transparent;
-    overscroll-behavior-x: none;
+  }
+  @media (min-width: 768px) {
+    html[data-block-desktop-nav-swipe="true"],
+    html[data-block-desktop-nav-swipe="true"] body {
+      overscroll-behavior-x: none;
+    }
   }
   @media (max-width: 640px) {
     html {
@@ -32,7 +37,6 @@
     -webkit-tap-highlight-color: transparent;
     -webkit-user-select: none;
     user-select: none;
-    overscroll-behavior-x: none;
   }
 
   /* Keep text selection enabled inside inputs, textareas, and editable fields */
@@ -174,12 +178,12 @@
 }
 
 .animate-card-pop {
-  animation: netflixCardPopIn 0.32s cubic-bezier(0.22, 1, 0.36, 1) forwards;
+  animation: netflixCardPopIn 0.42s cubic-bezier(0.22, 1, 0.36, 1) forwards;
   will-change: transform, opacity;
 }
 
 .animate-card-pop-center {
-  animation: netflixCardPopInCenter 0.32s cubic-bezier(0.22, 1, 0.36, 1) forwards;
+  animation: netflixCardPopInCenter 0.42s cubic-bezier(0.22, 1, 0.36, 1) forwards;
   will-change: transform, opacity;
 }
 
@@ -281,24 +285,6 @@ img, video {
 .skeleton-wave {
   animation: skeletonWave 1.5s ease-in-out infinite;
   will-change: background-color;
-}
-
-/* Reverse-parabola arc glide for PIN unlock avatar flight */
-@keyframes pinAvatarParabolaY {
-  0% {
-    transform: translate3d(0, 0, 0);
-  }
-  32% {
-    transform: translate3d(var(--arc-out-x, 0px), var(--arc-peak, -40px), 0);
-  }
-  100% {
-    transform: translate3d(0, var(--arc-dy, 0px), 0);
-  }
-}
-
-.pin-avatar-parabola-y {
-  animation: pinAvatarParabolaY 760ms cubic-bezier(0.32, 0.08, 0.25, 1) forwards;
-  will-change: transform;
 }
 
 /* Smooth leftward grow animation anchored from right search icon */

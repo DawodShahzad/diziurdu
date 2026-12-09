@@ -71,7 +71,11 @@ import { AdminLivePreviewEngine } from './AdminLivePreviewEngine';
 import { AdminAdsManagerTab } from './AdminAdsManagerTab';
 import { DEFAULT_GENRES } from './BrowseByGenreRow';
 import { getDefaultHelpCenterItems, getDefaultAboutSocialItems } from './AppSettingsModal';
-import { DEFAULT_TRANSPARENT_AVATAR_URL, resolveDefaultAvatarUrl } from '../utils/profiles';
+import {
+  DEFAULT_TRANSPARENT_AVATAR_URL,
+  DEFAULT_SIGNED_IN_FALLBACK_AVATAR_URL,
+  resolveSignedInFallbackAvatarUrl
+} from '../utils/profiles';
 import fullBackupData from '../full_backup.json';
 import {
   auth,
@@ -989,6 +993,10 @@ export const AdminDashboardPage: React.FC<AdminDashboardPageProps> = ({
     moreInfoBackdropAmbiance: '#b45309',
     stretchableFeedPoster9x16Url: 'https://images.unsplash.com/photo-1579783902614-a3fb3927b675?auto=format&fit=crop&w=720&q=80',
     stretchableFeedPoster9x16Ambiance: '#b45309',
+    stretchCollapsedShowLogo: false,
+    stretchCollapsedLogoAnchor: 'bottom',
+    stretchCollapsedLogoSideSpacing: 16,
+    stretchCollapsedLogoVerticalSpacing: 16,
     stretchableFeedBackdropUrl: 'https://images.unsplash.com/photo-1578632767115-351597cf2477?auto=format&fit=crop&w=720&q=80',
     stretchableFeedBackdropAmbiance: '#0d9488',
     desktopSpecialSingleFeedUrl: 'https://images.unsplash.com/photo-1578632767115-351597cf2477?auto=format&fit=crop&w=1920&q=80',
@@ -5044,7 +5052,7 @@ export const AdminDashboardPage: React.FC<AdminDashboardPageProps> = ({
                         notify('Profile name is required');
                         return;
                       }
-                      const fallbackAvatar = newProfAvatar.trim() || resolveDefaultAvatarUrl(adminSettings);
+                      const fallbackAvatar = newProfAvatar.trim() || resolveSignedInFallbackAvatarUrl(adminSettings);
                       const newProfile: UserProfile = {
                         id: `prof-${Date.now()}`,
                         name: newProfName.trim(),
@@ -6680,14 +6688,27 @@ export const AdminDashboardPage: React.FC<AdminDashboardPageProps> = ({
                   </div>
                 </div>
 
-                {/* Default & Fallback Profile Avatar (Logout, Missing/Broken Profile Picture & Profile PIN Screen) */}
+                {/* Separate Signed-Out Default Avatar & Signed-In Broken-Image Fallback Avatar */}
                 {(() => {
-                  const avatarMode = adminSettings.defaultAvatarMode === 'custom_url' ? 'custom_url' : 'default_png';
-                  const customUrl = adminSettings.defaultAvatarCustomUrl || '';
-                  const activePreviewUrl =
-                    avatarMode === 'custom_url' && customUrl.trim()
-                      ? customUrl.trim()
+                  const signedOutMode =
+                    (adminSettings.signedOutAvatarMode ?? adminSettings.defaultAvatarMode) === 'custom_url'
+                      ? 'custom_url'
+                      : 'default_png';
+                  const signedOutCustomUrl =
+                    adminSettings.signedOutAvatarCustomUrl ?? adminSettings.defaultAvatarCustomUrl ?? '';
+                  const signedOutPreviewUrl =
+                    signedOutMode === 'custom_url' && signedOutCustomUrl.trim()
+                      ? signedOutCustomUrl.trim()
                       : DEFAULT_TRANSPARENT_AVATAR_URL;
+
+                  const fallbackMode =
+                    adminSettings.fallbackAvatarMode === 'custom_url' ? 'custom_url' : 'default_png';
+                  const fallbackCustomUrl = adminSettings.fallbackAvatarCustomUrl || '';
+                  const fallbackPreviewUrl =
+                    fallbackMode === 'custom_url' && fallbackCustomUrl.trim()
+                      ? fallbackCustomUrl.trim()
+                      : DEFAULT_SIGNED_IN_FALLBACK_AVATAR_URL;
+
                   const updateAvatarSettings = (patch: Partial<AdminSettings>) => {
                     const updated = { ...adminSettings, ...patch };
                     onUpdateSettings(updated);
@@ -6696,102 +6717,212 @@ export const AdminDashboardPage: React.FC<AdminDashboardPageProps> = ({
                       window.dispatchEvent(new Event('cineflix_branding_change'));
                     } catch {}
                   };
+
                   return (
-                    <div className="p-4 rounded-xl bg-zinc-900 border border-zinc-800 space-y-3">
-                      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-                        <div className="flex items-start gap-3">
-                          <div className="w-11 h-11 rounded-full overflow-hidden bg-black/70 border border-zinc-700 flex items-center justify-center shrink-0">
-                            <img
-                              src={activePreviewUrl}
-                              alt="Default Avatar Preview"
-                              referrerPolicy="no-referrer"
-                              onError={(e) => {
-                                if (!e.currentTarget.src.endsWith(DEFAULT_TRANSPARENT_AVATAR_URL)) {
-                                  e.currentTarget.src = DEFAULT_TRANSPARENT_AVATAR_URL;
-                                }
-                              }}
-                              className="w-full h-full object-cover"
-                            />
+                    <div className="space-y-4">
+                      {/* 1. Signed-Out Default Profile Avatar */}
+                      <div className="p-4 rounded-xl bg-zinc-900 border border-zinc-800 space-y-3">
+                        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                          <div className="flex items-start gap-3">
+                            <div className="w-11 h-11 rounded-full overflow-hidden bg-black/70 border border-zinc-700 flex items-center justify-center shrink-0">
+                              <img
+                                src={signedOutPreviewUrl}
+                                alt="Signed-Out Default Avatar Preview"
+                                referrerPolicy="no-referrer"
+                                onError={(e) => {
+                                  if (!e.currentTarget.src.endsWith(DEFAULT_TRANSPARENT_AVATAR_URL)) {
+                                    e.currentTarget.src = DEFAULT_TRANSPARENT_AVATAR_URL;
+                                  }
+                                }}
+                                className="w-full h-full object-cover"
+                              />
+                            </div>
+                            <div>
+                              <h4 className="text-sm font-bold text-white flex items-center gap-2">
+                                <span>Signed-Out Default Profile Avatar</span>
+                                <span className="text-[10px] font-bold px-2 py-0.5 rounded bg-red-600/20 text-red-400 border border-red-500/30">
+                                  Signed Out
+                                </span>
+                              </h4>
+                              <p className="text-xs text-zinc-400 mt-0.5">
+                                Shown in the navbar/profile button when no account is signed in (separate from the signed-in fallback).
+                              </p>
+                            </div>
                           </div>
-                          <div>
-                            <h4 className="text-sm font-bold text-white flex items-center gap-2">
-                              <span>Default &amp; Fallback Profile Avatar</span>
-                              <span className="text-[10px] font-bold px-2 py-0.5 rounded bg-red-600/20 text-red-400 border border-red-500/30">
-                                Global
-                              </span>
-                            </h4>
-                            <p className="text-xs text-zinc-400 mt-0.5">
-                              Shown when logged out, on the Profile PIN screen if the profile picture fails to load, or anywhere a selected profile image cannot load.
-                            </p>
-                          </div>
-                        </div>
 
-                        <div className="flex items-center gap-1.5 bg-zinc-950 p-1 rounded-lg border border-zinc-800 shrink-0 self-start sm:self-center">
-                          <button
-                            type="button"
-                            onClick={() => updateAvatarSettings({ defaultAvatarMode: 'default_png' })}
-                            className={`px-3 py-1.5 rounded-md text-xs font-bold transition-all cursor-pointer ${
-                              avatarMode === 'default_png'
-                                ? 'bg-red-600 text-white shadow'
-                                : 'text-zinc-400 hover:text-white'
-                            }`}
-                          >
-                            Current Default
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => updateAvatarSettings({ defaultAvatarMode: 'custom_url' })}
-                            className={`px-3 py-1.5 rounded-md text-xs font-bold transition-all cursor-pointer ${
-                              avatarMode === 'custom_url'
-                                ? 'bg-red-600 text-white shadow'
-                                : 'text-zinc-400 hover:text-white'
-                            }`}
-                          >
-                            Custom Image Link
-                          </button>
-                        </div>
-                      </div>
-
-                      {avatarMode === 'custom_url' ? (
-                        <div className="pt-2 space-y-2 border-t border-zinc-800">
-                          <label className="block text-xs font-semibold text-zinc-300">
-                            Custom Default Avatar Image URL (PNG / WebP / JPG / SVG)
-                          </label>
-                          <div className="flex items-center gap-2.5">
-                            <input
-                              type="text"
-                              value={customUrl}
-                              onChange={(e) =>
-                                updateAvatarSettings({
-                                  defaultAvatarMode: 'custom_url',
-                                  defaultAvatarCustomUrl: e.target.value
-                                })
-                              }
-                              placeholder="https://example.com/default-avatar.png"
-                              className="flex-1 bg-zinc-800 border border-zinc-700 rounded-lg px-3 py-2 text-xs text-white font-mono outline-none focus:border-red-500"
-                            />
+                          <div className="flex items-center gap-1.5 bg-zinc-950 p-1 rounded-lg border border-zinc-800 shrink-0 self-start sm:self-center">
                             <button
                               type="button"
                               onClick={() =>
                                 updateAvatarSettings({
-                                  defaultAvatarMode: 'default_png',
-                                  defaultAvatarCustomUrl: ''
+                                  signedOutAvatarMode: 'default_png',
+                                  defaultAvatarMode: 'default_png'
                                 })
                               }
-                              className="px-3 py-2 rounded-lg bg-zinc-800 hover:bg-zinc-700 text-zinc-300 hover:text-white text-xs font-semibold cursor-pointer shrink-0"
+                              className={`px-3 py-1.5 rounded-md text-xs font-bold transition-all cursor-pointer ${
+                                signedOutMode === 'default_png'
+                                  ? 'bg-red-600 text-white shadow'
+                                  : 'text-zinc-400 hover:text-white'
+                              }`}
                             >
-                              Use Current Default
+                              Current Default
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() =>
+                                updateAvatarSettings({
+                                  signedOutAvatarMode: 'custom_url',
+                                  defaultAvatarMode: 'custom_url'
+                                })
+                              }
+                              className={`px-3 py-1.5 rounded-md text-xs font-bold transition-all cursor-pointer ${
+                                signedOutMode === 'custom_url'
+                                  ? 'bg-red-600 text-white shadow'
+                                  : 'text-zinc-400 hover:text-white'
+                              }`}
+                            >
+                              Custom Image Link
                             </button>
                           </div>
-                          <p className="text-[11px] text-zinc-500">
-                            If the custom link is blank or unreachable, the platform automatically falls back to the built-in transparent outline avatar.
-                          </p>
                         </div>
-                      ) : (
-                        <p className="text-[11px] text-zinc-500 pt-1 border-t border-zinc-800/80">
-                          Active: Built-in transparent PNG outline avatar (<code className="text-zinc-300 font-mono">/default-avatar.png</code>).
-                        </p>
-                      )}
+
+                        {signedOutMode === 'custom_url' ? (
+                          <div className="pt-2 space-y-2 border-t border-zinc-800">
+                            <label className="block text-xs font-semibold text-zinc-300">
+                              Custom Signed-Out Avatar Image URL (PNG / WebP / JPG / SVG)
+                            </label>
+                            <div className="flex items-center gap-2.5">
+                              <input
+                                type="text"
+                                value={signedOutCustomUrl}
+                                onChange={(e) =>
+                                  updateAvatarSettings({
+                                    signedOutAvatarMode: 'custom_url',
+                                    signedOutAvatarCustomUrl: e.target.value,
+                                    defaultAvatarMode: 'custom_url',
+                                    defaultAvatarCustomUrl: e.target.value
+                                  })
+                                }
+                                placeholder="https://example.com/signed-out-avatar.png"
+                                className="flex-1 bg-zinc-800 border border-zinc-700 rounded-lg px-3 py-2 text-xs text-white font-mono outline-none focus:border-red-500"
+                              />
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  updateAvatarSettings({
+                                    signedOutAvatarMode: 'default_png',
+                                    signedOutAvatarCustomUrl: '',
+                                    defaultAvatarMode: 'default_png',
+                                    defaultAvatarCustomUrl: ''
+                                  })
+                                }
+                                className="px-3 py-2 rounded-lg bg-zinc-800 hover:bg-zinc-700 text-zinc-300 hover:text-white text-xs font-semibold cursor-pointer shrink-0"
+                              >
+                                Use Current Default
+                              </button>
+                            </div>
+                          </div>
+                        ) : (
+                          <p className="text-[11px] text-zinc-500 pt-1 border-t border-zinc-800/80">
+                            Active: Built-in transparent PNG outline avatar (<code className="text-zinc-300 font-mono">/default-avatar.png</code>).
+                          </p>
+                        )}
+                      </div>
+
+                      {/* 2. Signed-In Broken Image Fallback Avatar */}
+                      <div className="p-4 rounded-xl bg-zinc-900 border border-zinc-800 space-y-3">
+                        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                          <div className="flex items-start gap-3">
+                            <div className="w-11 h-11 rounded-full overflow-hidden bg-black/70 border border-zinc-700 flex items-center justify-center shrink-0">
+                              <img
+                                src={fallbackPreviewUrl}
+                                alt="Signed-In Fallback Avatar Preview"
+                                referrerPolicy="no-referrer"
+                                onError={(e) => {
+                                  if (e.currentTarget.src !== DEFAULT_SIGNED_IN_FALLBACK_AVATAR_URL) {
+                                    e.currentTarget.src = DEFAULT_SIGNED_IN_FALLBACK_AVATAR_URL;
+                                  }
+                                }}
+                                className="w-full h-full object-cover"
+                              />
+                            </div>
+                            <div>
+                              <h4 className="text-sm font-bold text-white flex items-center gap-2">
+                                <span>Signed-In Fallback Profile Avatar</span>
+                                <span className="text-[10px] font-bold px-2 py-0.5 rounded bg-zinc-800 text-zinc-300 border border-zinc-700">
+                                  On Image Error
+                                </span>
+                              </h4>
+                              <p className="text-xs text-zinc-400 mt-0.5">
+                                Shown for signed-in profiles, PIN lock screens, and comments whenever a user&apos;s chosen profile image fails to load. (Avatar Selector broken tiles always remain pure black.)
+                              </p>
+                            </div>
+                          </div>
+
+                          <div className="flex items-center gap-1.5 bg-zinc-950 p-1 rounded-lg border border-zinc-800 shrink-0 self-start sm:self-center">
+                            <button
+                              type="button"
+                              onClick={() => updateAvatarSettings({ fallbackAvatarMode: 'default_png' })}
+                              className={`px-3 py-1.5 rounded-md text-xs font-bold transition-all cursor-pointer ${
+                                fallbackMode === 'default_png'
+                                  ? 'bg-red-600 text-white shadow'
+                                  : 'text-zinc-400 hover:text-white'
+                              }`}
+                            >
+                              Built-in Fallback
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => updateAvatarSettings({ fallbackAvatarMode: 'custom_url' })}
+                              className={`px-3 py-1.5 rounded-md text-xs font-bold transition-all cursor-pointer ${
+                                fallbackMode === 'custom_url'
+                                  ? 'bg-red-600 text-white shadow'
+                                  : 'text-zinc-400 hover:text-white'
+                              }`}
+                            >
+                              Custom Image Link
+                            </button>
+                          </div>
+                        </div>
+
+                        {fallbackMode === 'custom_url' ? (
+                          <div className="pt-2 space-y-2 border-t border-zinc-800">
+                            <label className="block text-xs font-semibold text-zinc-300">
+                              Custom Fallback Avatar Image URL (PNG / WebP / JPG / SVG)
+                            </label>
+                            <div className="flex items-center gap-2.5">
+                              <input
+                                type="text"
+                                value={fallbackCustomUrl}
+                                onChange={(e) =>
+                                  updateAvatarSettings({
+                                    fallbackAvatarMode: 'custom_url',
+                                    fallbackAvatarCustomUrl: e.target.value
+                                  })
+                                }
+                                placeholder="https://example.com/fallback-avatar.png"
+                                className="flex-1 bg-zinc-800 border border-zinc-700 rounded-lg px-3 py-2 text-xs text-white font-mono outline-none focus:border-red-500"
+                              />
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  updateAvatarSettings({
+                                    fallbackAvatarMode: 'default_png',
+                                    fallbackAvatarCustomUrl: ''
+                                  })
+                                }
+                                className="px-3 py-2 rounded-lg bg-zinc-800 hover:bg-zinc-700 text-zinc-300 hover:text-white text-xs font-semibold cursor-pointer shrink-0"
+                              >
+                                Reset Fallback
+                              </button>
+                            </div>
+                          </div>
+                        ) : (
+                          <p className="text-[11px] text-zinc-500 pt-1 border-t border-zinc-800/80">
+                            Active: Built-in dark silhouette fallback avatar (independent from the signed-out outline avatar).
+                          </p>
+                        )}
+                      </div>
                     </div>
                   );
                 })()}
@@ -8015,6 +8146,180 @@ export const AdminDashboardPage: React.FC<AdminDashboardPageProps> = ({
                         >
                           Minimal Style (2nd)
                         </button>
+                      </div>
+                    </div>
+
+                    {/* Option 9d: Tall Cards PNG Title Logo (Desktop 9:16 & Mobile 1:2 / 9:16 Separate) */}
+                    <div className="p-4 rounded-xl bg-zinc-900/90 border border-zinc-800 space-y-4">
+                      <div>
+                        <h4 className="text-sm font-bold text-white">
+                          Tall Cards PNG Title Logo (9:16 &amp; 1:2 Stretch Feeds)
+                        </h4>
+                        <p className="text-xs text-zinc-400">
+                          Optionally display a centered PNG title logo with equal left/right margins inside tall cards, configured separately for Mobile (1:2 / 9:16) and Desktop (9:16).
+                        </p>
+                      </div>
+
+                      <div className="grid grid-cols-1 lg:grid-cols-2 gap-3">
+                        {/* Desktop Tall Card Logo Control */}
+                        <div className="p-3 rounded-xl bg-zinc-950/60 border border-zinc-800 space-y-2.5">
+                          <div className="flex items-center justify-between gap-2">
+                            <span className="text-xs font-bold text-white">Desktop Tall Cards (9:16)</span>
+                            <div className="flex items-center gap-1 bg-zinc-800/90 p-1 rounded-lg border border-zinc-700">
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  const updated = {
+                                    ...adminSettings,
+                                    desktopTallCardShowLogo: false
+                                  };
+                                  onUpdateSettings(updated);
+                                  try { localStorage.setItem('cineflix_settings', JSON.stringify(updated)); } catch {}
+                                }}
+                                className={`px-2.5 py-1 rounded-md text-[11px] font-bold transition-all cursor-pointer ${
+                                  !adminSettings.desktopTallCardShowLogo
+                                    ? 'bg-red-600 text-white shadow'
+                                    : 'text-zinc-400 hover:text-white'
+                                }`}
+                              >
+                                Off
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  const updated = {
+                                    ...adminSettings,
+                                    desktopTallCardShowLogo: true,
+                                    desktopTallCardLogoPosition: adminSettings.desktopTallCardLogoPosition || 'bottom'
+                                  };
+                                  onUpdateSettings(updated);
+                                  try { localStorage.setItem('cineflix_settings', JSON.stringify(updated)); } catch {}
+                                }}
+                                className={`px-2.5 py-1 rounded-md text-[11px] font-bold transition-all cursor-pointer ${
+                                  adminSettings.desktopTallCardShowLogo
+                                    ? 'bg-red-600 text-white shadow'
+                                    : 'text-zinc-400 hover:text-white'
+                                }`}
+                              >
+                                Show Logo
+                              </button>
+                            </div>
+                          </div>
+
+                          {adminSettings.desktopTallCardShowLogo && (
+                            <div className="flex flex-wrap items-center gap-1 pt-1">
+                              {(
+                                [
+                                  { id: 'top', label: 'Top' },
+                                  { id: 'top_center', label: 'Top-Center' },
+                                  { id: 'center', label: 'Center' },
+                                  { id: 'bottom_center', label: 'Bottom-Center' },
+                                  { id: 'bottom', label: 'Bottom' }
+                                ] as const
+                              ).map((pos) => (
+                                <button
+                                  key={pos.id}
+                                  type="button"
+                                  onClick={() => {
+                                    const updated = {
+                                      ...adminSettings,
+                                      desktopTallCardLogoPosition: pos.id
+                                    };
+                                    onUpdateSettings(updated);
+                                    try { localStorage.setItem('cineflix_settings', JSON.stringify(updated)); } catch {}
+                                  }}
+                                  className={`px-2 py-1 rounded-md text-[11px] font-semibold transition-all cursor-pointer ${
+                                    (adminSettings.desktopTallCardLogoPosition || 'bottom') === pos.id
+                                      ? 'bg-red-600 text-white shadow'
+                                      : 'bg-zinc-800 text-zinc-400 hover:text-white'
+                                  }`}
+                                >
+                                  {pos.label}
+                                </button>
+                              ))}
+                            </div>
+                          )}
+                        </div>
+
+                        {/* Mobile Tall Card Logo Control */}
+                        <div className="p-3 rounded-xl bg-zinc-950/60 border border-zinc-800 space-y-2.5">
+                          <div className="flex items-center justify-between gap-2">
+                            <span className="text-xs font-bold text-white">Mobile Tall Cards (1:2 &amp; 9:16)</span>
+                            <div className="flex items-center gap-1 bg-zinc-800/90 p-1 rounded-lg border border-zinc-700">
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  const updated = {
+                                    ...adminSettings,
+                                    mobileTallCardShowLogo: false
+                                  };
+                                  onUpdateSettings(updated);
+                                  try { localStorage.setItem('cineflix_settings', JSON.stringify(updated)); } catch {}
+                                }}
+                                className={`px-2.5 py-1 rounded-md text-[11px] font-bold transition-all cursor-pointer ${
+                                  !adminSettings.mobileTallCardShowLogo
+                                    ? 'bg-red-600 text-white shadow'
+                                    : 'text-zinc-400 hover:text-white'
+                                }`}
+                              >
+                                Off
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  const updated = {
+                                    ...adminSettings,
+                                    mobileTallCardShowLogo: true,
+                                    mobileTallCardLogoPosition: adminSettings.mobileTallCardLogoPosition || 'bottom'
+                                  };
+                                  onUpdateSettings(updated);
+                                  try { localStorage.setItem('cineflix_settings', JSON.stringify(updated)); } catch {}
+                                }}
+                                className={`px-2.5 py-1 rounded-md text-[11px] font-bold transition-all cursor-pointer ${
+                                  adminSettings.mobileTallCardShowLogo
+                                    ? 'bg-red-600 text-white shadow'
+                                    : 'text-zinc-400 hover:text-white'
+                                }`}
+                              >
+                                Show Logo
+                              </button>
+                            </div>
+                          </div>
+
+                          {adminSettings.mobileTallCardShowLogo && (
+                            <div className="flex flex-wrap items-center gap-1 pt-1">
+                              {(
+                                [
+                                  { id: 'top', label: 'Top' },
+                                  { id: 'top_center', label: 'Top-Center' },
+                                  { id: 'center', label: 'Center' },
+                                  { id: 'bottom_center', label: 'Bottom-Center' },
+                                  { id: 'bottom', label: 'Bottom' }
+                                ] as const
+                              ).map((pos) => (
+                                <button
+                                  key={pos.id}
+                                  type="button"
+                                  onClick={() => {
+                                    const updated = {
+                                      ...adminSettings,
+                                      mobileTallCardLogoPosition: pos.id
+                                    };
+                                    onUpdateSettings(updated);
+                                    try { localStorage.setItem('cineflix_settings', JSON.stringify(updated)); } catch {}
+                                  }}
+                                  className={`px-2 py-1 rounded-md text-[11px] font-semibold transition-all cursor-pointer ${
+                                    (adminSettings.mobileTallCardLogoPosition || 'bottom') === pos.id
+                                      ? 'bg-red-600 text-white shadow'
+                                      : 'bg-zinc-800 text-zinc-400 hover:text-white'
+                                  }`}
+                                >
+                                  {pos.label}
+                                </button>
+                              ))}
+                            </div>
+                          )}
+                        </div>
                       </div>
                     </div>
 
@@ -11618,46 +11923,111 @@ export const AdminDashboardPage: React.FC<AdminDashboardPageProps> = ({
 
                       <div className="space-y-3">
                         {/* Season Selector Bar */}
-                          <div className="flex items-center justify-between bg-zinc-850 p-2.5 rounded-xl border border-zinc-700">
-                            <div className="flex items-center gap-2">
-                              {(formData.seasons || []).map((s, sIdx) => (
-                                <button
-                                  key={s.seasonNumber}
-                                  type="button"
-                                  onClick={() => setSelectedSeasonIdx(sIdx)}
-                                  className={`px-3 py-1.5 rounded-lg text-xs font-bold transition-colors cursor-pointer ${
-                                    selectedSeasonIdx === sIdx
-                                      ? 'bg-red-600 text-white'
-                                      : 'bg-zinc-800 text-zinc-300 hover:text-white'
-                                  }`}
-                                >
-                                  Season {s.seasonNumber} ({s.episodes.length} Ep)
-                                </button>
-                              ))}
-                            </div>
-
-                            <button
-                              type="button"
-                              onClick={() => {
-                                const currentSeasons = formData.seasons || [];
-                                const newSeasonNum = currentSeasons.length + 1;
-                                const newSeason: Season = {
-                                  seasonNumber: newSeasonNum,
-                                  title: `Season ${newSeasonNum}`,
-                                  episodes: []
+                        {(() => {
+                          const currentSeasons = formData.seasons || [];
+                          const handleDeleteSeason = (deleteIdx: number) => {
+                            if (currentSeasons.length <= 1) return;
+                            const remaining = currentSeasons
+                              .filter((_, idx) => idx !== deleteIdx)
+                              .map((season, idx) => {
+                                const newNum = idx + 1;
+                                const isDefaultTitle = !season.title || /^Season \d+$/i.test(season.title.trim());
+                                return {
+                                  ...season,
+                                  seasonNumber: newNum,
+                                  title: isDefaultTitle ? `Season ${newNum}` : season.title,
+                                  episodes: (season.episodes || []).map((ep) => ({
+                                    ...ep,
+                                    seasonNumber: newNum
+                                  }))
                                 };
-                                setFormData({
-                                  ...formData,
-                                  seasons: [...currentSeasons, newSeason]
-                                });
-                                setSelectedSeasonIdx(currentSeasons.length);
-                              }}
-                              className="px-2.5 py-1 rounded bg-zinc-800 hover:bg-zinc-700 text-zinc-200 text-xs font-bold flex items-center gap-1 cursor-pointer"
-                            >
-                              <Plus className="w-3.5 h-3.5" />
-                              <span>Add Season</span>
-                            </button>
-                          </div>
+                              });
+                            setFormData({
+                              ...formData,
+                              seasons: remaining
+                            });
+                            setSelectedSeasonIdx((prevIdx) => {
+                              if (prevIdx === deleteIdx) {
+                                return Math.max(0, Math.min(deleteIdx - 1, remaining.length - 1));
+                              }
+                              if (prevIdx > deleteIdx) {
+                                return Math.max(0, Math.min(prevIdx - 1, remaining.length - 1));
+                              }
+                              return Math.max(0, Math.min(prevIdx, remaining.length - 1));
+                            });
+                          };
+
+                          return (
+                            <div className="flex flex-wrap items-center justify-between gap-2 bg-zinc-850 p-2.5 rounded-xl border border-zinc-700">
+                              <div className="flex flex-wrap items-center gap-2">
+                                {currentSeasons.map((s, sIdx) => (
+                                  <div key={`season-tab-${s.seasonNumber}-${sIdx}`} className="inline-flex items-center">
+                                    <button
+                                      type="button"
+                                      onClick={() => setSelectedSeasonIdx(sIdx)}
+                                      className={`px-3 py-1.5 text-xs font-bold transition-colors cursor-pointer ${
+                                        sIdx > 0 && currentSeasons.length > 1 ? 'rounded-l-lg' : 'rounded-lg'
+                                      } ${
+                                        selectedSeasonIdx === sIdx
+                                          ? 'bg-red-600 text-white'
+                                          : 'bg-zinc-800 text-zinc-300 hover:text-white'
+                                      }`}
+                                    >
+                                      Season {s.seasonNumber} ({s.episodes.length} Ep)
+                                    </button>
+                                    {sIdx > 0 && currentSeasons.length > 1 && (
+                                      <button
+                                        type="button"
+                                        title={`Delete Season ${s.seasonNumber}`}
+                                        onClick={() => handleDeleteSeason(sIdx)}
+                                        className={`px-2 py-1.5 rounded-r-lg border-l border-black/30 text-xs transition-colors cursor-pointer ${
+                                          selectedSeasonIdx === sIdx
+                                            ? 'bg-red-700 hover:bg-red-500 text-white'
+                                            : 'bg-zinc-800 hover:bg-red-600 text-zinc-400 hover:text-white'
+                                        }`}
+                                      >
+                                        <Trash2 className="w-3.5 h-3.5" />
+                                      </button>
+                                    )}
+                                  </div>
+                                ))}
+                              </div>
+
+                              <div className="flex items-center gap-2">
+                                {currentSeasons.length > 1 && selectedSeasonIdx > 0 && (
+                                  <button
+                                    type="button"
+                                    onClick={() => handleDeleteSeason(selectedSeasonIdx)}
+                                    className="px-2.5 py-1 rounded bg-red-600/20 hover:bg-red-600 text-red-400 hover:text-white border border-red-500/30 text-xs font-bold flex items-center gap-1 transition-colors cursor-pointer"
+                                  >
+                                    <Trash2 className="w-3.5 h-3.5" />
+                                    <span>Delete Season {currentSeasons[selectedSeasonIdx]?.seasonNumber || selectedSeasonIdx + 1}</span>
+                                  </button>
+                                )}
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    const newSeasonNum = currentSeasons.length + 1;
+                                    const newSeason: Season = {
+                                      seasonNumber: newSeasonNum,
+                                      title: `Season ${newSeasonNum}`,
+                                      episodes: []
+                                    };
+                                    setFormData({
+                                      ...formData,
+                                      seasons: [...currentSeasons, newSeason]
+                                    });
+                                    setSelectedSeasonIdx(currentSeasons.length);
+                                  }}
+                                  className="px-2.5 py-1 rounded bg-zinc-800 hover:bg-zinc-700 text-zinc-200 text-xs font-bold flex items-center gap-1 cursor-pointer"
+                                >
+                                  <Plus className="w-3.5 h-3.5" />
+                                  <span>Add Season</span>
+                                </button>
+                              </div>
+                            </div>
+                          );
+                        })()}
 
                           {/* Episodes inside current season */}
                           {formData.seasons && formData.seasons[selectedSeasonIdx] && (

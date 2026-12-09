@@ -282,9 +282,20 @@ async function startServer() {
           }
           catalogCache = { data: await catalogInFlight, expiresAt: Date.now() + CATALOG_CACHE_TTL_MS };
         }
-        const shows = Array.isArray((catalogCache.data.slices as any)?.shows)
+        let shows = Array.isArray((catalogCache.data.slices as any)?.shows)
           ? ((catalogCache.data.slices as any).shows as OgShowCandidate[])
           : [];
+        if (shows.length === 0) {
+          try {
+            const backupPath = path.resolve(process.cwd(), 'src', 'full_backup.json');
+            if (fs.existsSync(backupPath)) {
+              const parsedBackup = JSON.parse(fs.readFileSync(backupPath, 'utf-8'));
+              if (Array.isArray(parsedBackup?.shows)) {
+                shows = parsedBackup.shows as OgShowCandidate[];
+              }
+            }
+          } catch {}
+        }
         const matched = findShowBySlugOrId(shows, slug);
         if (matched) {
           targetImage = pickShowShareImageUrl(matched);
@@ -303,7 +314,11 @@ async function startServer() {
           res.setHeader('Content-Length', String(fetched.bytes.byteLength));
           res.setHeader('Cache-Control', 'public, max-age=86400, s-maxage=86400');
           res.setHeader('X-Content-Type-Options', 'nosniff');
-          res.send(Buffer.from(fetched.bytes));
+          if (req.method === 'HEAD') {
+            res.end();
+          } else {
+            res.send(Buffer.from(fetched.bytes));
+          }
           return;
         }
       }
@@ -317,7 +332,11 @@ async function startServer() {
         res.setHeader('Content-Type', 'image/png');
         res.setHeader('Content-Length', String(buf.byteLength));
         res.setHeader('Cache-Control', 'public, max-age=3600');
-        res.send(buf);
+        if (req.method === 'HEAD') {
+          res.end();
+        } else {
+          res.send(buf);
+        }
         return;
       }
 
@@ -993,6 +1012,62 @@ export class ErrorOverlay {
 `);
     });
 
+    app.get(['/watch/:slug', '/share/:slug'], async (req, res, next) => {
+      try {
+        const isShare = req.path.startsWith('/share/');
+        const slug = decodeURIComponent(String(req.params.slug || '')).trim();
+        const proto = String(req.headers['x-forwarded-proto'] || req.protocol || 'https').split(',')[0].trim();
+        const host = String(req.headers['x-forwarded-host'] || req.headers.host || 'dizi.dawod.pk').split(',')[0].trim();
+        const baseOrigin = `${proto}://${host}`;
+        const now = Date.now();
+        if (!catalogCache || catalogCache.expiresAt <= now) {
+          if (!catalogInFlight) {
+            catalogInFlight = getCatalogBundle().finally(() => {
+              catalogInFlight = null;
+            });
+          }
+          catalogCache = { data: await catalogInFlight, expiresAt: Date.now() + CATALOG_CACHE_TTL_MS };
+        }
+        let shows = Array.isArray((catalogCache.data.slices as any)?.shows)
+          ? ((catalogCache.data.slices as any).shows as OgShowCandidate[])
+          : [];
+        if (shows.length === 0) {
+          const backupPath = path.resolve(process.cwd(), 'src', 'full_backup.json');
+          if (fs.existsSync(backupPath)) {
+            const parsedBackup = JSON.parse(fs.readFileSync(backupPath, 'utf-8'));
+            if (Array.isArray(parsedBackup?.shows)) {
+              shows = parsedBackup.shows as OgShowCandidate[];
+            }
+          }
+        }
+        const show = findShowBySlugOrId(shows, slug);
+        const rootIndexPath = path.resolve(process.cwd(), 'index.html');
+        if (show && fs.existsSync(rootIndexPath)) {
+          const siteName =
+            ((catalogCache.data.slices as any)?.settings?.platformName as string) || 'Dizi Urdu';
+          const rawHtml = fs.readFileSync(rootIndexPath, 'utf-8');
+          const viteHtml = await vite.transformIndexHtml(req.originalUrl, rawHtml);
+          const rendered = injectShowSocialMeta(
+            viteHtml,
+            show,
+            siteName,
+            slug,
+            baseOrigin,
+            isShare ? 'share' : 'watch',
+            catalogCache.data.version
+          );
+          res.status(200).setHeader('Content-Type', 'text/html; charset=utf-8');
+          if (req.method === 'HEAD') {
+            res.end();
+          } else {
+            res.send(rendered);
+          }
+          return;
+        }
+      } catch {}
+      next();
+    });
+
     app.use(vite.middlewares);
   } else {
     const distDir = path.resolve(process.cwd(), 'dist');
@@ -1001,14 +1076,14 @@ export class ErrorOverlay {
       const indexPath = path.join(distDir, 'index.html');
       const cleanPath = req.path.replace(/^\/+|\/+$/g, '');
       const proto = String(req.headers['x-forwarded-proto'] || req.protocol || 'https').split(',')[0].trim();
-      const host = String(req.headers.host || 'dizi.dawod.pk').trim();
+      const host = String(req.headers['x-forwarded-host'] || req.headers.host || 'dizi.dawod.pk').split(',')[0].trim();
       const baseOrigin = `${proto}://${host}`;
 
       // Dynamically inject live show OpenGraph / WhatsApp meta for `/watch/<slug>` and `/share/<slug>`
       if (cleanPath.startsWith('watch/') || cleanPath.startsWith('share/')) {
         try {
           const isShare = cleanPath.startsWith('share/');
-          const slug = cleanPath.slice(isShare ? 'share/'.length : 'watch/'.length).split('/')[0] || '';
+          const slug = decodeURIComponent(cleanPath.slice(isShare ? 'share/'.length : 'watch/'.length).split('/')[0] || '').trim();
           const now = Date.now();
           if (!catalogCache || catalogCache.expiresAt <= now) {
             if (!catalogInFlight) {
@@ -1018,9 +1093,18 @@ export class ErrorOverlay {
             }
             catalogCache = { data: await catalogInFlight, expiresAt: Date.now() + CATALOG_CACHE_TTL_MS };
           }
-          const shows = Array.isArray((catalogCache.data.slices as any)?.shows)
+          let shows = Array.isArray((catalogCache.data.slices as any)?.shows)
             ? ((catalogCache.data.slices as any).shows as OgShowCandidate[])
             : [];
+          if (shows.length === 0) {
+            const backupPath = path.resolve(process.cwd(), 'src', 'full_backup.json');
+            if (fs.existsSync(backupPath)) {
+              const parsedBackup = JSON.parse(fs.readFileSync(backupPath, 'utf-8'));
+              if (Array.isArray(parsedBackup?.shows)) {
+                shows = parsedBackup.shows as OgShowCandidate[];
+              }
+            }
+          }
           const show = findShowBySlugOrId(shows, slug);
           if (show && fs.existsSync(indexPath)) {
             const siteName =
@@ -1035,7 +1119,12 @@ export class ErrorOverlay {
               isShare ? 'share' : 'watch',
               catalogCache.data.version
             );
-            res.status(200).setHeader('Content-Type', 'text/html; charset=utf-8').send(rendered);
+            res.status(200).setHeader('Content-Type', 'text/html; charset=utf-8');
+            if (req.method === 'HEAD') {
+              res.end();
+            } else {
+              res.send(rendered);
+            }
             return;
           }
         } catch {}

@@ -643,6 +643,183 @@ export const AdminArtworkManager: React.FC<AdminArtworkManagerProps> = ({
             placeholderText: 'https://images.unsplash.com/... (9:16 Poster with Title Artwork)'
           })}
 
+          {/* 6B. Collapsed 9:16 Stretchable Card Per-Title Logo Overlay */}
+          <div className="p-4 rounded-xl bg-zinc-900 border border-zinc-800 space-y-3">
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <div>
+                <h4 className="text-xs font-bold text-white uppercase tracking-wider">
+                  Collapsed 9:16 Card Logo Overlay (This Title Only)
+                </h4>
+                <p className="text-[11px] text-zinc-400 mt-0.5">
+                  Show title PNG logo over the collapsed 9:16 card with equal left/right spacing. Hidden automatically when card stretches.
+                </p>
+              </div>
+              <div className="flex items-center gap-1 bg-zinc-800/90 p-1 rounded-lg border border-zinc-700">
+                <button
+                  type="button"
+                  onClick={() => updateField('stretchCollapsedShowLogo', false)}
+                  className={`px-2.5 py-1 rounded-md text-[11px] font-bold transition-colors cursor-pointer ${
+                    !formData.stretchCollapsedShowLogo
+                      ? 'bg-red-600 text-white shadow'
+                      : 'text-zinc-400 hover:text-white'
+                  }`}
+                >
+                  Off
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    updateField('stretchCollapsedShowLogo', true);
+                    if (!formData.stretchCollapsedLogoAnchor) {
+                      updateField('stretchCollapsedLogoAnchor', 'bottom');
+                    }
+                    if (formData.stretchCollapsedLogoSideSpacing === undefined) {
+                      updateField('stretchCollapsedLogoSideSpacing', 16);
+                    }
+                    if (formData.stretchCollapsedLogoVerticalSpacing === undefined) {
+                      updateField('stretchCollapsedLogoVerticalSpacing', 16);
+                    }
+                  }}
+                  className={`px-2.5 py-1 rounded-md text-[11px] font-bold transition-colors cursor-pointer ${
+                    formData.stretchCollapsedShowLogo
+                      ? 'bg-red-600 text-white shadow'
+                      : 'text-zinc-400 hover:text-white'
+                  }`}
+                >
+                  Show Logo
+                </button>
+              </div>
+            </div>
+
+            {formData.stretchCollapsedShowLogo && (
+              <div className="pt-2 border-t border-zinc-800 grid grid-cols-1 md:grid-cols-3 gap-4">
+                <div className="space-y-1.5">
+                  <label className="block text-[11px] font-semibold text-zinc-300">
+                    Vertical Side
+                  </label>
+                  <div className="flex items-center gap-1 bg-zinc-950 p-1 rounded-lg border border-zinc-800">
+                    {(
+                      [
+                        { id: 'top', label: 'Top' },
+                        { id: 'center', label: 'Center' },
+                        { id: 'bottom', label: 'Bottom' }
+                      ] as const
+                    ).map((side) => {
+                      const activeSide = formData.stretchCollapsedLogoAnchor || 'bottom';
+                      return (
+                        <button
+                          key={side.id}
+                          type="button"
+                          onClick={() => {
+                            updateField('stretchCollapsedLogoAnchor', side.id);
+                            if (side.id === 'center' && (formData.stretchCollapsedLogoVerticalSpacing ?? 16) === 16) {
+                              updateField('stretchCollapsedLogoVerticalSpacing', 0);
+                            } else if (side.id !== 'center' && (formData.stretchCollapsedLogoVerticalSpacing ?? 0) < 0) {
+                              updateField('stretchCollapsedLogoVerticalSpacing', 16);
+                            }
+                          }}
+                          className={`flex-1 px-2 py-1.5 rounded-md text-[11px] font-bold transition-colors cursor-pointer ${
+                            activeSide === side.id
+                              ? 'bg-red-600 text-white shadow'
+                              : 'text-zinc-400 hover:text-white'
+                          }`}
+                        >
+                          {side.label}
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+
+                <div className="space-y-1.5">
+                  <div className="flex items-center justify-between text-[11px]">
+                    <span className="font-semibold text-zinc-300">Left &amp; Right Spacing (Equal)</span>
+                    <span className="font-mono text-zinc-400">
+                      {formData.stretchCollapsedLogoSideSpacing ?? 16}px
+                    </span>
+                  </div>
+                  <div className="flex items-center gap-2">
+                    <input
+                      type="range"
+                      min={0}
+                      max={64}
+                      step={2}
+                      value={formData.stretchCollapsedLogoSideSpacing ?? 16}
+                      onChange={(e) =>
+                        updateField('stretchCollapsedLogoSideSpacing', Number(e.target.value))
+                      }
+                      className="flex-1 accent-red-600 cursor-pointer"
+                    />
+                    <input
+                      type="number"
+                      min={0}
+                      max={80}
+                      value={formData.stretchCollapsedLogoSideSpacing ?? 16}
+                      onChange={(e) =>
+                        updateField(
+                          'stretchCollapsedLogoSideSpacing',
+                          Math.max(0, Math.min(80, Number(e.target.value) || 0))
+                        )
+                      }
+                      className="w-14 px-2 py-1 rounded bg-zinc-950 border border-zinc-800 text-xs text-white text-center font-mono"
+                    />
+                  </div>
+                </div>
+
+                <div className="space-y-1.5">
+                  <div className="flex items-center justify-between text-[11px]">
+                    <span className="font-semibold text-zinc-300">
+                      {(formData.stretchCollapsedLogoAnchor || 'bottom') === 'top'
+                        ? 'Top Spacing (Downward)'
+                        : (formData.stretchCollapsedLogoAnchor || 'bottom') === 'center'
+                        ? 'Up / Down Offset'
+                        : 'Bottom Spacing (Upward)'}
+                    </span>
+                    <span className="font-mono text-zinc-400">
+                      {formData.stretchCollapsedLogoVerticalSpacing ??
+                        ((formData.stretchCollapsedLogoAnchor || 'bottom') === 'center' ? 0 : 16)}
+                      px
+                    </span>
+                  </div>
+                  <div className="flex items-center gap-2">
+                    <input
+                      type="range"
+                      min={(formData.stretchCollapsedLogoAnchor || 'bottom') === 'center' ? -80 : 0}
+                      max={100}
+                      step={2}
+                      value={
+                        formData.stretchCollapsedLogoVerticalSpacing ??
+                        ((formData.stretchCollapsedLogoAnchor || 'bottom') === 'center' ? 0 : 16)
+                      }
+                      onChange={(e) =>
+                        updateField('stretchCollapsedLogoVerticalSpacing', Number(e.target.value))
+                      }
+                      className="flex-1 accent-red-600 cursor-pointer"
+                    />
+                    <input
+                      type="number"
+                      min={(formData.stretchCollapsedLogoAnchor || 'bottom') === 'center' ? -120 : 0}
+                      max={140}
+                      value={
+                        formData.stretchCollapsedLogoVerticalSpacing ??
+                        ((formData.stretchCollapsedLogoAnchor || 'bottom') === 'center' ? 0 : 16)
+                      }
+                      onChange={(e) => {
+                        const isCenter = (formData.stretchCollapsedLogoAnchor || 'bottom') === 'center';
+                        const raw = Number(e.target.value) || 0;
+                        updateField(
+                          'stretchCollapsedLogoVerticalSpacing',
+                          Math.max(isCenter ? -120 : 0, Math.min(140, raw))
+                        );
+                      }}
+                      className="w-14 px-2 py-1 rounded bg-zinc-950 border border-zinc-800 text-xs text-white text-center font-mono"
+                    />
+                  </div>
+                </div>
+              </div>
+            )}
+          </div>
+
           {/* 7. Stretchable Feed 16:9 Landscape Hover Backdrop (With Live Preview) */}
           {renderSingleArtworkField({
             title: '7. Stretchable Feed Hover Backdrop (16:9 Landscape)',

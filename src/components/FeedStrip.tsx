@@ -43,6 +43,10 @@ interface FeedStripProps {
   onOpenTop10Page?: (mode: 'series' | 'movies') => void;
   holdForUpperContent?: boolean;
   onStartingCardsLoaded?: () => void;
+  desktopTallCardShowLogo?: boolean;
+  desktopTallCardLogoPosition?: 'top' | 'top_center' | 'center' | 'bottom_center' | 'bottom';
+  mobileTallCardShowLogo?: boolean;
+  mobileTallCardLogoPosition?: 'top' | 'top_center' | 'center' | 'bottom_center' | 'bottom';
 }
 
 // Global Active Feed Strip tracking:
@@ -104,7 +108,11 @@ export const FeedStrip: React.FC<FeedStripProps> = ({
   desktopFeedScrollMode = 'free',
   onOpenTop10Page,
   holdForUpperContent = false,
-  onStartingCardsLoaded
+  onStartingCardsLoaded,
+  desktopTallCardShowLogo = false,
+  desktopTallCardLogoPosition = 'bottom',
+  mobileTallCardShowLogo = false,
+  mobileTallCardLogoPosition = 'bottom'
 }) => {
   const { isMobile: detectedMobile, isLandscape, height: viewportHeight } = useDeviceLayout();
   const isShortLandscape = Boolean((isMobile || detectedMobile) && isLandscape && viewportHeight <= 560);
@@ -2028,7 +2036,7 @@ export const FeedStrip: React.FC<FeedStripProps> = ({
                     background: 'linear-gradient(to right, rgba(0, 0, 0, 0.72) 0%, rgba(0, 0, 0, 0.42) 45%, rgba(0, 0, 0, 0.14) 76%, rgba(0, 0, 0, 0) 100%)'
                   }}
                   className={`group/nav absolute left-0 z-40 w-12 sm:w-14 md:w-16 rounded-none text-white flex items-center justify-start pl-1.5 sm:pl-2 cursor-pointer border-0 select-none transition-opacity duration-300 ease-out ${
-                    isHoveringSpecialDesktopRow && !isPopoutHideNav ? 'opacity-100 pointer-events-auto' : 'opacity-0 pointer-events-none'
+                    isHoveringSpecialDesktopRow && !isPopoutHideNav && !isAnyCardExpanded ? 'opacity-100 pointer-events-auto' : 'opacity-0 pointer-events-none'
                   }`}
                 >
                   <ChevronLeft className="w-8 h-8 stroke-[2.5] drop-shadow-[0_2px_6px_rgba(0,0,0,0.7)] group-active/nav:scale-75 transition-transform duration-100" />
@@ -2049,7 +2057,7 @@ export const FeedStrip: React.FC<FeedStripProps> = ({
                     background: 'linear-gradient(to left, rgba(0, 0, 0, 0.72) 0%, rgba(0, 0, 0, 0.42) 45%, rgba(0, 0, 0, 0.14) 76%, rgba(0, 0, 0, 0) 100%)'
                   }}
                   className={`group/nav absolute right-0 z-40 w-12 sm:w-14 md:w-16 rounded-none text-white flex items-center justify-end pr-1.5 sm:pr-2 cursor-pointer border-0 select-none transition-opacity duration-300 ease-out ${
-                    isHoveringSpecialDesktopRow && !isPopoutHideNav ? 'opacity-100 pointer-events-auto' : 'opacity-0 pointer-events-none'
+                    isHoveringSpecialDesktopRow && !isPopoutHideNav && !isAnyCardExpanded ? 'opacity-100 pointer-events-auto' : 'opacity-0 pointer-events-none'
                   }`}
                 >
                   <ChevronRight className="w-8 h-8 stroke-[2.5] drop-shadow-[0_2px_6px_rgba(0,0,0,0.7)] group-active/nav:scale-75 transition-transform duration-100" />
@@ -2109,6 +2117,21 @@ export const FeedStrip: React.FC<FeedStripProps> = ({
             : 'my-5 sm:my-6 min-h-[440px] sm:min-h-[375px] md:min-h-[412px] lg:min-h-[435px] pb-8 sm:pb-4'
         }`}
       >
+        {!isRowInViewport ? (
+          <div className="w-full pl-2.5 sm:pl-4 md:pl-8 xl:pl-12 pr-3.5 sm:pr-4 md:pr-8 xl:pr-12 space-y-3 py-4">
+            <div className="w-36 sm:w-44 h-5 sm:h-6 rounded skeleton-wave" />
+            <div className="flex items-center gap-2.5 sm:gap-3 overflow-hidden">
+              {Array.from({ length: isMobile ? 2 : 4 }).map((_, skIdx) => (
+                <div
+                  key={`sp-skel-${feed.id}-${skIdx}`}
+                  style={{ animationDelay: `${skIdx * 150}ms` }}
+                  className="shrink-0 w-[80vw] sm:w-[225px] lg:w-[245px] aspect-video rounded-xl skeleton-wave"
+                />
+              ))}
+            </div>
+          </div>
+        ) : (
+        <>
         {/* 1. Full-bleed Background Picture seamlessly starting right below top feed */}
         <div
           className="absolute inset-x-0 -top-8 -bottom-8 pointer-events-none select-none overflow-hidden"
@@ -2249,7 +2272,7 @@ export const FeedStrip: React.FC<FeedStripProps> = ({
                       background: 'linear-gradient(to right, rgba(0, 0, 0, 0.72) 0%, rgba(0, 0, 0, 0.42) 45%, rgba(0, 0, 0, 0.14) 76%, rgba(0, 0, 0, 0) 100%)'
                     }}
                     className={`group/nav absolute left-0 z-40 w-12 sm:w-14 md:w-16 rounded-none text-white flex items-center justify-start pl-1.5 sm:pl-2 cursor-pointer border-0 select-none transition-opacity duration-300 ease-out ${
-                      isThisStripActive && !isPopoutHideNav ? 'opacity-100 pointer-events-auto' : 'opacity-0 pointer-events-none'
+                      isThisStripActive && !isPopoutHideNav && !isAnyCardExpanded ? 'opacity-100 pointer-events-auto' : 'opacity-0 pointer-events-none'
                     }`}
                   >
                     <ChevronLeft className="w-8 h-8 stroke-[2.5] drop-shadow-[0_2px_6px_rgba(0,0,0,0.7)] group-active/nav:scale-75 transition-transform duration-100" />
@@ -2269,7 +2292,7 @@ export const FeedStrip: React.FC<FeedStripProps> = ({
                       background: 'linear-gradient(to left, rgba(0, 0, 0, 0.72) 0%, rgba(0, 0, 0, 0.42) 45%, rgba(0, 0, 0, 0.14) 76%, rgba(0, 0, 0, 0) 100%)'
                     }}
                     className={`group/nav absolute right-0 z-40 w-12 sm:w-14 md:w-16 rounded-none text-white flex items-center justify-end pr-1.5 sm:pr-2 cursor-pointer border-0 select-none transition-opacity duration-300 ease-out ${
-                      isThisStripActive && !isPopoutHideNav ? 'opacity-100 pointer-events-auto' : 'opacity-0 pointer-events-none'
+                      isThisStripActive && !isPopoutHideNav && !isAnyCardExpanded ? 'opacity-100 pointer-events-auto' : 'opacity-0 pointer-events-none'
                     }`}
                   >
                     <ChevronRight className="w-8 h-8 stroke-[2.5] drop-shadow-[0_2px_6px_rgba(0,0,0,0.7)] group-active/nav:scale-75 transition-transform duration-100" />
@@ -2496,6 +2519,10 @@ export const FeedStrip: React.FC<FeedStripProps> = ({
                       isStretchable={isStretchableFeed}
                       onLongPress={onLongPressShow}
                       popoutStyle={desktopPopoutStyle}
+                      desktopTallCardShowLogo={desktopTallCardShowLogo}
+                      desktopTallCardLogoPosition={desktopTallCardLogoPosition}
+                      mobileTallCardShowLogo={mobileTallCardShowLogo}
+                      mobileTallCardLogoPosition={mobileTallCardLogoPosition}
                       onPrimaryImageLoad={() => handleCardPrimaryLoaded(origIndex)}
                     />
                   </div>
@@ -2504,6 +2531,8 @@ export const FeedStrip: React.FC<FeedStripProps> = ({
             )}
           </div>
         </div>
+        </>
+        )}
       </div>
     );
   }
@@ -2526,7 +2555,9 @@ export const FeedStrip: React.FC<FeedStripProps> = ({
       >
         {/* Header Container */}
         <div className="relative z-30 w-full pl-2.5 sm:pl-4 md:pl-8 xl:pl-12 pr-2.5 sm:pr-4 md:pr-8 xl:pr-12 mb-1 sm:mb-1.5">
-          {!isMobile && onOpenTop10Page ? (
+          {!isRowInViewport ? (
+            <div className="w-36 sm:w-44 h-5 sm:h-6 rounded skeleton-wave" />
+          ) : !isMobile && onOpenTop10Page ? (
             <button
               type="button"
               onClick={() =>
@@ -2554,12 +2585,23 @@ export const FeedStrip: React.FC<FeedStripProps> = ({
           )}
         </div>
 
-        {/* Row Container */}
+        {!isRowInViewport ? (
+          <div className="flex items-center gap-2 sm:gap-3 md:gap-4 overflow-hidden pl-2.5 sm:pl-4 md:pl-8 xl:pl-12 pr-3.5 sm:pr-4 md:pr-8 xl:pr-12 py-1">
+            {Array.from({ length: isMobile ? 3 : 5 }).map((_, skIdx) => (
+              <div
+                key={`t10-skel-${feed.id}-${skIdx}`}
+                style={{ animationDelay: `${skIdx * 150}ms` }}
+                className="shrink-0 w-[calc((100vw-38px)/2.55)] sm:w-[calc((100vw-56px)/3.5)] md:w-[calc((100vw-128px)/6.22)] aspect-[2/3] rounded-xl skeleton-wave"
+              />
+            ))}
+          </div>
+        ) : (
+        /* Row Container */
         <div
           onMouseEnter={() => setGlobalActiveFeedId(feed.id)}
           className="relative w-full"
         >
-          {/* Desktop Left/Right Navigation Chevrons: appear on row hover, height EXACTLY matches title card */}
+          {/* Desktop Left/Right Navigation Chevrons: appear on row hover, fade off smoothly if a popout opens */}
           {!isModalOpen && !isMobile && !isTablet && (
             <>
               {canScrollLeft && (
@@ -2574,7 +2616,9 @@ export const FeedStrip: React.FC<FeedStripProps> = ({
                     height: navButtonHeight !== null ? `${navButtonHeight}px` : undefined,
                     background: 'linear-gradient(to right, rgba(0, 0, 0, 0.72) 0%, rgba(0, 0, 0, 0.42) 45%, rgba(0, 0, 0, 0.14) 76%, rgba(0, 0, 0, 0) 100%)'
                   }}
-                  className="group/nav absolute left-0 z-40 w-12 sm:w-14 md:w-16 rounded-none text-white flex items-center justify-start pl-1.5 sm:pl-2 cursor-pointer border-0 select-none opacity-0 group-hover/modernstrip:opacity-100 transition-opacity duration-200"
+                  className={`group/nav absolute left-0 z-40 w-12 sm:w-14 md:w-16 rounded-none text-white flex items-center justify-start pl-1.5 sm:pl-2 cursor-pointer border-0 select-none transition-opacity duration-300 ease-out ${
+                    isThisStripActive && !isPopoutHideNav && !isAnyCardExpanded ? 'opacity-100 pointer-events-auto' : 'opacity-0 pointer-events-none'
+                  }`}
                 >
                   <ChevronLeft className="w-8 h-8 stroke-[2.5] drop-shadow-[0_2px_6px_rgba(0,0,0,0.7)] group-active/nav:scale-75 transition-transform duration-100" />
                 </button>
@@ -2592,7 +2636,9 @@ export const FeedStrip: React.FC<FeedStripProps> = ({
                     height: navButtonHeight !== null ? `${navButtonHeight}px` : undefined,
                     background: 'linear-gradient(to left, rgba(0, 0, 0, 0.72) 0%, rgba(0, 0, 0, 0.42) 45%, rgba(0, 0, 0, 0.14) 76%, rgba(0, 0, 0, 0) 100%)'
                   }}
-                  className="group/nav absolute right-0 z-40 w-12 sm:w-14 md:w-16 rounded-none text-white flex items-center justify-end pr-1.5 sm:pr-2 cursor-pointer border-0 select-none opacity-0 group-hover/modernstrip:opacity-100 transition-opacity duration-200"
+                  className={`group/nav absolute right-0 z-40 w-12 sm:w-14 md:w-16 rounded-none text-white flex items-center justify-end pr-1.5 sm:pr-2 cursor-pointer border-0 select-none transition-opacity duration-300 ease-out ${
+                    isThisStripActive && !isPopoutHideNav && !isAnyCardExpanded ? 'opacity-100 pointer-events-auto' : 'opacity-0 pointer-events-none'
+                  }`}
                 >
                   <ChevronRight className="w-8 h-8 stroke-[2.5] drop-shadow-[0_2px_6px_rgba(0,0,0,0.7)] group-active/nav:scale-75 transition-transform duration-100" />
                 </button>
@@ -2611,12 +2657,18 @@ export const FeedStrip: React.FC<FeedStripProps> = ({
             {desktopTrackItems.map(({ show, origIndex: index, key: trackKey, isClone }) => {
               const rankNum = index + 1;
               const rankStr = String(rankNum);
-              const posterArtwork =
-                show.desktopTop10Image2x3Url ||
-                show.posterVerticalUrl ||
-                show.poster9x16Url ||
-                show.posterUrl ||
-                show.posterLandscapeUrl;
+              const posterArtwork = isMobile
+                ? show.mobileNormalFeed2x3Url ||
+                  show.desktopTop10Image2x3Url ||
+                  show.posterVerticalUrl ||
+                  show.poster9x16Url ||
+                  show.posterUrl ||
+                  show.posterLandscapeUrl
+                : show.desktopTop10Image2x3Url ||
+                  show.posterVerticalUrl ||
+                  show.poster9x16Url ||
+                  show.posterUrl ||
+                  show.posterLandscapeUrl;
               const ambientColor = show.desktopTop10Image2x3Ambiance || '#b45309';
               const isInWatchlist = watchlist.includes(show.id);
 
@@ -2765,6 +2817,7 @@ export const FeedStrip: React.FC<FeedStripProps> = ({
             })}
           </div>
         </div>
+        )}
       </div>
     );
   }
@@ -2842,7 +2895,7 @@ export const FeedStrip: React.FC<FeedStripProps> = ({
                     background: 'linear-gradient(to right, rgba(0, 0, 0, 0.72) 0%, rgba(0, 0, 0, 0.42) 45%, rgba(0, 0, 0, 0.14) 76%, rgba(0, 0, 0, 0) 100%)'
                   }}
                   className={`group/nav absolute left-0 z-40 w-12 sm:w-14 md:w-16 rounded-none text-white flex items-center justify-start pl-1.5 sm:pl-2 cursor-pointer border-0 select-none transition-opacity duration-300 ease-out ${
-                    isThisStripActive && !isPopoutHideNav ? 'opacity-100 pointer-events-auto' : 'opacity-0 pointer-events-none'
+                    isThisStripActive && !isPopoutHideNav && !isAnyCardExpanded ? 'opacity-100 pointer-events-auto' : 'opacity-0 pointer-events-none'
                   }`}
                 >
                   <ChevronLeft className="w-8 h-8 stroke-[2.5] drop-shadow-[0_2px_6px_rgba(0,0,0,0.7)] group-active/nav:scale-75 transition-transform duration-100" />
@@ -2862,7 +2915,7 @@ export const FeedStrip: React.FC<FeedStripProps> = ({
                     background: 'linear-gradient(to left, rgba(0, 0, 0, 0.72) 0%, rgba(0, 0, 0, 0.42) 45%, rgba(0, 0, 0, 0.14) 76%, rgba(0, 0, 0, 0) 100%)'
                   }}
                   className={`group/nav absolute right-0 z-40 w-12 sm:w-14 md:w-16 rounded-none text-white flex items-center justify-end pr-1.5 sm:pr-2 cursor-pointer border-0 select-none transition-opacity duration-300 ease-out ${
-                    isThisStripActive && !isPopoutHideNav ? 'opacity-100 pointer-events-auto' : 'opacity-0 pointer-events-none'
+                    isThisStripActive && !isPopoutHideNav && !isAnyCardExpanded ? 'opacity-100 pointer-events-auto' : 'opacity-0 pointer-events-none'
                   }`}
                 >
                   <ChevronRight className="w-8 h-8 stroke-[2.5] drop-shadow-[0_2px_6px_rgba(0,0,0,0.7)] group-active/nav:scale-75 transition-transform duration-100" />
@@ -2910,6 +2963,10 @@ export const FeedStrip: React.FC<FeedStripProps> = ({
                 skeletonDelayMs={isClone ? 0 : index * 150}
                 popoutStyle={desktopPopoutStyle}
                 biggerCards={effectiveBiggerCards}
+                desktopTallCardShowLogo={desktopTallCardShowLogo}
+                desktopTallCardLogoPosition={desktopTallCardLogoPosition}
+                mobileTallCardShowLogo={mobileTallCardShowLogo}
+                mobileTallCardLogoPosition={mobileTallCardLogoPosition}
                 onPrimaryImageLoad={!isClone ? () => handleCardPrimaryLoaded(index) : undefined}
               />
             ))}

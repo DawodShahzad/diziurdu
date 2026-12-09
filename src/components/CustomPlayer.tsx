@@ -287,11 +287,14 @@ export const CustomPlayer: React.FC<CustomPlayerProps> = ({
   const { isMobile: isMobileViewport } = useDeviceLayout();
   const isMobilePlayer = isMobileViewport || isMobileDevice();
 
-  // Keep latest callbacks in refs so parent re-renders NEVER tear down video listeners or cancel UI timers!
+  const onCloseRef = useRef(onClose);
   const onProgressUpdateRef = useRef(onProgressUpdate);
   const onEndedRef = useRef(onEnded);
   const onSelectEpisodeRef = useRef(onSelectEpisode);
   const initialCurrentTimeRef = useRef(initialCurrentTime);
+  useEffect(() => {
+    onCloseRef.current = onClose;
+  }, [onClose]);
   useEffect(() => {
     onProgressUpdateRef.current = onProgressUpdate;
   }, [onProgressUpdate]);
@@ -659,11 +662,16 @@ export const CustomPlayer: React.FC<CustomPlayerProps> = ({
           }
           unlockDeviceOrientation();
         }
-        onClose?.(skipHistoryBack);
+        onCloseRef.current?.(skipHistoryBack);
       }, 265);
     },
-    [onClose, isMobilePlayer]
+    [isMobilePlayer]
   );
+
+  const triggerAnimatedCloseRef = useRef(triggerAnimatedClose);
+  useEffect(() => {
+    triggerAnimatedCloseRef.current = triggerAnimatedClose;
+  }, [triggerAnimatedClose]);
 
   useEffect(() => {
     return () => {
@@ -684,11 +692,11 @@ export const CustomPlayer: React.FC<CustomPlayerProps> = ({
   useEffect(() => {
     const onSystemBack = (e: Event) => {
       e.preventDefault();
-      triggerAnimatedClose(true);
+      triggerAnimatedCloseRef.current(true);
     };
     window.addEventListener('dizi-player-system-back', onSystemBack);
     return () => window.removeEventListener('dizi-player-system-back', onSystemBack);
-  }, [triggerAnimatedClose]);
+  }, []);
 
   // Parsed Admin Skip Timer & Next Episode Appear Time
   const skipStartSec = useMemo(() => parseTimeInputToSeconds(skipStartTime), [skipStartTime]);
@@ -1349,7 +1357,7 @@ export const CustomPlayer: React.FC<CustomPlayerProps> = ({
       if (active && mobile) {
         lockDeviceLandscape(null, false).catch(() => {});
       } else if (!active && mobile && hadNativeFullscreenRef.current && !isClosingRef.current) {
-        triggerAnimatedClose(false);
+        triggerAnimatedCloseRef.current(false);
       } else if (!active && !mobile) {
         unlockDeviceOrientation();
       }
@@ -1366,7 +1374,7 @@ export const CustomPlayer: React.FC<CustomPlayerProps> = ({
         unlockDeviceOrientation();
       }
     };
-  }, [triggerAnimatedClose]);
+  }, []);
 
   // Re-assert mobile fullscreen + landscape + hidden status bar on first user touch if browser deferred it on mount
   const ensureMobileImmersiveOnGesture = useCallback(() => {
