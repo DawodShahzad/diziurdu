@@ -174,11 +174,13 @@ export const ShareModal: React.FC<ShareModalProps> = ({
 
     setMeta('property', 'og:title', shareTitle);
     setMeta('property', 'og:description', shareDescription);
-    if (ogProxyImage || linkPreviewImage) {
-      const targetOgImg = ogProxyImage || linkPreviewImage;
+    if (linkPreviewImage || ogProxyImage) {
+      const targetOgImg = linkPreviewImage || ogProxyImage;
       setMeta('property', 'og:image', targetOgImg);
       setMeta('property', 'og:image:url', targetOgImg);
-      setMeta('property', 'og:image:secure_url', targetOgImg);
+      if (/^https:\/\//i.test(targetOgImg)) {
+        setMeta('property', 'og:image:secure_url', targetOgImg);
+      }
       setMeta('name', 'twitter:image', targetOgImg);
     }
     setMeta('property', 'og:url', shareUrl);

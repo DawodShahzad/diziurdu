@@ -18,8 +18,10 @@ export function isRunningStandalone(): boolean {
   if (typeof window === 'undefined') return false;
   const mqStandalone = window.matchMedia?.('(display-mode: standalone)')?.matches;
   const mqFullscreen = window.matchMedia?.('(display-mode: fullscreen)')?.matches;
+  const mqMinimalUi = window.matchMedia?.('(display-mode: minimal-ui)')?.matches;
+  const mqWco = window.matchMedia?.('(display-mode: window-controls-overlay)')?.matches;
   const iosStandalone = Boolean((window.navigator as any)?.standalone);
-  return Boolean(mqStandalone || mqFullscreen || iosStandalone);
+  return Boolean(mqStandalone || mqFullscreen || mqMinimalUi || mqWco || iosStandalone);
 }
 
 export function detectIsIOSSafari(): boolean {
@@ -136,13 +138,34 @@ export function usePWAInstall(options?: { suppressAutoPopout?: boolean }): PWAIn
       }
     };
 
+    const syncStandaloneState = () => {
+      if (isRunningStandalone()) {
+        setIsInstalled(true);
+        setIsInstalledOnDevice(true);
+        setIsPopoutOpen(false);
+        try {
+          localStorage.setItem(INSTALLED_STORAGE_KEY, 'true');
+        } catch {}
+      }
+    };
+
+    const handleVisibilityChange = () => {
+      if (document.visibilityState === 'visible') {
+        syncStandaloneState();
+      }
+    };
+
     window.addEventListener('beforeinstallprompt', handleBeforeInstallPrompt);
     window.addEventListener('appinstalled', handleAppInstalled);
+    window.addEventListener('pageshow', syncStandaloneState);
+    document.addEventListener('visibilitychange', handleVisibilityChange);
     mq?.addEventListener?.('change', handleDisplayModeChange);
 
     return () => {
       window.removeEventListener('beforeinstallprompt', handleBeforeInstallPrompt);
       window.removeEventListener('appinstalled', handleAppInstalled);
+      window.removeEventListener('pageshow', syncStandaloneState);
+      document.removeEventListener('visibilitychange', handleVisibilityChange);
       mq?.removeEventListener?.('change', handleDisplayModeChange);
     };
   }, []);

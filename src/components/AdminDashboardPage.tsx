@@ -994,6 +994,7 @@ export const AdminDashboardPage: React.FC<AdminDashboardPageProps> = ({
     stretchableFeedPoster9x16Url: 'https://images.unsplash.com/photo-1579783902614-a3fb3927b675?auto=format&fit=crop&w=720&q=80',
     stretchableFeedPoster9x16Ambiance: '#b45309',
     stretchCollapsedShowLogo: false,
+    stretchCollapsedLogoShowShadow: false,
     stretchCollapsedLogoAnchor: 'bottom',
     stretchCollapsedLogoSideSpacing: 16,
     stretchCollapsedLogoVerticalSpacing: 16,

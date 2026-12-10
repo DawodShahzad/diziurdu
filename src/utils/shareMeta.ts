@@ -26,13 +26,28 @@ const optimizeShareImageUrl = (rawUrl: string): string => {
     return clean.replace(/\/t\/p\/original\//i, '/t/p/w780/');
   }
 
+  if (/^https?:\/\/ik\.imagekit\.io\//i.test(clean) && !/[?&]tr=/i.test(clean)) {
+    const sep = clean.includes('?') ? '&' : '?';
+    return `${clean}${sep}tr=w-1080,f-jpg,q-80`;
+  }
+
+  if (/^https?:\/\/images\.unsplash\.com\//i.test(clean)) {
+    try {
+      const u = new URL(clean);
+      u.searchParams.set('w', '1080');
+      u.searchParams.set('fm', 'jpg');
+      u.searchParams.set('q', '80');
+      return u.toString();
+    } catch {}
+  }
+
   return clean;
 };
 
 export const formatShareOverLinkText = (showTitle: string, platformName = 'Dizi Urdu'): string => {
   const safeTitle = (showTitle || 'this title').trim();
   const safePlatform = (platformName || 'Dizi Urdu').trim();
-  return `Watch "${safeTitle}" on "${safePlatform}" now.`;
+  return `Watch ${safeTitle} on ${safePlatform} now.`;
 };
 
 const makeAbsoluteUrl = (rawUrl: string): string => {

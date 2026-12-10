@@ -278,6 +278,9 @@ export default defineConfig(() => {
           start_url: '/',
           scope: '/',
           display: 'standalone',
+          launch_handler: {
+            client_mode: ['focus-existing', 'auto']
+          },
           theme_color: '#000000',
           background_color: '#000000',
           categories: ['entertainment', 'video'],

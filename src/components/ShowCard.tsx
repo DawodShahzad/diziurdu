@@ -1947,14 +1947,15 @@ export const ShowCard: React.FC<ShowCardProps> = ({
       <div
         className={`absolute inset-x-4 sm:inset-x-5 ${tallCardLogoPosClass} z-20 flex justify-center pointer-events-none select-none`}
       >
-        <div className="relative w-full aspect-[2.5/1] overflow-hidden">
+        <div className="relative w-full aspect-[2.5/1] overflow-visible">
           <ShowTitleLogo
             show={show}
             fillContainer={true}
             align="center"
             isSmall={true}
             fallbackSize="xs"
-            className="drop-shadow-[0_2px_10px_rgba(0,0,0,0.88)]"
+            noShadow={true}
+            className="drop-shadow-[0_2px_10px_rgba(0,0,0,0.48)]"
           />
         </div>
       </div>
@@ -1980,16 +1981,21 @@ export const ShowCard: React.FC<ShowCardProps> = ({
       return (
         <div
           style={posStyle}
-          className="absolute z-20 flex justify-center pointer-events-none select-none"
+          className="absolute z-20 flex justify-center pointer-events-none select-none overflow-visible"
         >
-          <div className="relative w-full aspect-[2.5/1] overflow-hidden">
+          <div className="relative w-full aspect-[2.5/1] overflow-visible">
             <ShowTitleLogo
               show={show}
               fillContainer={true}
               align="center"
               isSmall={true}
               fallbackSize="xs"
-              className="drop-shadow-[0_2px_10px_rgba(0,0,0,0.88)]"
+              noShadow={true}
+              className={
+                show.stretchCollapsedLogoShowShadow
+                  ? 'drop-shadow-[0_2px_10px_rgba(0,0,0,0.45)]'
+                  : ''
+              }
             />
           </div>
         </div>

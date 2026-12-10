@@ -434,6 +434,10 @@ export const CustomPlayer: React.FC<CustomPlayerProps> = ({
     time: 0,
     side: 'center'
   });
+  const lastSkipStreakRef = useRef<{ time: number; side: 'left' | 'right' | null }>({
+    time: 0,
+    side: null
+  });
   const singleTapTimerRef = useRef<number | null>(null);
   const activePointerDownRef = useRef<boolean>(false);
 
@@ -1629,7 +1633,9 @@ export const CustomPlayer: React.FC<CustomPlayerProps> = ({
       const relX = isCssRotatedLandscape
         ? (e.clientY - rect.top) / (rect.height || 1)
         : (e.clientX - rect.left) / (rect.width || 1);
-      const side: 'left' | 'right' | 'center' = relX < 0.28 ? 'left' : relX > 0.72 ? 'right' : 'center';
+      const leftEdge = isMobilePlayer ? 0.35 : 0.28;
+      const rightEdge = isMobilePlayer ? 0.65 : 0.72;
+      const side: 'left' | 'right' | 'center' = relX < leftEdge ? 'left' : relX > rightEdge ? 'right' : 'center';
       pointerStartRef.current = { x: e.clientX, y: e.clientY, side };
 
       if (holdSpeedTimerRef.current) {
@@ -1643,6 +1649,7 @@ export const CustomPlayer: React.FC<CustomPlayerProps> = ({
           singleTapTimerRef.current = null;
         }
         lastSurfaceTapRef.current = { time: 0, side: 'center' };
+        lastSkipStreakRef.current = { time: 0, side: null };
         isHoldFastForwardRef.current = true;
         preHoldSpeedRef.current = playbackSpeed;
         setIsHoldFastForward(true);
@@ -1655,7 +1662,7 @@ export const CustomPlayer: React.FC<CustomPlayerProps> = ({
         triggerHaptic(12);
       }, 250);
     },
-    [playbackSpeed, ensureMobileImmersiveOnGesture]
+    [playbackSpeed, ensureMobileImmersiveOnGesture, isCssRotatedLandscape, isMobilePlayer, mobileEndOverlayDismissed]
   );
 
   const handleSurfacePointerUp = useCallback(
@@ -1676,7 +1683,7 @@ export const CustomPlayer: React.FC<CustomPlayerProps> = ({
 
       const start = pointerStartRef.current;
       const movedDist = Math.hypot(e.clientX - start.x, e.clientY - start.y);
-      if (movedDist > 26) {
+      if (movedDist > 28) {
         lastSurfaceTapRef.current = { time: 0, side: 'center' };
         return;
       }
@@ -1690,20 +1697,30 @@ export const CustomPlayer: React.FC<CustomPlayerProps> = ({
       }
 
       const side = start.side;
-      // On mobile layout, when player controls are already visible, 1 tap in the center pauses/resumes immediately
-      if (isMobilePlayer && showControlsRef.current && side === 'center') {
+      const now = Date.now();
+
+      // Continuous triple/quadruple tap streak right after a side double-tap skip
+      if (
+        (side === 'left' || side === 'right') &&
+        lastSkipStreakRef.current.side === side &&
+        now - lastSkipStreakRef.current.time < 480
+      ) {
         if (singleTapTimerRef.current) {
           window.clearTimeout(singleTapTimerRef.current);
           singleTapTimerRef.current = null;
         }
         lastSurfaceTapRef.current = { time: 0, side: 'center' };
-        togglePlay();
+        lastSkipStreakRef.current = { time: now, side };
+        handleSkip(side === 'left' ? -10 : 10);
+        if (showControlsRef.current) {
+          scheduleAutoHideControls();
+        }
         return;
       }
 
-      const now = Date.now();
       const prev = lastSurfaceTapRef.current;
-      const isDoubleTap = prev.time > 0 && now - prev.time < 310 && prev.side === side;
+      const doubleTapWindow = isMobilePlayer ? 350 : 310;
+      const isDoubleTap = prev.time > 0 && now - prev.time < doubleTapWindow && prev.side === side;
 
       if (isDoubleTap) {
         if (singleTapTimerRef.current) {
@@ -1712,10 +1729,15 @@ export const CustomPlayer: React.FC<CustomPlayerProps> = ({
         }
         lastSurfaceTapRef.current = { time: 0, side: 'center' };
         if (side === 'left') {
+          lastSkipStreakRef.current = { time: now, side: 'left' };
           handleSkip(-10);
+          if (showControlsRef.current) scheduleAutoHideControls();
         } else if (side === 'right') {
+          lastSkipStreakRef.current = { time: now, side: 'right' };
           handleSkip(10);
+          if (showControlsRef.current) scheduleAutoHideControls();
         } else {
+          lastSkipStreakRef.current = { time: 0, side: null };
           if (!isMobilePlayer) {
             toggleFullscreen();
           } else {
@@ -1725,6 +1747,19 @@ export const CustomPlayer: React.FC<CustomPlayerProps> = ({
         return;
       }
 
+      // On mobile layout, when player controls are already visible, 1 tap in the center pauses/resumes immediately
+      if (isMobilePlayer && showControlsRef.current && side === 'center') {
+        if (singleTapTimerRef.current) {
+          window.clearTimeout(singleTapTimerRef.current);
+          singleTapTimerRef.current = null;
+        }
+        lastSurfaceTapRef.current = { time: now, side: 'center' };
+        lastSkipStreakRef.current = { time: 0, side: null };
+        togglePlay();
+        return;
+      }
+
+      lastSkipStreakRef.current = { time: 0, side: null };
       lastSurfaceTapRef.current = { time: now, side };
       if (singleTapTimerRef.current) window.clearTimeout(singleTapTimerRef.current);
       singleTapTimerRef.current = window.setTimeout(() => {
@@ -1740,7 +1775,7 @@ export const CustomPlayer: React.FC<CustomPlayerProps> = ({
           }
         }
         singleTapTimerRef.current = null;
-      }, 290);
+      }, isMobilePlayer ? 310 : 290);
     },
     [
       stopHoldFastForward,
@@ -2597,6 +2632,7 @@ export const CustomPlayer: React.FC<CustomPlayerProps> = ({
         onTouchStart={handleContainerTouchStart}
         onTouchMove={handleContainerTouchMove}
         onTouchEnd={handleContainerTouchEnd}
+        data-custom-player-root="true"
         data-no-tooltip="true"
         style={
           isCssRotatedLandscape
@@ -2620,7 +2656,7 @@ export const CustomPlayer: React.FC<CustomPlayerProps> = ({
         }
         className={`${
           isCssRotatedLandscape ? '' : 'relative w-full h-full min-h-[260px]'
-        } bg-black overflow-hidden group select-none shadow-2xl flex flex-col justify-between font-sans ${
+        } bg-black overflow-hidden group select-none touch-manipulation shadow-2xl flex flex-col justify-between font-sans ${
           showControls || isEpisodesOpen || isEndOverlayActive ? 'cursor-default' : 'cursor-none'
         }`}
       >
@@ -3223,18 +3259,24 @@ export const CustomPlayer: React.FC<CustomPlayerProps> = ({
               : 'px-4 sm:px-6 pt-2.5 sm:pt-3.5 pb-1'
           } ${
             (showControls || isInitialLoading) && !isEpisodesOpen && !isEndOverlayActive
-              ? 'opacity-100'
+              ? isMobilePlayer
+                ? 'opacity-100 pointer-events-none'
+                : 'opacity-100'
               : 'opacity-0 pointer-events-none'
           }`}
         >
           {/* Top-Left: Back button + Clean non-colliding Title & Episode tag during Loading OR on Mobile */}
-          <div className="flex items-center gap-2.5 sm:gap-3 min-w-0">
+          <div
+            className={`flex items-center gap-2.5 sm:gap-3 min-w-0 ${
+              isMobilePlayer ? 'pointer-events-none' : ''
+            }`}
+          >
             {onClose && (
               <button
                 type="button"
                 onClick={() => triggerAnimatedClose(false)}
                 data-no-tooltip="true"
-                className={`${iconBtnClass} -ml-1 shrink-0`}
+                className={`${iconBtnClass} -ml-1 shrink-0 pointer-events-auto`}
                 aria-label="Back"
               >
                 <ChevronLeft
@@ -3388,14 +3430,16 @@ export const CustomPlayer: React.FC<CustomPlayerProps> = ({
               : 'px-4 sm:px-6 pb-2.5 sm:pb-3.5 pt-1'
           } ${
             showControls && !isInitialLoading && !isEpisodesOpen && !isEndOverlayActive
-              ? 'opacity-100'
+              ? isMobilePlayer
+                ? 'opacity-100 pointer-events-none'
+                : 'opacity-100'
               : 'opacity-0 pointer-events-none'
           }`}
         >
           {/* 1. Scrubber Progress Bar — Hides whenever a bottom hover menu is open */}
           <div
             className={`relative mb-2 flex items-center gap-3.5 transition-opacity duration-150 ${
-              isBottomMenuOpen ? 'opacity-0 pointer-events-none' : 'opacity-100'
+              isBottomMenuOpen ? 'opacity-0 pointer-events-none' : 'opacity-100 pointer-events-auto'
             }`}
           >
             <div
@@ -3511,9 +3555,9 @@ export const CustomPlayer: React.FC<CustomPlayerProps> = ({
           {/* 2. Controls Row */}
           {isMobilePlayer ? (
             /* ================= MOBILE LAYOUT BOTTOM CONTROLS ================= */
-            <div className="relative flex items-center justify-between gap-2 w-full">
+            <div className="relative flex items-center justify-between gap-2 w-full pointer-events-none">
               {/* Mobile Bottom-Left: Play, Series Play Next & Episodes */}
-              <div className="flex items-center gap-3 shrink-0 z-10">
+              <div className="flex items-center gap-3 shrink-0 z-10 pointer-events-auto">
                 <button
                   type="button"
                   onClick={togglePlay}
@@ -3560,7 +3604,7 @@ export const CustomPlayer: React.FC<CustomPlayerProps> = ({
               </div>
 
               {/* Mobile Bottom-Right: Speed, Quality (if >1), Subtitles/Audio — ALL menus open on RIGHT side */}
-              <div className="flex items-center gap-3.5 shrink-0 z-10">
+              <div className="flex items-center gap-3.5 shrink-0 z-10 pointer-events-auto">
                 <div className="relative">
                   <button
                     type="button"

@@ -816,6 +816,41 @@ export const AdminArtworkManager: React.FC<AdminArtworkManagerProps> = ({
                     />
                   </div>
                 </div>
+
+                <div className="md:col-span-3 pt-2 border-t border-zinc-800/80 flex flex-wrap items-center justify-between gap-2">
+                  <div>
+                    <span className="block text-[11px] font-semibold text-zinc-300">
+                      Collapsed Logo Shadow
+                    </span>
+                    <span className="text-[10px] text-zinc-500">
+                      Off by default for clean transparent logos; turn on for a soft feathered shadow without box edges.
+                    </span>
+                  </div>
+                  <div className="flex items-center gap-1 bg-zinc-950 p-1 rounded-lg border border-zinc-800">
+                    <button
+                      type="button"
+                      onClick={() => updateField('stretchCollapsedLogoShowShadow', false)}
+                      className={`px-2.5 py-1 rounded-md text-[11px] font-bold transition-colors cursor-pointer ${
+                        !formData.stretchCollapsedLogoShowShadow
+                          ? 'bg-red-600 text-white shadow'
+                          : 'text-zinc-400 hover:text-white'
+                      }`}
+                    >
+                      Off
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => updateField('stretchCollapsedLogoShowShadow', true)}
+                      className={`px-2.5 py-1 rounded-md text-[11px] font-bold transition-colors cursor-pointer ${
+                        formData.stretchCollapsedLogoShowShadow
+                          ? 'bg-red-600 text-white shadow'
+                          : 'text-zinc-400 hover:text-white'
+                      }`}
+                    >
+                      Soft Shadow
+                    </button>
+                  </div>
+                </div>
               </div>
             )}
           </div>

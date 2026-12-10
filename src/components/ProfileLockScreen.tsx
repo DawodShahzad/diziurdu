@@ -49,6 +49,7 @@ interface ProfileLockScreenProps {
   isSettingUp?: boolean;
   onPinConfigured?: (newPin: string) => void;
   onCancelSetup?: () => void;
+  onSignOut?: () => void;
 }
 
 export const ProfileLockScreen: React.FC<ProfileLockScreenProps> = ({
@@ -67,7 +68,8 @@ export const ProfileLockScreen: React.FC<ProfileLockScreenProps> = ({
   onResetLock,
   isSettingUp = false,
   onPinConfigured,
-  onCancelSetup
+  onCancelSetup,
+  onSignOut
 }) => {
   const { isMobile: isMobileDeviceLayout, height: viewportHeight } = useDeviceLayout();
   const isCompactLandscape = isMobileDeviceLayout && viewportHeight <= 520;
@@ -818,6 +820,18 @@ export const ProfileLockScreen: React.FC<ProfileLockScreenProps> = ({
                       className="w-full text-left px-3 py-2 rounded-lg text-xs font-medium text-zinc-300 hover:text-white hover:bg-white/10 transition-colors cursor-pointer"
                     >
                       Forgot PIN / Reset
+                    </button>
+                  )}
+                  {!isSettingUp && onSignOut && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setShowOptionsMenu(false);
+                        onSignOut();
+                      }}
+                      className="w-full text-left px-3 py-2 rounded-lg text-xs font-medium text-red-400 hover:text-red-300 hover:bg-red-500/10 transition-colors cursor-pointer"
+                    >
+                      Sign Out
                     </button>
                   )}
                   {isSettingUp && onCancelSetup && (

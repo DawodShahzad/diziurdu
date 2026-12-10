@@ -1,5 +1,5 @@
 {
-  "exported_at": "2026-12-09T07:49:05.539Z",
+  "exported_at": "2026-12-10T12:27:03.154Z",
   "app": "Dizi Urdu",
   "version": "2.0",
   "shows": [
@@ -138,8 +138,8 @@
         "HDR10",
         "Dolby Atmos"
       ],
-      "points": 1210,
-      "all_time_score": 1210,
+      "points": 1211,
+      "all_time_score": 1211,
       "play_events": [
         {
           "timestamp": 1796753260896
@@ -170,6 +170,9 @@
         },
         {
           "timestamp": 1796759822976
+        },
+        {
+          "timestamp": 1796846466889
         }
       ],
       "whereToWatchEnabled": true,
@@ -341,7 +344,11 @@
       "specialSingleFeedAnnouncement": "An extraordinary romance with a dangerous twist",
       "moreInfoAnnouncement": "When love and danger collide, every move becomes part of an unforgettable game",
       "posterUrl": "https://m.media-amazon.com/images/M/MV5BN2YzODMyNTAtN2I5My00MmEyLWFlOGEtMGRjNmY2MTJmNTQ0XkEyXkFqcGc@._V1_.jpg",
-      "logoUrl": "https://res.cloudinary.com/hxk2tqpu/image/upload/v1795726420/image-Photoroom_11.png"
+      "logoUrl": "https://res.cloudinary.com/hxk2tqpu/image/upload/v1795726420/image-Photoroom_11.png",
+      "stretchCollapsedLogoVerticalSpacing": 16,
+      "stretchCollapsedLogoSideSpacing": 24,
+      "stretchCollapsedLogoAnchor": "bottom",
+      "stretchCollapsedShowLogo": true
     },
     {
       "id": "series-1792521481375",
@@ -409,7 +416,7 @@
         "Dolby Atmos"
       ],
       "points": 317172,
-      "all_time_score": 317531,
+      "all_time_score": 363611,
       "play_events": [
         {
           "timestamp": 1792521596657
@@ -841,7 +848,7 @@
         "Dolby Atmos"
       ],
       "points": 1218,
-      "all_time_score": 317174,
+      "all_time_score": 363254,
       "play_events": [
         {
           "timestamp": 1792667322711
@@ -1154,7 +1161,7 @@
         "Dolby Atmos"
       ],
       "points": 1221,
-      "all_time_score": 317476,
+      "all_time_score": 363556,
       "play_events": [
         {
           "timestamp": 1792259888149
@@ -1450,7 +1457,7 @@
         "Dolby Atmos"
       ],
       "points": 1330,
-      "all_time_score": 317229,
+      "all_time_score": 363309,
       "play_events": [
         {
           "timestamp": 1792045138283
@@ -1734,7 +1741,7 @@
         "Dolby Atmos"
       ],
       "points": 1439,
-      "all_time_score": 317294,
+      "all_time_score": 363374,
       "play_events": [
         {
           "timestamp": 1791980481783
@@ -2014,7 +2021,7 @@
         "Dolby Atmos"
       ],
       "points": 1520,
-      "all_time_score": 318656,
+      "all_time_score": 364736,
       "play_events": [
         {
           "timestamp": 1791681347224
@@ -2708,8 +2715,8 @@
         "HDR10",
         "Dolby Atmos"
       ],
-      "points": 317273,
-      "all_time_score": 317279,
+      "points": 363367,
+      "all_time_score": 363373,
       "play_events": [
         {
           "timestamp": 1791669768935
@@ -3558,7 +3565,7 @@
         "Dolby Atmos"
       ],
       "points": 1231,
-      "all_time_score": 317437,
+      "all_time_score": 363517,
       "play_events": [
         {
           "timestamp": 1791662097261
@@ -3840,8 +3847,8 @@
         "HDR10",
         "Dolby Atmos"
       ],
-      "points": 1771,
-      "all_time_score": 1771,
+      "points": 363813,
+      "all_time_score": 363823,
       "play_events": [
         {
           "timestamp": 1791657435805
@@ -4055,6 +4062,24 @@
         },
         {
           "timestamp": 1796763815491
+        },
+        {
+          "timestamp": 1796846893607
+        },
+        {
+          "timestamp": 1796846893608
+        },
+        {
+          "timestamp": 1796846893610
+        },
+        {
+          "timestamp": 1796846893610
+        },
+        {
+          "timestamp": 1796846902955
+        },
+        {
+          "timestamp": 1796846902957
         }
       ],
       "whereToWatchEnabled": true,
@@ -4947,7 +4972,11 @@
       "specialSingleFeedAnnouncement": "A timeless journey of faith, wisdom and devotion",
       "recommendationAnnouncement": "A journey towards truth and faith",
       "moreInfoAnnouncement": "Discover the extraordinary journey of a soul searching for truth, wisdom and spiritual enlightenment",
-      "isSpecialSingleFeedEligible": true
+      "isSpecialSingleFeedEligible": true,
+      "stretchCollapsedLogoVerticalSpacing": 16,
+      "stretchCollapsedLogoSideSpacing": 16,
+      "stretchCollapsedLogoAnchor": "bottom",
+      "stretchCollapsedShowLogo": true
     },
     {
       "id": "show-1791644500391",
@@ -5089,7 +5118,7 @@
       ],
       "titleLogoUrl": "https://res.cloudinary.com/hxk2tqpu/image/upload/v1791662974/Gemini_Generated_Image_eg10dfuoeg10uoeg10-removebg-preview.png",
       "verticalBackdropUrl": "https://occ-0-2219-2218.1.nflxso.net/dnm/api/v6/MgXQGyNr1xbI8tJSYiMWv5kXg5g/AAAABSDHc4yu4FIcBOKNKkO_zoZxmQhlDIPn2mW71fW4BLR-r8RcdR9Pn913FSC7CIpSmJv1DZ7yazx2GX1-fua5_fef7z4h9rZuiY5PEWVf6HV-USxAWOR6ybXzFw.jpg?r=4a6",
-      "all_time_score": 317222,
+      "all_time_score": 363302,
       "play_events": [
         {
           "timestamp": 1791648711859
@@ -5453,7 +5482,7 @@
           "Filmed on location in Istanbul and Cappadocia."
         ]
       },
-      "all_time_score": 317186,
+      "all_time_score": 363266,
       "play_events": [
         {
           "timestamp": 1791648436808
@@ -5872,7 +5901,7 @@
         "Dolby Atmos",
         "5.1 Audio"
       ],
-      "points": 5079,
+      "points": 363217,
       "cast": [
         {
           "id": "cast-120879",
@@ -6888,7 +6917,7 @@
           "Nelson Mandela’s grandson Nkosi Zwelivelile Mandela traveled to Turkey specifically to meet the cast."
         ]
       },
-      "all_time_score": 317148,
+      "all_time_score": 363229,
       "play_events": [
         {
           "timestamp": 1791645737019
@@ -7581,7 +7610,14 @@
       "embedBackdropBlur": 1,
       "sourceWatermarkUrl": "",
       "movieStreamEnabled": false,
-      "isSpecialSingleFeedEligible": true
+      "isSpecialSingleFeedEligible": true,
+      "stretchableFeedBackdropUrl": "https://idsb.tmgrup.com.tr/ly/uploads/images/2020/05/10/thumbs/800x531/34862.jpg?v=1589100995",
+      "stretchableFeedPoster9x16Url": "https://idsb.tmgrup.com.tr/ly/uploads/images/2020/05/10/thumbs/800x531/34862.jpg?v=1589100995",
+      "poster9x16Url": "https://idsb.tmgrup.com.tr/ly/uploads/images/2020/05/10/thumbs/800x531/34862.jpg?v=1589100995",
+      "stretchCollapsedLogoVerticalSpacing": 18,
+      "stretchCollapsedLogoSideSpacing": 20,
+      "stretchCollapsedLogoAnchor": "bottom",
+      "stretchCollapsedShowLogo": true
     },
     {
       "id": "barbaroslar",
@@ -7938,7 +7974,7 @@
           "Hollywood stunt coordinator Dusan Hyska directed the sword and boarding choreographies."
         ]
       },
-      "all_time_score": 317182,
+      "all_time_score": 363258,
       "play_events": [
         {
           "timestamp": 1791649029070
@@ -8340,7 +8376,8 @@
         "series-1791667832759",
         "show-1791634097253",
         "series-1791657204072",
-        "series-1791670205480"
+        "series-1791670205480",
+        "series-1796752637136"
       ],
       "hasSecondSource": false,
       "isSpecialFeed": false,
@@ -8361,8 +8398,10 @@
         "series-1791667832759",
         "show-1791634097253",
         "series-1791657204072",
-        "series-1791670205480"
-      ]
+        "series-1791670205480",
+        "series-1796752637136"
+      ],
+      "selectedThisSeriesIs1": []
     }
   ],
   "adminSettings": {

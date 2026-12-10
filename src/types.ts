@@ -182,6 +182,7 @@ export interface Show {
   stretchableFeedPoster9x16Url?: string; // 9:16 Stretchable feed poster with title art (720x1280) - paired with hover backdrop
   stretchableFeedPoster9x16Ambiance?: string; // 9:16 Stretchable feed poster ambiance
   stretchCollapsedShowLogo?: boolean; // Per-title toggle: show PNG logo strictly over the collapsed 9:16 stretchable card
+  stretchCollapsedLogoShowShadow?: boolean; // Optional subtle shadow for collapsed 9:16 stretchable logo (off by default)
   stretchCollapsedLogoAnchor?: 'top' | 'center' | 'bottom'; // Vertical anchor side for collapsed 9:16 stretchable logo
   stretchCollapsedLogoSideSpacing?: number; // Equal left & right horizontal spacing in px (default 16)
   stretchCollapsedLogoVerticalSpacing?: number; // Up/down vertical spacing offset in px (default 16)

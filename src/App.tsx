@@ -211,33 +211,50 @@ const DEFAULT_PWA_STATUS_BAR_CONFIG: Record<PwaStatusBarPageKey, PwaStatusBarMod
   login: 'transparent'
 };
 
+const HERO_RECOMMENDATION_TTL_MS = 10 * 60 * 1000; // 10 minutes
+
 function getPinnedOrRotatingRecommendation(pool: Show[], storageKey: string, forceRotate = false): Show | null {
   if (!pool || pool.length === 0) return null;
   if (pool.length === 1) return pool[0];
 
+  const now = Date.now();
   let lastId: string | null = null;
+  let lastTimestamp = 0;
+
   try {
-    lastId = localStorage.getItem(storageKey);
+    const raw = localStorage.getItem(storageKey);
+    if (raw) {
+      if (raw.trim().startsWith('{')) {
+        const parsed = JSON.parse(raw) as { id?: unknown; timestamp?: unknown };
+        if (typeof parsed?.id === 'string' && parsed.id) {
+          lastId = parsed.id;
+        }
+        if (typeof parsed?.timestamp === 'number' && Number.isFinite(parsed.timestamp)) {
+          lastTimestamp = parsed.timestamp;
+        }
+      } else {
+        // Legacy plain string ID without timestamp -> expire cleanly on next reload
+        lastId = raw;
+        lastTimestamp = 0;
+      }
+    }
   } catch {}
 
-  if (!forceRotate && lastId) {
+  const isWithinWindow = lastTimestamp > 0 && now - lastTimestamp < HERO_RECOMMENDATION_TTL_MS;
+
+  if (!forceRotate && lastId && isWithinWindow) {
     const existing = pool.find((s) => s.id === lastId);
     if (existing) return existing;
   }
 
-  // Deterministic pin on initial load / reload; randomize only on explicit rotation
-  let chosen: Show;
-  if (!forceRotate) {
-    chosen = pool[0];
-  } else {
-    const differentShows = pool.filter((s) => s.id !== lastId);
-    const candidates = differentShows.length > 0 ? differentShows : pool;
-    const chosenIndex = Math.floor(Math.random() * candidates.length);
-    chosen = candidates[chosenIndex];
-  }
+  // Pick a fresh recommendation on explicit rotation, first visit, expired (>10m) reload, or missing show
+  const differentShows = lastId ? pool.filter((s) => s.id !== lastId) : pool;
+  const candidates = differentShows.length > 0 ? differentShows : pool;
+  const chosenIndex = Math.floor(Math.random() * candidates.length);
+  const chosen = candidates[chosenIndex];
 
   try {
-    localStorage.setItem(storageKey, chosen.id);
+    localStorage.setItem(storageKey, JSON.stringify({ id: chosen.id, timestamp: now }));
   } catch {}
 
   return chosen;
@@ -1063,6 +1080,8 @@ export default function App() {
     }
     hydratedVerifiedUidRef.current = null;
     finalizeSessionPromiseRef.current = null;
+    postAuthSplashActiveRef.current = false;
+    setPostAuthSplash({ active: false, mode: 'loading', avatarReady: false });
     setFirebaseUid(null);
     setIsLoggedIn(false);
     setIsProfileLocked(false);
@@ -2350,6 +2369,10 @@ export default function App() {
       }
     };
     const handleTouchEndZoomBlock = (e: TouchEvent) => {
+      const target = e.target as HTMLElement | null;
+      if (target?.closest('[data-custom-player-root="true"]')) {
+        return;
+      }
       const now = Date.now();
       if (now - lastTouchEnd <= 300) {
         e.preventDefault();
@@ -5042,12 +5065,18 @@ export default function App() {
       (window.matchMedia('(display-mode: standalone)').matches ||
         window.matchMedia('(display-mode: fullscreen)').matches ||
         window.matchMedia('(display-mode: minimal-ui)').matches ||
+        window.matchMedia('(display-mode: window-controls-overlay)').matches ||
         Boolean((window.navigator as unknown as { standalone?: boolean }).standalone))
   );
   const isAtPwaRootHomeRef = useRef<boolean>(false);
   const isPwaExitConfirmOpenRef = useRef<boolean>(false);
   const bypassPwaExitRef = useRef<boolean>(false);
   const pwaSentinelUserArmedRef = useRef<boolean>(false);
+  const pwaSentinelActiveRef = useRef<boolean>(false);
+  const normalizedRootPath =
+    typeof window !== 'undefined'
+      ? window.location.pathname.replace(/\/index\.html$/i, '').replace(/\/+$/, '') || '/'
+      : '/';
   const isCleanRootHomeForPwaExit = Boolean(
     isStandaloneMobilePwa &&
       !playingMedia &&
@@ -5070,28 +5099,34 @@ export default function App() {
       !isOverlayLockActive &&
       activeFilter === 'all' &&
       !searchQuery.trim() &&
-      typeof window !== 'undefined' &&
-      (window.location.pathname.replace(/\/+$/, '') || '/') === '/'
+      normalizedRootPath === '/'
   );
 
   const armPwaExitSentinel = useCallback((withUserGesture = false) => {
     if (typeof window === 'undefined') return;
     try {
+      const userActivationActive =
+        (navigator as unknown as { userActivation?: { isActive?: boolean } }).userActivation?.isActive;
+      const hasRealActivation = withUserGesture && userActivationActive !== false;
       const st = window.history.state;
+
       if (st?.__diziPwaSentinel === true) {
-        if (withUserGesture && !pwaSentinelUserArmedRef.current) {
+        pwaSentinelActiveRef.current = true;
+        if (hasRealActivation && !pwaSentinelUserArmedRef.current) {
           pwaSentinelUserArmedRef.current = true;
-          // Refresh sentinel inside user gesture so browser history intervention never skips the guard
+          // Re-push sentinel inside real user activation so Chromium never marks it skippable
           window.history.replaceState({ __diziPwaAnchor: true }, '', '/');
           window.history.pushState({ __diziPwaSentinel: true }, '', '/');
         }
         return;
       }
+
       if (st?.__diziPwaAnchor !== true) {
         window.history.replaceState({ ...(st || {}), __diziPwaAnchor: true }, '', '/');
       }
       window.history.pushState({ __diziPwaSentinel: true }, '', '/');
-      if (withUserGesture) {
+      pwaSentinelActiveRef.current = true;
+      if (hasRealActivation) {
         pwaSentinelUserArmedRef.current = true;
       }
     } catch {}
@@ -5100,8 +5135,12 @@ export default function App() {
   useEffect(() => {
     isAtPwaRootHomeRef.current = isCleanRootHomeForPwaExit;
     isPwaExitConfirmOpenRef.current = isPwaExitConfirmOpen;
+    if (!isCleanRootHomeForPwaExit) {
+      pwaSentinelUserArmedRef.current = false;
+      pwaSentinelActiveRef.current = false;
+      return;
+    }
     if (
-      isCleanRootHomeForPwaExit &&
       !isPwaExitConfirmOpen &&
       !bypassPwaExitRef.current &&
       typeof window !== 'undefined' &&
@@ -5114,36 +5153,89 @@ export default function App() {
 
   useEffect(() => {
     if (!isCleanRootHomeForPwaExit || isPwaExitConfirmOpen || bypassPwaExitRef.current) return;
-    const onFirstGesture = () => {
-      if (!pwaSentinelUserArmedRef.current && isAtPwaRootHomeRef.current && !isPwaExitConfirmOpenRef.current) {
+    const onActivatingGesture = () => {
+      if (!isAtPwaRootHomeRef.current || isPwaExitConfirmOpenRef.current) return;
+      if (!pwaSentinelUserArmedRef.current || window.history.state?.__diziPwaSentinel !== true) {
         armPwaExitSentinel(true);
       }
     };
-    window.addEventListener('pointerdown', onFirstGesture, { passive: true });
-    window.addEventListener('touchstart', onFirstGesture, { passive: true });
+    // Chromium User Activation v2 grants activation on touchend / pointerup / click / keydown (NOT touchstart/pointerdown)
+    window.addEventListener('click', onActivatingGesture, { passive: true, capture: true });
+    window.addEventListener('touchend', onActivatingGesture, { passive: true, capture: true });
+    window.addEventListener('pointerup', onActivatingGesture, { passive: true, capture: true });
+    window.addEventListener('keydown', onActivatingGesture, { passive: true, capture: true });
     return () => {
-      window.removeEventListener('pointerdown', onFirstGesture);
-      window.removeEventListener('touchstart', onFirstGesture);
+      window.removeEventListener('click', onActivatingGesture, { capture: true });
+      window.removeEventListener('touchend', onActivatingGesture, { capture: true });
+      window.removeEventListener('pointerup', onActivatingGesture, { capture: true });
+      window.removeEventListener('keydown', onActivatingGesture, { capture: true });
     };
   }, [isCleanRootHomeForPwaExit, isPwaExitConfirmOpen, armPwaExitSentinel]);
 
   useEffect(() => {
     if (!isStandaloneMobilePwa) return;
+    const triggerExitPrompt = () => {
+      pwaSentinelActiveRef.current = false;
+      isPwaExitConfirmOpenRef.current = true;
+      setIsPwaExitConfirmOpen(true);
+    };
+
     const onPwaRootPop = () => {
       if (bypassPwaExitRef.current) return;
+      const curState = window.history.state;
+      const cleanPath =
+        window.location.pathname.replace(/\/index\.html$/i, '').replace(/\/+$/, '') || '/';
       if (
-        window.history.state?.__diziPwaAnchor === true &&
+        isAtPwaRootHomeRef.current &&
+        !isPwaExitConfirmOpenRef.current &&
+        cleanPath === '/' &&
+        (curState?.__diziPwaAnchor === true ||
+          (pwaSentinelActiveRef.current && curState?.__diziPwaSentinel !== true))
+      ) {
+        triggerExitPrompt();
+      }
+    };
+
+    const navApi = (
+      window as unknown as {
+        navigation?: {
+          currentEntry?: { index?: number };
+          addEventListener?: (type: string, cb: (ev: any) => void) => void;
+          removeEventListener?: (type: string, cb: (ev: any) => void) => void;
+        };
+      }
+    ).navigation;
+
+    const onNavigationNavigate = (ev: any) => {
+      if (bypassPwaExitRef.current) return;
+      if (
+        ev?.navigationType === 'traverse' &&
         isAtPwaRootHomeRef.current &&
         !isPwaExitConfirmOpenRef.current
       ) {
-        // Stay on __diziPwaAnchor while confirmation dialog is open so "Leave" can exit in 1 back step
-        // and "Stay" re-pushes __diziPwaSentinel under user gesture.
-        isPwaExitConfirmOpenRef.current = true;
-        setIsPwaExitConfirmOpen(true);
+        const curIdx = navApi?.currentEntry?.index ?? 0;
+        const destIdx = typeof ev?.destination?.index === 'number' ? ev.destination.index : -1;
+        const destState = ev?.destination?.getState?.();
+        if (
+          destIdx < curIdx &&
+          (destState?.__diziPwaAnchor === true || ev.cancelable)
+        ) {
+          if (destState?.__diziPwaAnchor !== true && ev.cancelable) {
+            try {
+              ev.preventDefault();
+              triggerExitPrompt();
+            } catch {}
+          }
+        }
       }
     };
+
     window.addEventListener('popstate', onPwaRootPop);
-    return () => window.removeEventListener('popstate', onPwaRootPop);
+    navApi?.addEventListener?.('navigate', onNavigationNavigate);
+    return () => {
+      window.removeEventListener('popstate', onPwaRootPop);
+      navApi?.removeEventListener?.('navigate', onNavigationNavigate);
+    };
   }, [isStandaloneMobilePwa]);
 
   // If in Admin Mode, render the standalone full-screen Admin Management GUI
@@ -5367,6 +5459,7 @@ export default function App() {
               postAuthSplashActiveRef.current = false;
               setPostAuthSplash({ active: false, mode: 'loading', avatarReady: false });
             }}
+            onSignOut={handleSignOut}
           />
         )}
       </>
@@ -5510,9 +5603,6 @@ export default function App() {
         }}
         onOpenApp={() => {
           pwaInstall.dismissVerticalBanner(false);
-          if (typeof window !== 'undefined') {
-            window.location.assign(window.location.href);
-          }
         }}
         onDismiss={() => pwaInstall.dismissVerticalBanner(true)}
       />
@@ -8683,6 +8773,7 @@ export default function App() {
             postAuthSplashActiveRef.current = false;
             setPostAuthSplash({ active: false, mode: 'loading', avatarReady: false });
           }}
+          onSignOut={handleSignOut}
         />
       )}
 

@@ -1,9 +1,14 @@
 {
+  "id": "/",
   "name": "Dizi Urdu - Turkish Dramas & Movies",
   "short_name": "Dizi Urdu",
   "description": "Discover Cast, Official Trailers, and Urdu Dubbed Turkish Dramas on Dizi Urdu",
   "start_url": "/",
+  "scope": "/",
   "display": "standalone",
+  "launch_handler": {
+    "client_mode": ["focus-existing", "auto"]
+  },
   "background_color": "#000000",
   "theme_color": "#000000",
   "icons": [

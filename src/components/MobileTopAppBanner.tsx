@@ -202,21 +202,36 @@ export const MobileTopAppBanner: React.FC<MobileTopAppBannerProps> = ({
         </div>
 
         {/* White Pill CTA: OPEN or INSTALL */}
-        <button
-          type="button"
-          disabled={!isInstalledOnDevice && isInstalling}
-          onClick={() => {
-            triggerHaptic(10);
-            if (isInstalledOnDevice) {
-              onOpenApp();
-            } else {
-              onInstall();
+        {isInstalledOnDevice ? (
+          <a
+            href={
+              typeof window !== 'undefined'
+                ? `${window.location.origin}${window.location.pathname}${window.location.search}`
+                : '/'
             }
-          }}
-          className="px-4 py-1.5 rounded-full bg-white hover:bg-zinc-200 active:scale-95 disabled:opacity-65 text-[#111317] font-bold text-[12px] tracking-[0.04em] uppercase shrink-0 transition-transform cursor-pointer shadow-sm"
-        >
-          {isInstalledOnDevice ? 'OPEN' : isInstalling ? 'INSTALLING' : 'INSTALL'}
-        </button>
+            target="_blank"
+            rel="noopener noreferrer"
+            onClick={() => {
+              triggerHaptic(10);
+              onOpenApp();
+            }}
+            className="px-4 py-1.5 rounded-full bg-white hover:bg-zinc-200 active:scale-95 text-[#111317] font-bold text-[12px] tracking-[0.04em] uppercase shrink-0 transition-transform cursor-pointer shadow-sm inline-flex items-center justify-center no-underline"
+          >
+            OPEN
+          </a>
+        ) : (
+          <button
+            type="button"
+            disabled={isInstalling}
+            onClick={() => {
+              triggerHaptic(10);
+              onInstall();
+            }}
+            className="px-4 py-1.5 rounded-full bg-white hover:bg-zinc-200 active:scale-95 disabled:opacity-65 text-[#111317] font-bold text-[12px] tracking-[0.04em] uppercase shrink-0 transition-transform cursor-pointer shadow-sm"
+          >
+            {isInstalling ? 'INSTALLING' : 'INSTALL'}
+          </button>
+        )}
       </div>
     </div>
   );

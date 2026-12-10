@@ -65,13 +65,13 @@ export function findShowBySlugOrId<T extends OgShowCandidate>(shows: T[], rawSlu
 }
 
 /**
- * Rewrites high-res Cloudinary/TMDB artwork URLs into lightweight (<250 KB) WhatsApp-safe JPEGs.
+ * Rewrites high-res Cloudinary/TMDB/ImageKit/Unsplash artwork URLs into lightweight (<250 KB) WhatsApp-safe JPEGs.
  */
 export function optimizeSharePreviewImageUrl(rawUrl: string): string {
   const clean = (rawUrl || '').trim();
   if (!clean) return '';
 
-  // Cloudinary: force JPEG + quality + 1200px width limit so WhatsApp never drops multi-MB PNGs
+  // Cloudinary: force JPEG + quality + 1080px width limit so WhatsApp never drops multi-MB PNGs
   if (/^https?:\/\/res\.cloudinary\.com\//i.test(clean) && clean.includes('/image/upload/')) {
     const [prefix, rest] = clean.split('/image/upload/');
     if (rest) {
@@ -82,10 +82,7 @@ export function optimizeSharePreviewImageUrl(rawUrl: string): string {
         firstSeg.startsWith('w_') ||
         firstSeg.startsWith('c_') ||
         firstSeg.startsWith('q_');
-      if (!hasTransform) {
-        return `${prefix}/image/upload/f_jpg,q_78,w_1080,c_limit/${rest}`;
-      }
-      if (!firstSeg.includes('f_jpg')) {
+      if (!hasTransform || !firstSeg.includes('f_jpg')) {
         return `${prefix}/image/upload/f_jpg,q_78,w_1080,c_limit/${rest}`;
       }
     }
@@ -96,30 +93,61 @@ export function optimizeSharePreviewImageUrl(rawUrl: string): string {
     return clean.replace(/\/t\/p\/original\//i, '/t/p/w780/');
   }
 
+  // ImageKit: append lightweight JPEG transform when not already transformed
+  if (/^https?:\/\/ik\.imagekit\.io\//i.test(clean) && !/[?&]tr=/i.test(clean)) {
+    const sep = clean.includes('?') ? '&' : '?';
+    return `${clean}${sep}tr=w-1080,f-jpg,q-80`;
+  }
+
+  // Unsplash: cap width and encode as JPEG
+  if (/^https?:\/\/images\.unsplash\.com\//i.test(clean)) {
+    try {
+      const u = new URL(clean);
+      u.searchParams.set('w', '1080');
+      u.searchParams.set('fm', 'jpg');
+      u.searchParams.set('q', '80');
+      return u.toString();
+    } catch {}
+  }
+
   return clean;
 }
 
 export function pickShowShareImageUrl(show: OgShowCandidate): string {
   const preferred = show.preferredSharePreviewAspect || '1.91:1';
-  const rawImage =
-    (preferred === '1:1'
-      ? show.shareLinkPreviewImage1x1Url ||
-        show.shareLinkPreviewImage191x100Url ||
-        show.shareLinkPreviewImage4x3Url
+  const candidates = [
+    ...(preferred === '1:1'
+      ? [
+          show.shareLinkPreviewImage1x1Url,
+          show.shareLinkPreviewImage191x100Url,
+          show.shareLinkPreviewImage4x3Url,
+        ]
       : preferred === '4:3'
-      ? show.shareLinkPreviewImage4x3Url ||
-        show.shareLinkPreviewImage191x100Url ||
-        show.shareLinkPreviewImage1x1Url
-      : show.shareLinkPreviewImage191x100Url ||
-        show.shareLinkPreviewImage4x3Url ||
-        show.shareLinkPreviewImage1x1Url) ||
-    show.shareLinkPreviewImageUrl?.trim() ||
-    show.moreInfoBackdropUrl?.trim() ||
-    show.desktopRecommendationBackdropUrl?.trim() ||
-    show.backdropUrl?.trim() ||
-    show.posterLandscapeUrl?.trim() ||
-    show.posterVerticalUrl?.trim() ||
-    '/favicon/android-chrome-512x512.png';
+      ? [
+          show.shareLinkPreviewImage4x3Url,
+          show.shareLinkPreviewImage191x100Url,
+          show.shareLinkPreviewImage1x1Url,
+        ]
+      : [
+          show.shareLinkPreviewImage191x100Url,
+          show.shareLinkPreviewImage4x3Url,
+          show.shareLinkPreviewImage1x1Url,
+        ]),
+    show.shareLinkPreviewImageUrl,
+    show.moreInfoBackdropUrl,
+    show.desktopRecommendationBackdropUrl,
+    show.backdropUrl,
+    show.posterLandscapeUrl,
+    show.posterVerticalUrl,
+  ]
+    .map((u) => String(u || '').trim())
+    .filter(Boolean);
+
+  // Prefer a reliable non-ephemeral image URL over ephemeral Facebook/Instagram CDN URLs if available
+  const stableUrl = candidates.find(
+    (u) => !/(fbcdn\.net|scontent[.-]|cdninstagram\.com)/i.test(u)
+  );
+  const rawImage = stableUrl || candidates[0] || '/favicon/android-chrome-512x512.png';
 
   return optimizeSharePreviewImageUrl(rawImage);
 }
@@ -212,18 +240,28 @@ export function injectShowSocialMeta(
     resolvedDirectImage = `${cleanOrigin}${resolvedDirectImage}`;
   }
 
-  // Route external images through same-origin `/api/og-image.jpg` when a public HTTPS origin is available
-  // so WhatsApp's crawler gets reliable JPEG headers, explicit Content-Length, and zero hotlink rejections.
-  const isHttpsPublicOrigin =
-    Boolean(cleanOrigin) &&
-    /^https:\/\//i.test(cleanOrigin) &&
-    !/https:\/\/(localhost|127\.0\.0\.1)/i.test(cleanOrigin);
+  // Use direct optimized HTTPS CDN URLs whenever available so online previewers, social apps, and WhatsApp
+  // load them without proxy dependency; fall back to same-origin `/api/og-image.jpg` only when the source URL
+  // is relative, data:, non-HTTPS, or on a hotlink-blocked/ephemeral domain (fbcdn/scontent).
+  const needsSameOriginProxy =
+    !resolvedDirectImage ||
+    resolvedDirectImage.startsWith('data:') ||
+    !/^https:\/\//i.test(resolvedDirectImage) ||
+    /(fbcdn\.net|scontent[.-]|cdninstagram\.com)/i.test(resolvedDirectImage);
 
   const verSuffix = catalogVersion ? `&v=${encodeURIComponent(String(catalogVersion))}` : '';
+  const proxyFallbackUrl = cleanOrigin
+    ? `${cleanOrigin}/api/og-image.jpg?slug=${encodeURIComponent(canonicalSlug)}${verSuffix}`
+    : resolvedDirectImage;
+
   const finalOgImage =
-    isHttpsPublicOrigin || cleanOrigin
-      ? `${cleanOrigin}/api/og-image.jpg?slug=${encodeURIComponent(canonicalSlug)}${verSuffix}`
-      : resolvedDirectImage;
+    needsSameOriginProxy && cleanOrigin ? proxyFallbackUrl : resolvedDirectImage || proxyFallbackUrl;
+
+  const isHttpsOgImage = /^https:\/\//i.test(finalOgImage);
+  const inferredOgType =
+    /(\.png)(\?|$)/i.test(finalOgImage) && !/f_jpg|f-jpg|fm=jpg/i.test(finalOgImage)
+      ? 'image/png'
+      : 'image/jpeg';
 
   const primaryGenre =
     Array.isArray(show.genres) && show.genres.length > 0 && show.genres[0]
@@ -281,9 +319,12 @@ export function injectShowSocialMeta(
   );
   // Strip any stale secondary og:image:* tags before replacing primary og:image
   out = out.replace(/\s*<meta\s+property=["']og:image:(?:secure_url|url|type|width|height|alt)["'][^>]*>/gi, '');
+  const secureMetaLine = isHttpsOgImage
+    ? `\n    <meta property="og:image:secure_url" content="${safeImage}" />`
+    : '';
   out = out.replace(
     /<meta\s+property=["']og:image["'][^>]*>/i,
-    `<meta property="og:image" content="${safeImage}" />\n    <meta property="og:image:url" content="${safeImage}" />\n    <meta property="og:image:secure_url" content="${safeImage}" />\n    <meta property="og:image:width" content="${ogWidth}" />\n    <meta property="og:image:height" content="${ogHeight}" />\n    <meta property="og:image:alt" content="${safeTitle}" />`
+    `<meta property="og:image" content="${safeImage}" />\n    <meta property="og:image:url" content="${safeImage}" />${secureMetaLine}\n    <meta property="og:image:type" content="${inferredOgType}" />\n    <meta property="og:image:width" content="${ogWidth}" />\n    <meta property="og:image:height" content="${ogHeight}" />\n    <meta property="og:image:alt" content="${safeTitle}" />`
   );
   out = out.replace(
     /<meta\s+property=["']og:url["'][^>]*>/i,
